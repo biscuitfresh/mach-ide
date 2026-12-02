@@ -24,6 +24,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     required this.snapshot,
     required this.onSnapshotUpdated,
     this.onStatusMessage,
+    this.onRunGutterTarget,
     this.fontSize = 13.5,
   });
 
@@ -31,6 +32,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final EditorDisplaySnapshotDto snapshot;
   final ValueChanged<EditorDisplaySnapshotDto> onSnapshotUpdated;
   final ValueChanged<String>? onStatusMessage;
+  final void Function(String iconKind, String targetName)? onRunGutterTarget;
   final double fontSize;
 
   @override
@@ -272,6 +274,31 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       );
       return KeyEventResult.handled;
     }
+    if (ctrl && !shift && key == LogicalKeyboardKey.keyB) {
+      final int col =
+          widget.snapshot.selections.isNotEmpty ? widget.snapshot.selections.first.headCol : 0;
+      final String cmd = alt ? 'navigate.goToImplementation' : 'navigate.goToDeclaration';
+      widget.client.dispatchCommand(cmd, <String, dynamic>{
+        'docId': widget.snapshot.docId,
+        'line': widget.snapshot.activeLine,
+        'col': col,
+      }).then((dynamic res) {
+        widget.onStatusMessage?.call('$cmd → $res');
+      }).catchError((Object err) {
+        widget.onStatusMessage?.call('$cmd failed: $err');
+      });
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.f8) {
+      _dispatchAndRefresh(
+        'debug.setBreakpoint',
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          'line': widget.snapshot.activeLine + 1,
+        },
+      );
+      return KeyEventResult.handled;
+    }
     if (ctrl && alt && key == LogicalKeyboardKey.arrowDown) {
       final int nextLine =
           math.min(math.max(0, widget.snapshot.totalLines - 1), widget.snapshot.activeLine + 1);
@@ -344,6 +371,21 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     _focusNode.requestFocus();
     final CodeCanvasRenderBox? box = _renderBox;
     if (box == null) return;
+
+    final int? bpLine = box.hitTestBreakpointGutter(details.localPosition);
+    if (bpLine != null) {
+      _dispatchAndRefresh(
+        'debug.setBreakpoint',
+        <String, dynamic>{'docId': widget.snapshot.docId, 'line': bpLine},
+      );
+      return;
+    }
+
+    final (String, String)? runHit = box.hitTestRunGutter(details.localPosition);
+    if (runHit != null) {
+      widget.onRunGutterTarget?.call(runHit.$1, runHit.$2);
+      return;
+    }
 
     final int? foldLine = box.hitTestFoldChevron(details.localPosition);
     if (foldLine != null) {

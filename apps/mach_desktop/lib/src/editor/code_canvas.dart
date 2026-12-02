@@ -217,7 +217,7 @@ class CodeCanvasRenderBox extends RenderBox {
 
   /// Returns 0-based logical line if [localPosition] hits a foldable gutter chevron.
   int? hitTestFoldChevron(Offset localPosition) {
-    if (localPosition.dx < gutterWidth - 30.0 || localPosition.dx > gutterWidth - 8.0) {
+    if (localPosition.dx < gutterWidth - 30.0 || localPosition.dx > gutterWidth - 15.0) {
       return null;
     }
     final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
@@ -229,6 +229,34 @@ class CodeCanvasRenderBox extends RenderBox {
       return null;
     }
     return row.lineNumber - 1;
+  }
+
+  /// Returns (gutterIcon, gutterTarget) if [localPosition] hits an actionable Go/Flutter run icon.
+  (String, String)? hitTestRunGutter(Offset localPosition) {
+    if (localPosition.dx < gutterWidth - 15.0 || localPosition.dx > gutterWidth) {
+      return null;
+    }
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    if (row.gutterIcon.isEmpty) {
+      return null;
+    }
+    return (row.gutterIcon, row.gutterTarget);
+  }
+
+  /// Returns 1-based line number if [localPosition] hits the left breakpoint gutter margin.
+  int? hitTestBreakpointGutter(Offset localPosition) {
+    if (localPosition.dx < 0 || localPosition.dx > 20.0) {
+      return null;
+    }
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    return _snapshot.lines[rowIdx].lineNumber;
   }
 
   /// Resolves [localPosition] inside the canvas to a logical line, byte col, and byte offset.
@@ -354,7 +382,16 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
-      // 3. Line number (or wrap continuation glyph `↳`) in gutter (LRU-cached)
+      // 3. Breakpoint dot in left gutter margin (red circle; accent core if conditional)
+      if (row.hasBreakpoint && row.wrapSegment == 0) {
+        final Offset bpCenter = Offset(offset.dx + 10.0, rowTop + rowH / 2);
+        canvas.drawCircle(bpCenter, 4.5, Paint()..color = _tokens.errorRed);
+        if (row.breakpointCondition.isNotEmpty) {
+          canvas.drawCircle(bpCenter, 1.8, Paint()..color = _tokens.canvasBg);
+        }
+      }
+
+      // 4. Line number (or wrap continuation glyph `↳`) in gutter (LRU-cached)
       final String gutterLabel =
           row.wrapSegment == 0 ? row.lineNumber.toString().padLeft(4) : '   ↳';
       final ui.Paragraph lineNumPara = _getGutterParagraph(gutterLabel, isActive);

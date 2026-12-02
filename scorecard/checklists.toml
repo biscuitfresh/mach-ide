@@ -52,14 +52,14 @@ status = "done"
 [[item]]
 id = "GO-002"
 area = "Go Intelligence"
-title = "Supervised gopls synced to unsaved VFS snapshots"
-status = "missing"
+title = "Supervised gopls synced to unsaved VFS snapshots (with go/ast fallback)"
+status = "done"
 
 [[item]]
 id = "GO-003"
 area = "Go Intelligence"
-title = "Integrated Delve (dlv dap) goroutine & subtest debugger"
-status = "missing"
+title = "Integrated Delve (dlv dap) goroutine, locals, watch & subtest debugger + go test -json runner"
+status = "done"
 
 [[item]]
 id = "FLUT-001"

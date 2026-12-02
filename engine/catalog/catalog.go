@@ -73,8 +73,8 @@ func Items() []Item {
 		// Navigate
 		{ID: "navigate.searchEverywhere", Menu: "Navigate", MenuPath: []string{"Navigate", "Search Everywhere…"}, Label: "Search Everywhere…", DefaultShortcut: "Double Shift", ExpectedReach: ReachEngine},
 		{ID: "navigate.findInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Find in Files…"}, Label: "Find in Files…", DefaultShortcut: "Ctrl+Shift+F", ExpectedReach: ReachEngine},
-		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngineGap},
-		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngineGap},
+		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngine},
+		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngine},
 
 		// Code & Refactor
 		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngineGap},
@@ -85,9 +85,17 @@ func Items() []Item {
 
 		// Run (Go & Flutter)
 		{ID: "run.listConfigurations", Menu: "Run", MenuPath: []string{"Run", "Run Configurations…"}, Label: "Run Configurations…", ExpectedReach: ReachEngine},
+		{ID: "go.toolchains", Menu: "Run", MenuPath: []string{"Run", "Go", "List Go Toolchains"}, Label: "List Go Toolchains", ExpectedReach: ReachEngine},
+		{ID: "go.setToolchain", Menu: "Run", MenuPath: []string{"Run", "Go", "Switch Go Toolchain…"}, Label: "Switch Go Toolchain…", ExpectedReach: ReachEngine},
+		{ID: "go.lspStatus", Menu: "Run", MenuPath: []string{"Run", "Go", "Inspect gopls Status"}, Label: "Inspect gopls Status", ExpectedReach: ReachEngine},
 		{ID: "go.discoverTargets", Menu: "Run", MenuPath: []string{"Run", "Discover Go Tests & Benchmarks"}, Label: "Discover Go Tests & Benchmarks", ExpectedReach: ReachEngine},
+		{ID: "go.runTarget", Menu: "Run", MenuPath: []string{"Run", "Run Go Test / Target"}, Label: "Run Go Test / Target", DefaultShortcut: "Ctrl+Shift+F10", ExpectedReach: ReachEngine},
 		{ID: "flutter.hotReload", Menu: "Run", MenuPath: []string{"Run", "Flutter Stateful Hot Reload"}, Label: "Flutter Stateful Hot Reload", DefaultShortcut: "Ctrl+\\", ExpectedReach: ReachEngine},
-		{ID: "debug.startDelve", Menu: "Run", MenuPath: []string{"Run", "Debug Go Target (Delve)"}, Label: "Debug Go Target (Delve)", DefaultShortcut: "Shift+F9", ExpectedReach: ReachEngineGap},
+		{ID: "debug.setBreakpoint", Menu: "Run", MenuPath: []string{"Run", "Toggle Line Breakpoint"}, Label: "Toggle Line Breakpoint", DefaultShortcut: "Ctrl+F8", ExpectedReach: ReachEngine},
+		{ID: "debug.listBreakpoints", Menu: "Run", MenuPath: []string{"Run", "View Breakpoints…"}, Label: "View Breakpoints…", DefaultShortcut: "Ctrl+Shift+F8", ExpectedReach: ReachEngine},
+		{ID: "debug.startDelve", Menu: "Run", MenuPath: []string{"Run", "Debug Go Target (Delve)"}, Label: "Debug Go Target (Delve)", DefaultShortcut: "Shift+F9", ExpectedReach: ReachEngine},
+		{ID: "debug.inspect", Menu: "Run", MenuPath: []string{"Run", "Inspect Goroutines & Locals"}, Label: "Inspect Goroutines & Locals", ExpectedReach: ReachEngine},
+		{ID: "debug.step", Menu: "Run", MenuPath: []string{"Run", "Step / Resume Debugger"}, Label: "Step / Resume Debugger", DefaultShortcut: "F8", ExpectedReach: ReachEngine},
 
 		// VCS & Tools & Help
 		{ID: "vcs.localHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Show History…"}, Label: "Show Local History…", ExpectedReach: ReachEngine},

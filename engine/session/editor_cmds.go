@@ -198,6 +198,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 			}
 			s.docs[before.ID] = after
 			if singleEdit.valid {
+				s.rebaseBreakpointsLocked(after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 				s.applySyntaxEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 			} else {
 				s.rebuildSyntaxTreeLocked(after)
@@ -207,6 +208,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
 			})
 			s.mu.Unlock()
+			s.syncDocToLSP(after)
 
 			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
 				DocID:    string(after.ID),
@@ -262,6 +264,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 			if changed {
 				s.docs[before.ID] = after
 				if singleEdit.valid {
+					s.rebaseBreakpointsLocked(after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 					s.applySyntaxEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 				} else {
 					s.rebuildSyntaxTreeLocked(after)
@@ -272,6 +275,9 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 				})
 			}
 			s.mu.Unlock()
+			if changed {
+				s.syncDocToLSP(after)
+			}
 
 			if changed {
 				_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{

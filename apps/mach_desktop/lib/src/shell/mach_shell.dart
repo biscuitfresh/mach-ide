@@ -35,6 +35,8 @@ class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
+  String _bottomTab = 'run'; // 'run' | 'debug'
+  String _debugSummary = 'Delve DAP: idle (click Debug to launch dlv dap)';
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
@@ -646,6 +648,7 @@ class MachShellState extends State<MachShell> {
             onStatusMessage: (String msg) {
               setState(() => _statusMessage = msg);
             },
+            onRunGutterTarget: _runGutterTarget,
           ),
         ),
       );
@@ -916,6 +919,81 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  Future<void> _runGutterTarget(String iconKind, String targetName) async {
+    final String kind = iconKind == 'run.main'
+        ? 'go.main'
+        : (iconKind == 'run.benchmark'
+            ? 'go.benchmark'
+            : (targetName.contains('/') ? 'go.subtest' : 'go.test'));
+    final Map<String, dynamic> params = <String, dynamic>{
+      'target': targetName,
+      'kind': kind,
+      'package': '.',
+      if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+        'workingDir': widget.workspaceDir,
+    };
+    setState(() {
+      _bottomTab = 'run';
+      _statusMessage = 'Running $kind "$targetName"…';
+    });
+    try {
+      final dynamic res = await widget.client.dispatchCommand('go.runTarget', params);
+      if (!mounted) return;
+      if (res is Map<String, dynamic>) {
+        final bool passed = (res['passed'] as bool?) ?? false;
+        final List<dynamic> lines = res['outputLines'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _statusMessage = '${passed ? 'PASS' : 'FAIL'}: ${res['command'] ?? targetName}\n'
+              '${lines.take(8).join('\n')}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'go.runTarget failed: $err');
+      }
+    }
+  }
+
+  Future<void> _startDelveAndInspect() async {
+    setState(() => _bottomTab = 'debug');
+    try {
+      final dynamic startRes = await widget.client.dispatchCommand(
+        'debug.startDelve',
+        <String, dynamic>{
+          'mode': 'test',
+          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+            'workingDir': widget.workspaceDir,
+        },
+      );
+      final dynamic inspRes = await widget.client.dispatchCommand(
+        'debug.inspect',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      final bool attached =
+          startRes is Map<String, dynamic> && (startRes['attached'] as bool? ?? false);
+      final String status =
+          startRes is Map<String, dynamic> ? (startRes['status'] as String? ?? 'idle') : 'idle';
+      final String hint =
+          startRes is Map<String, dynamic> ? (startRes['installHint'] as String? ?? '') : '';
+      final List<dynamic> goroutines = inspRes is Map<String, dynamic>
+          ? (inspRes['goroutines'] as List<dynamic>? ?? const <dynamic>[])
+          : const <dynamic>[];
+      final List<dynamic> locals = inspRes is Map<String, dynamic>
+          ? (inspRes['locals'] as List<dynamic>? ?? const <dynamic>[])
+          : const <dynamic>[];
+      setState(() {
+        _debugSummary = attached
+            ? 'Delve DAP: $status · ${goroutines.length} goroutines · ${locals.length} locals'
+            : 'Delve DAP: $status (attached: false)${hint.isNotEmpty ? ' · install: $hint' : ''}';
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _debugSummary = 'debug.startDelve failed: $err');
+      }
+    }
+  }
+
   Widget _buildBottomRunDock(MachTokens tokens) {
     return Container(
       height: _layout.bottomHeight,
@@ -931,15 +1009,49 @@ class MachShellState extends State<MachShell> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Text(
-                'RUN · PROBLEMS · LOCAL HISTORY',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+              InkWell(
+                onTap: () => setState(() => _bottomTab = 'run'),
+                child: Text(
+                  'RUN · PROBLEMS',
+                  style: TextStyle(
+                    color: _bottomTab == 'run' ? tokens.accent : tokens.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              InkWell(
+                onTap: () => setState(() => _bottomTab = 'debug'),
+                child: Text(
+                  'DEBUG (DELVE)',
+                  style: TextStyle(
+                    color: _bottomTab == 'debug' ? tokens.accent : tokens.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               const Spacer(),
+              if (_bottomTab == 'debug') ...<Widget>[
+                IconButton(
+                  tooltip: 'Debug Go Target (Delve)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  icon: Icon(Icons.bug_report_outlined, size: 15, color: tokens.runGreen),
+                  onPressed: _startDelveAndInspect,
+                ),
+                IconButton(
+                  tooltip: 'Step Over (F8)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  icon: Icon(Icons.redo, size: 14, color: tokens.textSecondary),
+                  onPressed: () => _invokeCommand(
+                    'debug.step',
+                    const <String, dynamic>{'action': 'next'},
+                  ),
+                ),
+              ],
               IconButton(
                 tooltip: 'Detach Run Dock',
                 padding: EdgeInsets.zero,
@@ -959,7 +1071,7 @@ class MachShellState extends State<MachShell> {
   Widget _buildBottomRunBody(MachTokens tokens) {
     return SingleChildScrollView(
       child: Text(
-        _statusMessage,
+        _bottomTab == 'debug' ? _debugSummary : _statusMessage,
         style: TextStyle(
           color: tokens.textPrimary,
           fontFamily: 'monospace',

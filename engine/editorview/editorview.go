@@ -49,10 +49,12 @@ type DisplayLine struct {
 	ColOffsetStart  int                `json:"colOffsetStart,omitempty"`
 	Text            string             `json:"text"`
 	Tokens          []syntax.TokenSpan `json:"tokens,omitempty"`
-	GutterIcon      GutterIconKind     `json:"gutterIcon,omitempty"`
-	GutterTarget    string             `json:"gutterTarget,omitempty"`
-	HasError        bool               `json:"hasError,omitempty"`
-	Foldable        bool               `json:"foldable,omitempty"`
+	GutterIcon          GutterIconKind     `json:"gutterIcon,omitempty"`
+	GutterTarget        string             `json:"gutterTarget,omitempty"`
+	HasError            bool               `json:"hasError,omitempty"`
+	HasBreakpoint       bool               `json:"hasBreakpoint,omitempty"`
+	BreakpointCondition string             `json:"breakpointCondition,omitempty"`
+	Foldable            bool               `json:"foldable,omitempty"`
 	Folded          bool               `json:"folded,omitempty"`
 	FoldHiddenLines int                `json:"foldHiddenLines,omitempty"`
 }
@@ -72,9 +74,10 @@ type EditorDisplaySnapshot struct {
 	Lines          []DisplayLine   `json:"lines"`
 }
 
-// Options configures optional display planning features (soft-wrap width).
+// Options configures optional display planning features (soft-wrap width & breakpoints).
 type Options struct {
-	SoftWrapColumn int
+	SoftWrapColumn  int
+	BreakpointLines map[int]string // 1-based line -> condition ("" if unconditional)
 }
 
 // BuildSnapshot materializes at most maxLines starting at startLine (0-based)
@@ -174,18 +177,22 @@ func BuildSnapshotWithOptions(
 			hiddenCount = fr.EndLine - fr.StartLine
 		}
 
+		bpCond, hasBP := opts.BreakpointLines[ln+1]
+
 		if opts.SoftWrapColumn <= 0 || len(txt) <= opts.SoftWrapColumn {
 			lines = append(lines, DisplayLine{
-				LineNumber:      ln + 1,
-				ByteOffsetStart: lineByteStart,
-				Text:            txt,
-				Tokens:          tokens,
-				GutterIcon:      g.icon,
-				GutterTarget:    g.name,
-				HasError:        errLines[ln],
-				Foldable:        canFold,
-				Folded:          isFolded,
-				FoldHiddenLines: hiddenCount,
+				LineNumber:          ln + 1,
+				ByteOffsetStart:     lineByteStart,
+				Text:                txt,
+				Tokens:              tokens,
+				GutterIcon:          g.icon,
+				GutterTarget:        g.name,
+				HasError:            errLines[ln],
+				HasBreakpoint:       hasBP,
+				BreakpointCondition: bpCond,
+				Foldable:            canFold,
+				Folded:              isFolded,
+				FoldHiddenLines:     hiddenCount,
 			})
 		} else {
 			segments := wrapLineSegments(txt, tokens, opts.SoftWrapColumn)
@@ -205,6 +212,8 @@ func BuildSnapshotWithOptions(
 				if segIdx == 0 {
 					row.GutterIcon = g.icon
 					row.GutterTarget = g.name
+					row.HasBreakpoint = hasBP
+					row.BreakpointCondition = bpCond
 					row.Foldable = canFold
 					row.Folded = isFolded
 					row.FoldHiddenLines = hiddenCount

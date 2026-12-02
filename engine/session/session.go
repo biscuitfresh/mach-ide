@@ -7,6 +7,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,11 +17,13 @@ import (
 	"sync"
 	"time"
 
+	"mach.dev/engine/dap"
 	"mach.dev/engine/doc"
 	"mach.dev/engine/editorview"
 	"mach.dev/engine/index"
 	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/lsp"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/plugins"
 	"mach.dev/engine/project"
@@ -94,11 +97,18 @@ type Session struct {
 	selectionStack map[doc.DocID][]doc.Selection
 	history        *ops.History
 	stubIndex      *index.StubIndex
-	runConfigs     []runengine.Configuration
-	dockLayout     DockLayout
-	keymap         persistedKeymap
-	jobPool        *protocol.JobPool
-	reloadCount    int
+	runConfigs        []runengine.Configuration
+	dockLayout        DockLayout
+	keymap            persistedKeymap
+	jobPool           *protocol.JobPool
+	goToolchain       langgo.ToolchainInfo
+	goLSP             *lsp.Supervisor
+	dapClient         *dap.Client
+	breakpoints       map[string][]dap.Breakpoint
+	delveOverrideBin  string
+	delveOverrideArgs []string
+	delveOverrideEnv  []string
+	reloadCount       int
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -119,6 +129,8 @@ func New(fsys vfs.FS) *Session {
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
+		dapClient:      dap.NewClient(),
+		breakpoints:    make(map[string][]dap.Breakpoint),
 	}
 	return s
 }
@@ -126,12 +138,18 @@ func New(fsys vfs.FS) *Session {
 // JobPool returns the session's cancellable background job pool.
 func (s *Session) JobPool() *protocol.JobPool { return s.jobPool }
 
-// Close cancels in-flight background jobs and releases incremental CST handles.
+// DAPClient returns the session's supervised Debug Adapter Protocol client.
+func (s *Session) DAPClient() *dap.Client { return s.dapClient }
+
+// Close cancels in-flight background jobs, stops LSP/DAP supervisors, and releases CST handles.
 func (s *Session) Close() {
 	if s.jobPool != nil {
 		s.jobPool.Close()
 	}
 	s.mu.Lock()
+	goLSP := s.goLSP
+	s.goLSP = nil
+	dapClient := s.dapClient
 	for id, tree := range s.syntaxTrees {
 		if tree != nil {
 			tree.Close()
@@ -139,6 +157,12 @@ func (s *Session) Close() {
 		delete(s.syntaxTrees, id)
 	}
 	s.mu.Unlock()
+	if goLSP != nil {
+		_ = goLSP.Stop(context.Background())
+	}
+	if dapClient != nil {
+		_ = dapClient.Stop(context.Background())
+	}
 }
 
 const maxCSTBytes = 2 << 20 // 2 MiB guard so 100 MiB logs never thrash CST parsing
@@ -286,6 +310,16 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Lock()
 			s.workspace = ws
 			s.runConfigs = configs
+			if isOSFS && s.goLSP == nil {
+				for _, mod := range ws.Modules {
+					for _, fc := range mod.Facets {
+						if fc.Kind == project.FacetGoModule {
+							s.initGoLSPLocked(ws.RootDir)
+							break
+						}
+					}
+				}
+			}
 			s.mu.Unlock()
 			s.loadDockLayoutFromDisk(ws.RootDir)
 			s.loadKeymapFromDisk(ws.RootDir)
@@ -461,6 +495,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.docs[snap.ID] = snap
 			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
+			s.syncDocToLSP(snap)
 			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
 		},
 	})
@@ -491,12 +526,14 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
 			s.docs[before.ID] = after
+			s.rebaseBreakpointsLocked(after, p.Offset, 0, len(p.Text))
 			s.applySyntaxEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.history.Push(ops.Transaction{
 				Label: "Insert Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
 			})
 			s.mu.Unlock()
+			s.syncDocToLSP(after)
 
 			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
 				DocID:    string(after.ID),
@@ -535,12 +572,14 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
 			s.docs[before.ID] = after
+			s.rebaseBreakpointsLocked(after, p.Start, p.End-p.Start, 0)
 			s.applySyntaxEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.history.Push(ops.Transaction{
 				Label: "Delete Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
 			})
 			s.mu.Unlock()
+			s.syncDocToLSP(after)
 
 			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
 				DocID:    string(after.ID),
@@ -891,6 +930,10 @@ func NewDefaultRegistry() *CommandRegistry {
 			inc := s.syntaxTrees[doc.DocID(p.DocID)]
 			defaultMax := s.prefs.ViewportMaxLines
 			softWrap := s.prefs.SoftWrapColumn
+			var bpLines map[int]string
+			if ok {
+				bpLines = s.breakpointLinesForDocLocked(snap.Path)
+			}
 			s.mu.RUnlock()
 			if !ok {
 				return nil, ErrUnknownDoc
@@ -904,7 +947,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				inc.Snapshot(),
 				p.StartLine,
 				maxLines,
-				editorview.Options{SoftWrapColumn: softWrap},
+				editorview.Options{SoftWrapColumn: softWrap, BreakpointLines: bpLines},
 			), nil
 		},
 	})
@@ -1108,6 +1151,7 @@ func NewDefaultRegistry() *CommandRegistry {
 
 	registerEditorAndDockCommands(reg)
 	registerM4KeymapAndJobCommands(reg)
+	registerM5GoAndDebugCommands(reg)
 
 	return reg
 }

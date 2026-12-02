@@ -85,6 +85,8 @@ class DisplayLineDto {
     this.gutterIcon = '',
     this.gutterTarget = '',
     this.hasError = false,
+    this.hasBreakpoint = false,
+    this.breakpointCondition = '',
     this.foldable = false,
     this.folded = false,
     this.foldHiddenLines = 0,
@@ -99,6 +101,8 @@ class DisplayLineDto {
   final String gutterIcon;
   final String gutterTarget;
   final bool hasError;
+  final bool hasBreakpoint;
+  final String breakpointCondition;
   final bool foldable;
   final bool folded;
   final int foldHiddenLines;
@@ -118,6 +122,8 @@ class DisplayLineDto {
       gutterIcon: (json['gutterIcon'] as String?) ?? '',
       gutterTarget: (json['gutterTarget'] as String?) ?? '',
       hasError: (json['hasError'] as bool?) ?? false,
+      hasBreakpoint: (json['hasBreakpoint'] as bool?) ?? false,
+      breakpointCondition: (json['breakpointCondition'] as String?) ?? '',
       foldable: (json['foldable'] as bool?) ?? false,
       folded: (json['folded'] as bool?) ?? false,
       foldHiddenLines: (json['foldHiddenLines'] as num?)?.toInt() ?? 0,
@@ -134,6 +140,8 @@ class DisplayLineDto {
         'gutterIcon': gutterIcon,
         'gutterTarget': gutterTarget,
         'hasError': hasError,
+        'hasBreakpoint': hasBreakpoint,
+        'breakpointCondition': breakpointCondition,
         'foldable': foldable,
         'folded': folded,
         'foldHiddenLines': foldHiddenLines,
@@ -503,6 +511,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   final Map<String, String> _keymapOverrides = <String, String>{};
   int _nextJobSeq = 1;
   final List<JobInfoDto> _jobs = <JobInfoDto>[];
+  final Map<int, String> _breakpoints = <int, String>{}; // 1-based line -> condition
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -579,6 +588,81 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           }
         }
         return <String, dynamic>{'error': 'unknown jobId'};
+      case 'debug.setBreakpoint':
+        final int line = (params['line'] as num?)?.toInt() ?? 1;
+        final bool remove = (params['remove'] as bool?) ?? false;
+        final String cond = (params['condition'] as String?) ?? '';
+        if (remove || (_breakpoints.containsKey(line) && cond.isEmpty)) {
+          _breakpoints.remove(line);
+        } else {
+          _breakpoints[line] = cond;
+        }
+        return <String, dynamic>{
+          'totalCount': _breakpoints.length,
+          'breakpoints': _breakpoints.entries
+              .map((MapEntry<int, String> e) => <String, dynamic>{
+                    'line': e.key,
+                    'condition': e.value,
+                    'enabled': true,
+                  })
+              .toList(growable: false),
+        };
+      case 'debug.listBreakpoints':
+        return <String, dynamic>{
+          'count': _breakpoints.length,
+          'breakpoints': _breakpoints.entries
+              .map((MapEntry<int, String> e) => <String, dynamic>{
+                    'line': e.key,
+                    'condition': e.value,
+                    'enabled': true,
+                  })
+              .toList(growable: false),
+        };
+      case 'debug.startDelve':
+        return <String, dynamic>{
+          'adapter': 'dlv-dap',
+          'attached': false,
+          'status': 'delve_not_installed',
+          'installHint': 'go install github.com/go-delve/delve/cmd/dlv@latest',
+        };
+      case 'debug.inspect':
+        return <String, dynamic>{
+          'attached': false,
+          'goroutines': const <dynamic>[],
+          'frames': const <dynamic>[],
+          'locals': const <dynamic>[],
+        };
+      case 'debug.step':
+        return <String, dynamic>{'adapter': 'dlv-dap', 'attached': false, 'status': 'idle'};
+      case 'go.toolchains':
+        return <String, dynamic>{
+          'active': <String, dynamic>{'goBinary': 'go', 'version': 'go1.26.5'},
+          'goplsFound': false,
+          'delveFound': false,
+        };
+      case 'go.lspStatus':
+        return <String, dynamic>{
+          'name': 'gopls',
+          'state': 'stopped',
+          'attached': false,
+          'installHint': 'go install golang.org/x/tools/gopls@latest',
+        };
+      case 'go.runTarget':
+        return <String, dynamic>{
+          'passed': true,
+          'exitCode': 0,
+          'command': 'go test -v -json -run ^${params['target'] ?? 'TestAll'}\$',
+          'outputLines': <String>['=== RUN   ${params['target'] ?? 'TestAll'}', '--- PASS: ${params['target'] ?? 'TestAll'} (0.00s)'],
+        };
+      case 'navigate.goToDeclaration':
+      case 'navigate.goToImplementation':
+        return <String, dynamic>{
+          'source': 'go/ast',
+          'goplsAttached': false,
+          'locations': <Map<String, dynamic>>[
+            <String, dynamic>{'path': _defaultDocId, 'line': 3, 'col': 5},
+          ],
+        };
       case 'prefs.set':
         final int? sw = (params['softWrapColumn'] as num?)?.toInt();
         if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
@@ -841,9 +925,16 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       final bool folded = _foldedRanges.containsKey(ln);
       final int hiddenCount = folded ? (_foldedRanges[ln]! - ln) : 0;
       String gutterIcon = '';
-      if (txt.startsWith('func Test') || txt.contains('t.Run(')) {
+      String gutterTarget = '';
+      if (txt.startsWith('func Test')) {
         gutterIcon = 'run.test';
+        gutterTarget = 'TestPanicHuntSweepsEveryRegisteredCommand';
+      } else if (txt.contains('t.Run(')) {
+        gutterIcon = 'run.test';
+        gutterTarget = 'TestPanicHuntSweepsEveryRegisteredCommand/rejects hostile JSON without panicking';
       }
+      final bool hasBP = _breakpoints.containsKey(ln + 1);
+      final String bpCond = _breakpoints[ln + 1] ?? '';
 
       if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
         out.add(DisplayLineDto(
@@ -852,6 +943,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           text: txt,
           tokens: _quickTokens(txt),
           gutterIcon: gutterIcon,
+          gutterTarget: gutterTarget,
+          hasBreakpoint: hasBP,
+          breakpointCondition: bpCond,
           foldable: foldable,
           folded: folded,
           foldHiddenLines: hiddenCount,
@@ -869,6 +963,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             text: seg,
             tokens: _quickTokens(seg),
             gutterIcon: segIdx == 0 ? gutterIcon : '',
+            gutterTarget: segIdx == 0 ? gutterTarget : '',
+            hasBreakpoint: segIdx == 0 && hasBP,
+            breakpointCondition: segIdx == 0 ? bpCond : '',
             foldable: segIdx == 0 && foldable,
             folded: segIdx == 0 && folded,
             foldHiddenLines: segIdx == 0 ? hiddenCount : 0,

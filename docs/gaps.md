@@ -9,7 +9,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | # | Gap | Kind | Gate Impact | Estimate |
 |---|---|---|---|---:|
 | G1 | Incremental CST (`gotreesitter`) & persistent on-disk `StubIndex` | indexing | **done (`M2`)** | 0 h |
-| G2 | Supervised `gopls` VFS sync & integrated Delve (`dlv dap`) debugger | Go | blocks alpha | 110–170 h |
+| G2 | Supervised `gopls` VFS sync & integrated Delve (`dlv dap`) debugger | Go | **done (`M5`)** | 0 h |
 | G3 | Supervised Dart Analysis, `flutter daemon` Hot Reload & VM Widget Inspector | Flutter | blocks alpha | 120–190 h |
 | G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | **done (`M3`)** | 0 h |
 | G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | blocks beta | 140–220 h |
@@ -26,9 +26,8 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 ### G1. Incremental CST (`gotreesitter`) and persistent StubIndex (`CORE-003`, `CORE-005`) — **DONE (`M2`)**
 - **Done 2026-12-02 (`M2`):** Pure-Go `gotreesitter v0.59.0` incremental CSTs (`Go`, `Dart`, `YAML`, `JSON`, `Protobuf`, `SQL`, `Markdown`, `TOML`) in pointer-free `noscan` `[]Node` arenas (`P6` 1.52 ms p95), syntactic `edit.expandSelection`/`edit.shrinkSelection`, and CRC32-verified `.mach/index/mach.idx` persistent `StubIndex` + trigram grep (`250k LOC` cold index in 55 ms, warm load 13.6 ms, `P4` 2.23 ms p95).
 
-### G2. Supervised `gopls` and Delve debugger (`GO-002`, `GO-003`)
-- **Today (`M0`):** `go/ast` discovers `main()`, `TestX`, `BenchmarkX`, and `t.Run` subtests (`GO-001`).
-- **Missing:** Engine-managed `gopls` lifecycle (`engine/lsp`) mirroring unsaved `BufferSnapshot` overlays, plus `dlv dap` goroutine/frame inspection (`debug.startDelve`).
+### G2. Supervised `gopls` and Delve debugger (`GO-002`, `GO-003`) — **DONE (`M5`)**
+- **Done 2026-12-02 (`M5`):** `engine/lsp` runs a supervised `Content-Length` JSON-RPC 2.0 `gopls` client synced to unsaved `BufferSnapshot` revisions with live `publishDiagnostics` (plus honest `go/ast` declaration & interface-implementation fallback when `gopls` is absent); `engine/langgo` provides Go toolchain discovery/switching (`go.toolchains`/`go.setToolchain`) and real `go test -v -json` `t.Run` subtest execution (`go.runTarget`); `engine/dap` runs a supervised `dlv dap` client with edit-rebasing conditional breakpoints, goroutines, stack frames, locals, watches, and stepping (`debug.setBreakpoint`/`debug.startDelve`/`debug.inspect`/`debug.step`), wired into Mach's gutter & `DEBUG (DELVE)` dock.
 
 ### G3. `flutter daemon` Hot Reload and VM Widget Inspector (`FLUT-002`, `FLUT-003`)
 - **Today (`M0`):** `flutter.hotReload` is wired end-to-end and honestly reports `daemonAttached: false` when no session is running.
