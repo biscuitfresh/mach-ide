@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/protocol"
 	"mach.dev/engine/vfs"
 )
 
@@ -38,9 +39,22 @@ type GrepMatch struct {
 // reuses cached file stubs/trigrams whose (ModTime, Size) are unchanged, and
 // indexes changed/new files in parallel across all CPU cores.
 func (idx *StubIndex) IndexWorkspace(fsys vfs.FS, rootDir string, extractor SymbolExtractor) (IndexStats, error) {
+	return idx.IndexWorkspaceCancelable(fsys, rootDir, extractor, nil)
+}
+
+// IndexWorkspaceCancelable indexes rootDir while cooperatively checking tok.
+// If cancelled mid-run, workers exit promptly and the previous committed index
+// remains intact.
+func (idx *StubIndex) IndexWorkspaceCancelable(fsys vfs.FS, rootDir string, extractor SymbolExtractor, tok *protocol.CancelToken) (IndexStats, error) {
+	if tok.IsCancelled() {
+		return IndexStats{}, nil
+	}
 	files, err := fsys.WalkFiles(rootDir, 50000)
 	if err != nil {
 		return IndexStats{}, err
+	}
+	if tok.IsCancelled() {
+		return IndexStats{}, nil
 	}
 	if extractor == nil {
 		extractor = ScanDefaultSymbols
@@ -81,6 +95,9 @@ func (idx *StubIndex) IndexWorkspace(fsys vfs.FS, rootDir string, extractor Symb
 	var toIndex []int
 
 	for i, p := range files {
+		if tok.IsCancelled() {
+			return IndexStats{}, nil
+		}
 		lang := doc.DetectLanguage(p)
 		var modNano, sizeBytes int64
 		if info, statErr := fsys.Stat(p); statErr == nil {
@@ -129,6 +146,9 @@ func (idx *StubIndex) IndexWorkspace(fsys vfs.FS, rootDir string, extractor Symb
 			go func() {
 				defer wg.Done()
 				for fi := range jobs {
+					if tok.IsCancelled() {
+						return
+					}
 					rec := results[fi].rec
 					fileStub := SymbolStub{
 						Name:     filepath.Base(rec.Path),
@@ -152,6 +172,9 @@ func (idx *StubIndex) IndexWorkspace(fsys vfs.FS, rootDir string, extractor Symb
 			}()
 		}
 		wg.Wait()
+	}
+	if tok.IsCancelled() {
+		return IndexStats{}, nil
 	}
 
 	nextFiles := make([]fileRecord, len(results))

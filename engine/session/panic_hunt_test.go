@@ -37,6 +37,10 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "scratch.go", "direction": "diagonal", "extend": true}`),
 		json.RawMessage(`{"docId": "scratch.go", "line": 99999}`),
 		json.RawMessage(`{"showProject": true, "leftWidth": -10, "rightWidth": 9999, "bottomHeight": 0, "editorSplitMode": "invalid", "detachedPanels": ["rootkit"]}`),
+		json.RawMessage(`{"preset": "emacs-evil"}`),
+		json.RawMessage(`{"actionId": "../../etc/passwd", "shortcut": "BadMod+\u0000"}`),
+		json.RawMessage(`{"jobId": "job-999999"}`),
+		json.RawMessage(`{"rootDir": ""}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

@@ -280,6 +280,139 @@ class DockLayoutDto {
       };
 }
 
+/// One effective shortcut entry returned by `keymap.get`.
+class KeyBindingDto {
+  const KeyBindingDto({
+    required this.actionId,
+    required this.label,
+    required this.shortcut,
+    this.custom = false,
+  });
+
+  final String actionId;
+  final String label;
+  final String shortcut;
+  final bool custom;
+
+  factory KeyBindingDto.fromJson(Map<String, dynamic> json) {
+    return KeyBindingDto(
+      actionId: (json['actionId'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
+      shortcut: (json['shortcut'] as String?) ?? '',
+      custom: (json['custom'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'actionId': actionId,
+        'label': label,
+        'shortcut': shortcut,
+        'custom': custom,
+      };
+}
+
+/// Shortcut collision reported by `keymap.get` / `keymap.setBinding`.
+class KeymapConflictDto {
+  const KeymapConflictDto({required this.shortcut, required this.actionIds});
+
+  final String shortcut;
+  final List<String> actionIds;
+
+  factory KeymapConflictDto.fromJson(Map<String, dynamic> json) {
+    final raw = json['actionIds'] as List<dynamic>? ?? const <dynamic>[];
+    return KeymapConflictDto(
+      shortcut: (json['shortcut'] as String?) ?? '',
+      actionIds: raw.whereType<String>().toList(growable: false),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'shortcut': shortcut,
+        'actionIds': actionIds,
+      };
+}
+
+/// Keymap profile returned by `keymap.get`, `keymap.setPreset`, and `keymap.setBinding`.
+class KeymapProfileDto {
+  const KeymapProfileDto({
+    required this.preset,
+    required this.overrides,
+    required this.bindings,
+    this.conflicts = const <KeymapConflictDto>[],
+  });
+
+  final String preset;
+  final Map<String, String> overrides;
+  final List<KeyBindingDto> bindings;
+  final List<KeymapConflictDto> conflicts;
+
+  factory KeymapProfileDto.fromJson(Map<String, dynamic> json) {
+    final rawOv = json['overrides'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+    final rawBindings = json['bindings'] as List<dynamic>? ?? const <dynamic>[];
+    final rawConflicts = json['conflicts'] as List<dynamic>? ?? const <dynamic>[];
+    return KeymapProfileDto(
+      preset: (json['preset'] as String?) ?? 'intellij',
+      overrides: rawOv.map((String k, dynamic v) => MapEntry<String, String>(k, v.toString())),
+      bindings: rawBindings
+          .whereType<Map<String, dynamic>>()
+          .map(KeyBindingDto.fromJson)
+          .toList(growable: false),
+      conflicts: rawConflicts
+          .whereType<Map<String, dynamic>>()
+          .map(KeymapConflictDto.fromJson)
+          .toList(growable: false),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'preset': preset,
+        'overrides': overrides,
+        'bindings': bindings.map((KeyBindingDto b) => b.toJson()).toList(growable: false),
+        'conflicts': conflicts.map((KeymapConflictDto c) => c.toJson()).toList(growable: false),
+      };
+}
+
+/// Background Engine job snapshot returned by `jobs.*`.
+class JobInfoDto {
+  const JobInfoDto({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.status,
+    this.progress = 0.0,
+    this.cancelLatencyMs = 0.0,
+  });
+
+  final String id;
+  final String kind;
+  final String label;
+  final String status;
+  final double progress;
+  final double cancelLatencyMs;
+
+  bool get isActive => status == 'queued' || status == 'running';
+
+  factory JobInfoDto.fromJson(Map<String, dynamic> json) {
+    return JobInfoDto(
+      id: (json['id'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'completed',
+      progress: (json['progress'] as num?)?.toDouble() ?? 0.0,
+      cancelLatencyMs: (json['cancelLatencyMs'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'kind': kind,
+        'label': label,
+        'status': status,
+        'progress': progress,
+        'cancelLatencyMs': cancelLatencyMs,
+      };
+}
+
 /// UI-Swap Seam client interface: Flutter panels dispatch registered commands
 /// and read snapshots without holding semantic or compiler state locally.
 abstract class MachEngineClient {
@@ -366,6 +499,10 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _dirty = false;
   int _softWrapColumn = 0;
   DockLayoutDto _dockLayout = const DockLayoutDto();
+  String _keymapPreset = 'intellij';
+  final Map<String, String> _keymapOverrides = <String, String>{};
+  int _nextJobSeq = 1;
+  final List<JobInfoDto> _jobs = <JobInfoDto>[];
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -391,6 +528,57 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       case 'workspace.setDockLayout':
         _dockLayout = DockLayoutDto.fromJson(params);
         return _dockLayout.toJson();
+      case 'keymap.get':
+        return _buildKeymapProfile().toJson();
+      case 'keymap.setPreset':
+        final String preset = (params['preset'] as String?) ?? 'intellij';
+        if (preset == 'intellij' || preset == 'vscode' || preset == 'macos') {
+          _keymapPreset = preset;
+        }
+        return _buildKeymapProfile().toJson();
+      case 'keymap.setBinding':
+        final String actionId = (params['actionId'] as String?) ?? '';
+        final String shortcut = ((params['shortcut'] as String?) ?? '').trim();
+        if (actionId.isNotEmpty) {
+          if (shortcut.isEmpty) {
+            _keymapOverrides.remove(actionId);
+          } else {
+            _keymapOverrides[actionId] = shortcut;
+          }
+        }
+        return _buildKeymapProfile().toJson();
+      case 'jobs.list':
+        return <String, dynamic>{
+          'jobs': _jobs.map((JobInfoDto j) => j.toJson()).toList(growable: false),
+          'count': _jobs.length,
+        };
+      case 'jobs.startIndex':
+        final JobInfoDto job = JobInfoDto(
+          id: 'job-${_nextJobSeq++}',
+          kind: 'index',
+          label: 'Index workspace',
+          status: 'running',
+          progress: 0.4,
+        );
+        _jobs.insert(0, job);
+        return job.toJson();
+      case 'jobs.cancel':
+        final String jobId = (params['jobId'] as String?) ?? '';
+        for (int i = 0; i < _jobs.length; i++) {
+          if (_jobs[i].id == jobId) {
+            final JobInfoDto cancelled = JobInfoDto(
+              id: _jobs[i].id,
+              kind: _jobs[i].kind,
+              label: _jobs[i].label,
+              status: 'cancelled',
+              progress: _jobs[i].progress,
+              cancelLatencyMs: 0.8,
+            );
+            _jobs[i] = cancelled;
+            return cancelled.toJson();
+          }
+        }
+        return <String, dynamic>{'error': 'unknown jobId'};
       case 'prefs.set':
         final int? sw = (params['softWrapColumn'] as num?)?.toInt();
         if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
@@ -749,5 +937,53 @@ class FallbackPreviewEngineClient implements MachEngineClient {
 
   static EditorDisplaySnapshotDto sampleSnapshot() {
     return FallbackPreviewEngineClient().buildSnapshot();
+  }
+
+  KeymapProfileDto _buildKeymapProfile() {
+    const List<(String, String, String, String, String)> defaults =
+        <(String, String, String, String, String)>[
+      ('navigate.searchEverywhere', 'Search Everywhere', 'Ctrl+Shift+A', 'Ctrl+Shift+P', 'Meta+Shift+A'),
+      ('navigate.findInFiles', 'Find in Files', 'Ctrl+Shift+F', 'Ctrl+Shift+F', 'Meta+Shift+F'),
+      ('doc.save', 'Save File', 'Ctrl+S', 'Ctrl+S', 'Meta+S'),
+      ('edit.undo', 'Undo', 'Ctrl+Z', 'Ctrl+Z', 'Meta+Z'),
+      ('edit.redo', 'Redo', 'Ctrl+Shift+Z', 'Ctrl+Y', 'Meta+Shift+Z'),
+      ('edit.expandSelection', 'Extend Selection', 'Ctrl+W', 'Alt+Shift+Right', 'Alt+Up'),
+      ('edit.shrinkSelection', 'Shrink Selection', 'Ctrl+Shift+W', 'Alt+Shift+Left', 'Alt+Down'),
+      ('editor.toggleFold', 'Toggle Code Fold', 'Ctrl+.', 'Ctrl+Shift+[', 'Meta+.'),
+      ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Ctrl+\\', 'Ctrl+F5', 'Meta+\\'),
+      ('window.splitEditorVertical', 'Split Editor Vertically', 'Ctrl+Shift+\\', 'Ctrl+Alt+\\', 'Meta+Shift+\\'),
+      ('window.toggleProjectDock', 'Toggle Project Tool Window', 'Alt+1', 'Ctrl+B', 'Meta+1'),
+      ('window.toggleRunDock', 'Toggle Run Tool Window', 'Alt+4', 'Ctrl+J', 'Meta+4'),
+      ('window.openKeymap', 'Open Keymap Editor', 'Ctrl+Alt+K', 'Ctrl+Shift+K', 'Meta+Alt+K'),
+    ];
+    final List<KeyBindingDto> bindings = <KeyBindingDto>[];
+    for (final (String id, String label, String ij, String vsc, String mac) in defaults) {
+      String sc = _keymapPreset == 'vscode' ? vsc : (_keymapPreset == 'macos' ? mac : ij);
+      bool custom = false;
+      if (_keymapOverrides.containsKey(id)) {
+        sc = _keymapOverrides[id]!;
+        custom = true;
+      }
+      bindings.add(KeyBindingDto(actionId: id, label: label, shortcut: sc, custom: custom));
+    }
+    final Map<String, List<String>> byShortcut = <String, List<String>>{};
+    for (final KeyBindingDto b in bindings) {
+      final String norm = b.shortcut.toLowerCase();
+      byShortcut.putIfAbsent(norm, () => <String>[]).add(b.actionId);
+    }
+    final List<KeymapConflictDto> conflicts = <KeymapConflictDto>[];
+    for (final KeyBindingDto b in bindings) {
+      final String norm = b.shortcut.toLowerCase();
+      final List<String>? ids = byShortcut.remove(norm);
+      if (ids != null && ids.length > 1) {
+        conflicts.add(KeymapConflictDto(shortcut: b.shortcut, actionIds: ids));
+      }
+    }
+    return KeymapProfileDto(
+      preset: _keymapPreset,
+      overrides: Map<String, String>.from(_keymapOverrides),
+      bindings: bindings,
+      conflicts: conflicts,
+    );
   }
 }

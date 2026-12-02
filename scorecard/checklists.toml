@@ -110,6 +110,18 @@ title = "Interactive hardware-key + IME TextInputClient editing, multi-cursor, r
 status = "done"
 
 [[item]]
+id = "UI-005"
+area = "Workspace & UI"
+title = "Authenticated loopback UI control bridge (ui.screenshot, ui.accessibilityTree, ui.key, ui.click) verified across 4 themes x 3 DPI scales"
+status = "done"
+
+[[item]]
+id = "UI-006"
+area = "Workspace & UI"
+title = "Customizable IntelliJ/VS Code/macOS Keymap Editor with conflict detection (.mach/keymap.json)"
+status = "done"
+
+[[item]]
 id = "AUTO-001"
 area = "Automation & Agents"
 title = "Unix-socket JSON-RPC 2.0 Engine Daemon with bearer token & byte caps"
@@ -137,4 +149,10 @@ status = "done"
 id = "REL-002"
 area = "Reliability"
 title = "Adversarial command panic_hunt test sweeping every registered command"
+status = "done"
+
+[[item]]
+id = "REL-003"
+area = "Reliability"
+title = "Cancellable background JobPool with cooperative CancelToken (P10 <= 50 ms p95)"
 status = "done"

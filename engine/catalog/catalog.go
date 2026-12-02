@@ -37,6 +37,10 @@ func Items() []Item {
 		{ID: "workspace.recoverUnsaved", Menu: "File", MenuPath: []string{"File", "Recover Unsaved Buffers…"}, Label: "Recover Unsaved Buffers…", ExpectedReach: ReachEngine},
 		{ID: "prefs.get", Menu: "File", MenuPath: []string{"File", "Inspect Settings"}, Label: "Inspect Settings", ExpectedReach: ReachEngine},
 		{ID: "prefs.set", Menu: "File", MenuPath: []string{"File", "Settings…"}, Label: "Settings…", DefaultShortcut: "Ctrl+Alt+S", ExpectedReach: ReachEngine},
+		{ID: "keymap.get", Menu: "File", MenuPath: []string{"File", "Keymap", "Inspect Keymap"}, Label: "Inspect Keymap", ExpectedReach: ReachEngine},
+		{ID: "keymap.setPreset", Menu: "File", MenuPath: []string{"File", "Keymap", "Switch Keymap Preset…"}, Label: "Switch Keymap Preset…", ExpectedReach: ReachEngine},
+		{ID: "keymap.setBinding", Menu: "File", MenuPath: []string{"File", "Keymap", "Customize Shortcut…"}, Label: "Customize Shortcut…", DefaultShortcut: "Ctrl+Alt+K", ExpectedReach: ReachEngine},
+		{ID: "window.openKeymap", Menu: "File", MenuPath: []string{"File", "Keymap…"}, Label: "Keymap Editor…", DefaultShortcut: "Ctrl+Alt+K", ExpectedReach: ReachWindow},
 		{ID: "window.exit", Menu: "File", MenuPath: []string{"File", "Exit"}, Label: "Exit", DefaultShortcut: "Ctrl+Q", ExpectedReach: ReachWindow},
 
 		// Edit
@@ -91,6 +95,9 @@ func Items() []Item {
 		{ID: "vcs.restoreHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Restore Snapshot…"}, Label: "Restore Snapshot…", ExpectedReach: ReachEngine},
 		{ID: "vcs.threeWayMerge", Menu: "VCS", MenuPath: []string{"VCS", "Resolve Conflicts…"}, Label: "Resolve Conflicts…", ExpectedReach: ReachEngineGap},
 		{ID: "plugin.validateManifest", Menu: "Tools", MenuPath: []string{"Tools", "Plug-ins", "Validate WebAssembly Plug-in…"}, Label: "Validate WebAssembly Plug-in…", ExpectedReach: ReachEngine},
+		{ID: "jobs.list", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "List Background Jobs"}, Label: "List Background Jobs", ExpectedReach: ReachEngine},
+		{ID: "jobs.startIndex", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Reindex Workspace"}, Label: "Reindex Workspace", ExpectedReach: ReachEngine},
+		{ID: "jobs.cancel", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Cancel Background Job"}, Label: "Cancel Background Job", ExpectedReach: ReachEngine},
 		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Polyglot Workspace"}, Label: "Inspect Polyglot Workspace", ExpectedReach: ReachEngine},
 		{ID: "session.ping", Menu: "Help", MenuPath: []string{"Help", "Engine Health Ping"}, Label: "Engine Health Ping", ExpectedReach: ReachEngine},
 	}

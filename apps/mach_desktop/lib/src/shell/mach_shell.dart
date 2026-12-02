@@ -7,6 +7,7 @@ import '../editor/interactive_editor.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
+import 'keymap_dialog.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
 ///
@@ -27,15 +28,20 @@ class MachShell extends StatefulWidget {
   final String? workspaceDir;
 
   @override
-  State<MachShell> createState() => _MachShellState();
+  State<MachShell> createState() => MachShellState();
 }
 
-class _MachShellState extends State<MachShell> {
+class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
+  KeymapProfileDto? _keymapProfile;
+  List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
+
+  String get activeDocPath => _activeSnapshot.path;
+  String get editorSplitMode => _layout.editorSplitMode;
 
   static const List<String> _runConfigs = <String>[
     'Full Stack: Go Engine + Flutter Desktop',
@@ -58,7 +64,31 @@ class _MachShellState extends State<MachShell> {
     _activeSnapshot = widget.initialSnapshot;
     if (widget.client is UnixSocketEngineClient) {
       Future<void>.microtask(_bootstrapFromDaemon);
+    } else {
+      Future<void>.microtask(_loadKeymapAndJobs);
     }
+  }
+
+  Future<void> _loadKeymapAndJobs() async {
+    try {
+      final dynamic kmRaw =
+          await widget.client.dispatchCommand('keymap.get', const <String, dynamic>{});
+      final dynamic jobsRaw =
+          await widget.client.dispatchCommand('jobs.list', const <String, dynamic>{});
+      if (!mounted) return;
+      setState(() {
+        if (kmRaw is Map<String, dynamic>) {
+          _keymapProfile = KeymapProfileDto.fromJson(kmRaw);
+        }
+        if (jobsRaw is Map<String, dynamic>) {
+          final List<dynamic> list = jobsRaw['jobs'] as List<dynamic>? ?? const <dynamic>[];
+          _jobs = list
+              .whereType<Map<String, dynamic>>()
+              .map(JobInfoDto.fromJson)
+              .toList(growable: false);
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _bootstrapFromDaemon() async {
@@ -83,6 +113,7 @@ class _MachShellState extends State<MachShell> {
             _layout = DockLayoutDto.fromJson(layoutRaw);
           });
         }
+        await _loadKeymapAndJobs();
         final String candidateFile = '$wsDir/engine/session/session.go';
         if (File(candidateFile).existsSync()) {
           await _openWorkspaceFile(candidateFile);
@@ -99,6 +130,7 @@ class _MachShellState extends State<MachShell> {
           });
         }
       } else if (mounted) {
+        await _loadKeymapAndJobs();
         setState(() {
           _statusMessage = 'Connected to machd over Unix domain socket';
         });
@@ -109,6 +141,146 @@ class _MachShellState extends State<MachShell> {
           _statusMessage = 'machd bootstrap failed: $err';
         });
       }
+    }
+  }
+
+  /// Synthetic keyboard entry point used by [UiControlBridge] (`ui.key`).
+  Future<Map<String, dynamic>> dispatchSyntheticKey({
+    required String key,
+    bool ctrl = false,
+    bool shift = false,
+    bool alt = false,
+    bool meta = false,
+    String? text,
+  }) async {
+    if (text != null && text.isNotEmpty) {
+      await widget.client.dispatchCommand(
+        'editor.typeText',
+        <String, dynamic>{'docId': _activeSnapshot.docId, 'text': text},
+      );
+      await _refreshActiveSnapshot();
+      return <String, dynamic>{
+        'handled': true,
+        'action': 'editor.typeText',
+        'revision': _activeSnapshot.revision,
+      };
+    }
+
+    final String shortcut = _formatShortcut(
+      key: key,
+      ctrl: ctrl,
+      shift: shift,
+      alt: alt,
+      meta: meta,
+    );
+    final String? matchedAction = _resolveShortcutAction(shortcut);
+    if (matchedAction != null) {
+      await _invokeCommand(matchedAction);
+      return <String, dynamic>{
+        'handled': true,
+        'shortcut': shortcut,
+        'action': matchedAction,
+      };
+    }
+
+    final String lowerKey = key.toLowerCase();
+    if (lowerKey == 'backspace') {
+      await widget.client.dispatchCommand(
+        'editor.backspace',
+        <String, dynamic>{'docId': _activeSnapshot.docId},
+      );
+      await _refreshActiveSnapshot();
+      return <String, dynamic>{'handled': true, 'action': 'editor.backspace'};
+    }
+    if (lowerKey == 'enter') {
+      await widget.client.dispatchCommand(
+        'editor.typeText',
+        <String, dynamic>{'docId': _activeSnapshot.docId, 'text': '\n'},
+      );
+      await _refreshActiveSnapshot();
+      return <String, dynamic>{'handled': true, 'action': 'editor.typeText'};
+    }
+    if (!ctrl && !alt && !meta && key.length == 1) {
+      await widget.client.dispatchCommand(
+        'editor.typeText',
+        <String, dynamic>{'docId': _activeSnapshot.docId, 'text': key},
+      );
+      await _refreshActiveSnapshot();
+      return <String, dynamic>{
+        'handled': true,
+        'action': 'editor.typeText',
+        'revision': _activeSnapshot.revision,
+      };
+    }
+    return <String, dynamic>{'handled': false, 'shortcut': shortcut};
+  }
+
+  /// Synthetic click/action entry point used by [UiControlBridge] (`ui.click`).
+  Future<Map<String, dynamic>> dispatchSyntheticClick({
+    double? x,
+    double? y,
+    String? tooltip,
+    String? label,
+  }) async {
+    final String target = (tooltip ?? label ?? '').toLowerCase();
+    if (target.contains('split editor')) {
+      await _invokeCommand('window.splitEditorVertical');
+      return <String, dynamic>{'clicked': true, 'action': 'window.splitEditorVertical'};
+    }
+    if (target.contains('keymap')) {
+      await _invokeCommand('window.openKeymap');
+      return <String, dynamic>{'clicked': true, 'action': 'window.openKeymap'};
+    }
+    if (target.contains('hot reload')) {
+      await _invokeCommand('flutter.hotReload');
+      return <String, dynamic>{'clicked': true, 'action': 'flutter.hotReload'};
+    }
+    if (target.contains('project')) {
+      await _invokeCommand('window.toggleProjectDock');
+      return <String, dynamic>{'clicked': true, 'action': 'window.toggleProjectDock'};
+    }
+    return <String, dynamic>{'clicked': false, 'target': target};
+  }
+
+  String _formatShortcut({
+    required String key,
+    required bool ctrl,
+    required bool shift,
+    required bool alt,
+    required bool meta,
+  }) {
+    final List<String> parts = <String>[];
+    if (ctrl) parts.add('Ctrl');
+    if (meta) parts.add('Meta');
+    if (alt) parts.add('Alt');
+    if (shift) parts.add('Shift');
+    parts.add(key.length == 1 ? key.toUpperCase() : key);
+    return parts.join('+');
+  }
+
+  String? _resolveShortcutAction(String shortcut) {
+    final KeymapProfileDto? profile = _keymapProfile;
+    if (profile == null) return null;
+    final String norm = shortcut.toLowerCase();
+    for (final KeyBindingDto b in profile.bindings) {
+      if (b.shortcut.toLowerCase() == norm) {
+        return b.actionId;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _refreshActiveSnapshot() async {
+    final dynamic snapRaw = await widget.client.dispatchCommand(
+      'editor.displaySnapshot',
+      <String, dynamic>{
+        'docId': _activeSnapshot.docId,
+        'startLine': _activeSnapshot.startLine,
+        'maxLines': 80,
+      },
+    );
+    if (snapRaw is Map<String, dynamic> && mounted) {
+      setState(() => _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw));
     }
   }
 
@@ -160,9 +332,9 @@ class _MachShellState extends State<MachShell> {
     final bool nextWrap = !_softWrapEnabled;
     final int wrapCol = nextWrap ? 80 : 0;
     try {
-      // Fetch existing preferences first when talking to machd so we preserve all fields.
       if (widget.client.isConnectedToDaemon) {
-        final dynamic cur = await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
+        final dynamic cur =
+            await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
         if (cur is Map<String, dynamic>) {
           final Map<String, dynamic> updated = Map<String, dynamic>.from(cur);
           updated['softWrapColumn'] = wrapCol;
@@ -171,20 +343,10 @@ class _MachShellState extends State<MachShell> {
       } else {
         await widget.client.dispatchCommand('prefs.set', <String, dynamic>{'softWrapColumn': wrapCol});
       }
-      final dynamic snapRaw = await widget.client.dispatchCommand(
-        'editor.displaySnapshot',
-        <String, dynamic>{
-          'docId': _activeSnapshot.docId,
-          'startLine': _activeSnapshot.startLine,
-          'maxLines': 80,
-        },
-      );
+      await _refreshActiveSnapshot();
       if (mounted) {
         setState(() {
           _softWrapEnabled = nextWrap;
-          if (snapRaw is Map<String, dynamic>) {
-            _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw);
-          }
           _statusMessage = nextWrap ? 'Soft wrap enabled (80 cols)' : 'Soft wrap disabled';
         });
       }
@@ -193,6 +355,57 @@ class _MachShellState extends State<MachShell> {
         setState(() => _statusMessage = 'Toggle soft wrap failed: $err');
       }
     }
+  }
+
+  Future<void> _startOrCancelBackgroundIndex() async {
+    final JobInfoDto? active = _jobs.cast<JobInfoDto?>().firstWhere(
+          (JobInfoDto? j) => j != null && j.isActive,
+          orElse: () => null,
+        );
+    if (active != null) {
+      await widget.client.dispatchCommand('jobs.cancel', <String, dynamic>{'jobId': active.id});
+      await _loadKeymapAndJobs();
+      if (mounted) {
+        setState(() => _statusMessage = 'Cancelled background job ${active.id}');
+      }
+      return;
+    }
+    final Map<String, dynamic> params = widget.workspaceDir != null
+        ? <String, dynamic>{'rootDir': widget.workspaceDir}
+        : const <String, dynamic>{};
+    await widget.client.dispatchCommand('jobs.startIndex', params);
+    await _loadKeymapAndJobs();
+    if (mounted) {
+      setState(() => _statusMessage = 'Started background workspace index job');
+    }
+  }
+
+  Future<void> _openKeymapDialog() async {
+    KeymapProfileDto? profile = _keymapProfile;
+    if (profile == null) {
+      final dynamic raw =
+          await widget.client.dispatchCommand('keymap.get', const <String, dynamic>{});
+      if (raw is Map<String, dynamic>) {
+        profile = KeymapProfileDto.fromJson(raw);
+      }
+    }
+    if (profile == null || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => KeymapEditorDialog(
+        client: widget.client,
+        initialProfile: profile!,
+        onProfileChanged: (KeymapProfileDto next) {
+          if (mounted) {
+            setState(() {
+              _keymapProfile = next;
+              _statusMessage =
+                  'Keymap updated (preset: ${next.preset}, ${next.overrides.length} custom overrides)';
+            });
+          }
+        },
+      ),
+    );
   }
 
   Future<void> _invokeCommand(String commandId, [Map<String, dynamic>? params]) async {
@@ -212,6 +425,9 @@ class _MachShellState extends State<MachShell> {
         final String nextMode =
             _layout.editorSplitMode == 'vertical' ? 'single' : 'vertical';
         await _updateLayout(_layout.copyWith(editorSplitMode: nextMode));
+        return;
+      case 'window.openKeymap':
+        await _openKeymapDialog();
         return;
       case 'window.cycleTheme':
         widget.onCycleTheme();
@@ -245,6 +461,7 @@ class _MachShellState extends State<MachShell> {
       ('go.discoverTargets', 'Discover Go Tests & Subtests', 'Go'),
       ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Flutter'),
       ('window.splitEditorVertical', 'Split Editor Vertically', 'Ctrl+Shift+\\'),
+      ('window.openKeymap', 'Keymap Editor…', 'Ctrl+Alt+K'),
       ('window.cycleTheme', 'Switch Appearance Theme', 'Ctrl+`'),
       ('window.toggleProjectDock', 'Toggle Project Tool Window', 'Alt+1'),
       ('window.toggleFlutterInspector', 'Toggle Flutter Inspector', 'Inspector'),
@@ -324,6 +541,8 @@ class _MachShellState extends State<MachShell> {
             _invokeCommand('window.toggleRunDock'),
         const SingleActivator(LogicalKeyboardKey.backslash, control: true, shift: true): () =>
             _invokeCommand('window.splitEditorVertical'),
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
+            _invokeCommand('window.openKeymap'),
       },
       child: FocusScope(
         child: Scaffold(
@@ -465,13 +684,18 @@ class _MachShellState extends State<MachShell> {
             ),
           ),
           const SizedBox(width: 12),
-          Text(
-            'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
-            style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+          Expanded(
+            child: Text(
+              'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           DropdownButtonHideUnderline(
             child: DropdownButton<String>(
+              isDense: true,
               value: _selectedRunConfig,
               dropdownColor: tokens.panelBg,
               style: TextStyle(color: tokens.textPrimary, fontSize: 12),
@@ -511,6 +735,11 @@ class _MachShellState extends State<MachShell> {
                   : tokens.textSecondary,
             ),
             onPressed: () => _invokeCommand('window.splitEditorVertical'),
+          ),
+          IconButton(
+            tooltip: 'Keymap Editor (Ctrl+Alt+K)',
+            icon: Icon(Icons.keyboard_outlined, size: 17, color: tokens.textSecondary),
+            onPressed: () => _invokeCommand('window.openKeymap'),
           ),
           IconButton(
             tooltip: 'Search Everywhere (Ctrl+Shift+A)',
@@ -806,7 +1035,10 @@ class _MachShellState extends State<MachShell> {
     final int activeCol = _activeSnapshot.selections.isNotEmpty
         ? _activeSnapshot.selections.first.headCol + 1
         : 1;
-    final String caretLabel = carets > 1 ? '$carets carets' : 'Ln ${_activeSnapshot.activeLine + 1}, Col $activeCol';
+    final String caretLabel =
+        carets > 1 ? '$carets carets' : 'Ln ${_activeSnapshot.activeLine + 1}, Col $activeCol';
+    final int activeJobs = _jobs.where((JobInfoDto j) => j.isActive).length;
+    final String jobsLabel = activeJobs > 0 ? 'Jobs: $activeJobs running (Cancel)' : 'Jobs: Idle (Reindex)';
 
     return Container(
       height: 24,
@@ -818,6 +1050,17 @@ class _MachShellState extends State<MachShell> {
       child: Row(
         children: <Widget>[
           Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: 11)),
+          const SizedBox(width: 12),
+          InkWell(
+            onTap: _startOrCancelBackgroundIndex,
+            child: Text(
+              jobsLabel,
+              style: TextStyle(
+                color: activeJobs > 0 ? tokens.accent : tokens.textSecondary,
+                fontSize: 11,
+              ),
+            ),
+          ),
           const Spacer(),
           Text(
             'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',

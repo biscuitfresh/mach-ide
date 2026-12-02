@@ -24,6 +24,7 @@ import (
 	"mach.dev/engine/ops"
 	"mach.dev/engine/plugins"
 	"mach.dev/engine/project"
+	"mach.dev/engine/protocol"
 	"mach.dev/engine/runengine"
 	"mach.dev/engine/syntax"
 	"mach.dev/engine/text"
@@ -95,6 +96,8 @@ type Session struct {
 	stubIndex      *index.StubIndex
 	runConfigs     []runengine.Configuration
 	dockLayout     DockLayout
+	keymap         persistedKeymap
+	jobPool        *protocol.JobPool
 	reloadCount    int
 }
 
@@ -114,8 +117,28 @@ func New(fsys vfs.FS) *Session {
 		history:        ops.NewHistory(prefs.HistoryMaxDepth),
 		stubIndex:      index.NewStubIndex(),
 		dockLayout:     DefaultDockLayout(),
+		keymap:         defaultPersistedKeymap(),
+		jobPool:        protocol.NewJobPool(4),
 	}
 	return s
+}
+
+// JobPool returns the session's cancellable background job pool.
+func (s *Session) JobPool() *protocol.JobPool { return s.jobPool }
+
+// Close cancels in-flight background jobs and releases incremental CST handles.
+func (s *Session) Close() {
+	if s.jobPool != nil {
+		s.jobPool.Close()
+	}
+	s.mu.Lock()
+	for id, tree := range s.syntaxTrees {
+		if tree != nil {
+			tree.Close()
+		}
+		delete(s.syntaxTrees, id)
+	}
+	s.mu.Unlock()
 }
 
 const maxCSTBytes = 2 << 20 // 2 MiB guard so 100 MiB logs never thrash CST parsing
@@ -265,6 +288,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.runConfigs = configs
 			s.mu.Unlock()
 			s.loadDockLayoutFromDisk(ws.RootDir)
+			s.loadKeymapFromDisk(ws.RootDir)
 
 			return map[string]any{
 				"workspace":         ws,
@@ -1083,6 +1107,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	})
 
 	registerEditorAndDockCommands(reg)
+	registerM4KeymapAndJobCommands(reg)
 
 	return reg
 }

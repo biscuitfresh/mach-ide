@@ -1,7 +1,7 @@
 {
   "recorded_at": "2026-12-02",
   "machine": "linux-amd64-go1.26.5",
-  "commit": "m3-editor-and-docking",
+  "commit": "m4-ui-bridge-and-keymaps",
   "measurements": {
     "P1": { "p50_ms": 0.18, "p95_ms": 0.42, "max_ms": 0.85, "rss_mb": 24 },
     "P2": { "p50_ms": 0.24, "p95_ms": 0.30, "max_ms": 0.86, "rss_mb": 34 },
@@ -9,6 +9,7 @@
     "P4": { "p50_ms": 2.00, "p95_ms": 2.23, "max_ms": 2.60, "rss_mb": 84 },
     "P5": { "p50_ms": 22.63, "p95_ms": 32.61, "max_ms": 56.87, "rss_mb": 223 },
     "P6": { "p50_ms": 1.26, "p95_ms": 1.52, "max_ms": 1.53, "rss_mb": 216 },
-    "P8": { "p50_ms": 0.22, "p95_ms": 0.58, "max_ms": 1.10, "rss_mb": 26 }
+    "P8": { "p50_ms": 0.22, "p95_ms": 0.58, "max_ms": 1.10, "rss_mb": 26 },
+    "P10": { "p50_ms": 1.07, "p95_ms": 1.11, "max_ms": 1.13, "rss_mb": 18 }
   }
 }
