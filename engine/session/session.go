@@ -25,6 +25,7 @@ import (
 	"mach.dev/engine/plugins"
 	"mach.dev/engine/project"
 	"mach.dev/engine/runengine"
+	"mach.dev/engine/syntax"
 	"mach.dev/engine/text"
 	"mach.dev/engine/vcs"
 	"mach.dev/engine/vfs"
@@ -78,36 +79,94 @@ func (r *CommandRegistry) List() []CommandSpec {
 	return out
 }
 
-// Session owns open workspaces, immutable buffer snapshots, history, the stub
-// index, run configurations, preferences, and command dispatch.
+// Session owns open workspaces, immutable buffer snapshots, incremental CSTs,
+// history, the persistent stub/trigram index, run configurations, preferences,
+// and command dispatch.
 type Session struct {
-	mu          sync.RWMutex
-	fsys        vfs.FS
-	registry    *CommandRegistry
-	prefs       Preferences
-	workspace   project.Workspace
-	docs        map[doc.DocID]doc.BufferSnapshot
-	history     *ops.History
-	stubIndex   *index.StubIndex
-	runConfigs  []runengine.Configuration
-	reloadCount int
+	mu             sync.RWMutex
+	fsys           vfs.FS
+	registry       *CommandRegistry
+	prefs          Preferences
+	workspace      project.Workspace
+	docs           map[doc.DocID]doc.BufferSnapshot
+	syntaxTrees    map[doc.DocID]*syntax.IncrementalTree
+	selectionStack map[doc.DocID][]doc.Selection
+	history        *ops.History
+	stubIndex      *index.StubIndex
+	runConfigs     []runengine.Configuration
+	reloadCount    int
 }
 
-// New creates a Session over fsys with all core M0 commands registered.
+// New creates a Session over fsys with all built-in Engine commands registered.
 func New(fsys vfs.FS) *Session {
 	if fsys == nil {
 		fsys = vfs.NewMemFS()
 	}
 	prefs := DefaultPreferences()
 	s := &Session{
-		fsys:      fsys,
-		registry:  NewDefaultRegistry(),
-		prefs:     prefs,
-		docs:      make(map[doc.DocID]doc.BufferSnapshot),
-		history:   ops.NewHistory(prefs.HistoryMaxDepth),
-		stubIndex: index.NewStubIndex(),
+		fsys:           fsys,
+		registry:       NewDefaultRegistry(),
+		prefs:          prefs,
+		docs:           make(map[doc.DocID]doc.BufferSnapshot),
+		syntaxTrees:    make(map[doc.DocID]*syntax.IncrementalTree),
+		selectionStack: make(map[doc.DocID][]doc.Selection),
+		history:        ops.NewHistory(prefs.HistoryMaxDepth),
+		stubIndex:      index.NewStubIndex(),
 	}
 	return s
+}
+
+const maxCSTBytes = 2 << 20 // 2 MiB guard so 100 MiB logs never thrash CST parsing
+
+func (s *Session) rebuildSyntaxTreeLocked(snap doc.BufferSnapshot) {
+	if old, ok := s.syntaxTrees[snap.ID]; ok && old != nil {
+		old.Close()
+		delete(s.syntaxTrees, snap.ID)
+	}
+	delete(s.selectionStack, snap.ID)
+	if snap.Rope.ByteLen() == 0 || snap.Rope.ByteLen() > maxCSTBytes {
+		return
+	}
+	if inc, err := syntax.NewIncremental(snap.Language, []byte(snap.Rope.String())); err == nil {
+		s.syntaxTrees[snap.ID] = inc
+	}
+}
+
+func (s *Session) applySyntaxEditLocked(before, after doc.BufferSnapshot, editStart, deletedBytes, insertedBytes int) {
+	delete(s.selectionStack, before.ID)
+	if after.Rope.ByteLen() > maxCSTBytes {
+		if old, ok := s.syntaxTrees[before.ID]; ok && old != nil {
+			old.Close()
+			delete(s.syntaxTrees, before.ID)
+		}
+		return
+	}
+	inc, ok := s.syntaxTrees[before.ID]
+	if !ok || inc == nil {
+		s.rebuildSyntaxTreeLocked(after)
+		return
+	}
+	startLC, err1 := before.Rope.ByteToLineCol(editStart)
+	oldEndLC, err2 := before.Rope.ByteToLineCol(editStart + deletedBytes)
+	newEndLC, err3 := after.Rope.ByteToLineCol(editStart + insertedBytes)
+	if err1 != nil || err2 != nil || err3 != nil {
+		s.rebuildSyntaxTreeLocked(after)
+		return
+	}
+	edit := syntax.EditInput{
+		StartByte:  uint32(editStart),
+		OldEndByte: uint32(editStart + deletedBytes),
+		NewEndByte: uint32(editStart + insertedBytes),
+		StartRow:   uint32(startLC.Line),
+		StartCol:   uint32(startLC.Col),
+		OldEndRow:  uint32(oldEndLC.Line),
+		OldEndCol:  uint32(oldEndLC.Col),
+		NewEndRow:  uint32(newEndLC.Line),
+		NewEndCol:  uint32(newEndLC.Col),
+	}
+	if _, err := inc.ApplyEdit([]byte(after.Rope.String()), edit); err != nil {
+		s.rebuildSyntaxTreeLocked(after)
+	}
 }
 
 func (s *Session) Registry() *CommandRegistry { return s.registry }
@@ -179,18 +238,36 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, err
 			}
-			stubs := indexWorkspaceSymbols(s.fsys, ws.RootDir)
+
+			warmLoaded := false
+			indexPath := filepath.Join(ws.RootDir, ".mach", "index", "mach.idx")
+			_, isOSFS := s.fsys.(*vfs.OSFS)
+			if isOSFS {
+				if loadErr := s.stubIndex.LoadFile(indexPath); loadErr == nil {
+					warmLoaded = true
+				}
+			}
+
+			stats, idxErr := s.stubIndex.IndexWorkspace(s.fsys, ws.RootDir, nil)
+			if idxErr != nil {
+				return nil, idxErr
+			}
+			if isOSFS {
+				_ = s.stubIndex.SaveFile(indexPath)
+			}
+
 			configs := runengine.SynthesizeDefaults(ws)
 
 			s.mu.Lock()
 			s.workspace = ws
 			s.runConfigs = configs
 			s.mu.Unlock()
-			s.stubIndex.ReplaceAll(stubs)
 
 			return map[string]any{
 				"workspace":         ws,
-				"indexedSymbols":    len(stubs),
+				"indexedSymbols":    stats.TotalSymbols,
+				"indexStats":        stats,
+				"warmIndexLoaded":   warmLoaded,
 				"runConfigurations": configs,
 				"recoverableDocs":   recoverySummaries(s.fsys),
 			}, nil
@@ -266,6 +343,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				}
 				s.mu.Lock()
 				s.docs[snap.ID] = snap
+				s.rebuildSyntaxTreeLocked(snap)
 				s.mu.Unlock()
 				recovered = append(recovered, entry.DocID)
 			}
@@ -314,6 +392,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			s.mu.Lock()
 			s.docs[snap.ID] = snap
+			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
 			return map[string]any{"docId": snap.ID, "lines": rp.LineCount(), "bytes": rp.ByteLen()}, nil
 		},
@@ -353,6 +432,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			s.mu.Lock()
 			s.docs[snap.ID] = snap
+			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
 			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
 		},
@@ -384,6 +464,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
 			s.docs[before.ID] = after
+			s.applySyntaxEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.history.Push(ops.Transaction{
 				Label: "Insert Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
@@ -427,6 +508,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
 			s.docs[before.ID] = after
+			s.applySyntaxEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.history.Push(ops.Transaction{
 				Label: "Delete Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
@@ -586,6 +668,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				after := before.RebaseAfterEdit(nextRope, 0, before.Rope.ByteLen(), nextRope.ByteLen())
 				after.Dirty = false
 				s.docs[before.ID] = after
+				s.rebuildSyntaxTreeLocked(after)
 				s.history.Push(ops.Transaction{
 					Label: "Restore Local History",
 					Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
@@ -620,6 +703,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			for i := len(tx.Steps) - 1; i >= 0; i-- {
 				step := tx.Steps[i]
 				s.docs[step.DocID] = step.Before
+				s.rebuildSyntaxTreeLocked(step.Before)
 			}
 			return map[string]any{"undone": tx.Label, "remainingUndo": s.history.UndoDepth()}, nil
 		},
@@ -642,8 +726,120 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			for _, step := range tx.Steps {
 				s.docs[step.DocID] = step.After
+				s.rebuildSyntaxTreeLocked(step.After)
 			}
 			return map[string]any{"redone": tx.Label, "remainingRedo": s.history.RedoDepth()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "edit.expandSelection",
+		Summary:     "Expand primary selection to the next enclosing gotreesitter CST node (IntelliJ Ctrl+W)",
+		ParamSchema: `{"docId": "string", "offset": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID  string `json:"docId"`
+				Offset *int   `json:"offset"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			snap, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			inc, hasTree := s.syntaxTrees[snap.ID]
+			if !hasTree || inc == nil {
+				s.rebuildSyntaxTreeLocked(snap)
+				inc = s.syntaxTrees[snap.ID]
+			}
+			tree := inc.Snapshot()
+			if tree == nil || tree.Root() == 0 {
+				return nil, fmt.Errorf("%w: no CST available for language %q", ErrInvalidParams, snap.Language)
+			}
+
+			var curSel doc.Selection
+			if len(snap.Selections) > 0 {
+				curSel = snap.Selections[0]
+			}
+			if p.Offset != nil {
+				if *p.Offset < 0 || *p.Offset > snap.Rope.ByteLen() {
+					return nil, fmt.Errorf("%w: offset out of bounds", ErrInvalidParams)
+				}
+				curSel = doc.Selection{AnchorOffset: *p.Offset, HeadOffset: *p.Offset}
+				delete(s.selectionStack, snap.ID)
+			}
+
+			lo := min(curSel.AnchorOffset, curSel.HeadOffset)
+			hi := max(curSel.AnchorOffset, curSel.HeadOffset)
+			ns, ne, nodeKind, expanded := tree.ExpandSelection(uint32(lo), uint32(hi))
+			if expanded {
+				s.selectionStack[snap.ID] = append(s.selectionStack[snap.ID], curSel)
+				if len(snap.Selections) == 0 {
+					snap.Selections = []doc.Selection{{AnchorOffset: int(ns), HeadOffset: int(ne)}}
+				} else {
+					snap.Selections[0] = doc.Selection{AnchorOffset: int(ns), HeadOffset: int(ne)}
+				}
+				s.docs[snap.ID] = snap
+			}
+			selected, _ := snap.Rope.Slice(int(ns), int(ne))
+			return map[string]any{
+				"docId":        snap.ID,
+				"anchorOffset": int(ns),
+				"headOffset":   int(ne),
+				"nodeKind":     nodeKind,
+				"expanded":     expanded,
+				"selectedText": selected,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "edit.shrinkSelection",
+		Summary:     "Restore the previous selection before the last Extend Selection step (IntelliJ Ctrl+Shift+W)",
+		ParamSchema: `{"docId": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			snap, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			stack := s.selectionStack[snap.ID]
+			if len(stack) == 0 {
+				var cur doc.Selection
+				if len(snap.Selections) > 0 {
+					cur = snap.Selections[0]
+				}
+				return map[string]any{
+					"docId":        snap.ID,
+					"anchorOffset": cur.AnchorOffset,
+					"headOffset":   cur.HeadOffset,
+					"shrunk":       false,
+				}, nil
+			}
+			prev := stack[len(stack)-1]
+			s.selectionStack[snap.ID] = stack[:len(stack)-1]
+			if len(snap.Selections) == 0 {
+				snap.Selections = []doc.Selection{prev}
+			} else {
+				snap.Selections[0] = prev
+			}
+			s.docs[snap.ID] = snap
+			return map[string]any{
+				"docId":        snap.ID,
+				"anchorOffset": prev.AnchorOffset,
+				"headOffset":   prev.HeadOffset,
+				"shrunk":       true,
+			}, nil
 		},
 	})
 
@@ -665,6 +861,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			s.mu.RLock()
 			snap, ok := s.docs[doc.DocID(p.DocID)]
+			inc := s.syntaxTrees[doc.DocID(p.DocID)]
 			defaultMax := s.prefs.ViewportMaxLines
 			s.mu.RUnlock()
 			if !ok {
@@ -674,7 +871,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if maxLines == 0 {
 				maxLines = defaultMax
 			}
-			return editorview.BuildSnapshot(snap, p.StartLine, maxLines), nil
+			return editorview.BuildSnapshotWithTree(snap, inc.Snapshot(), p.StartLine, maxLines), nil
 		},
 	})
 
@@ -699,6 +896,41 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			return map[string]any{
 				"symbols": s.stubIndex.Search(p.Query, limit),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "navigate.findInFiles",
+		Summary:     "Trigram-accelerated full-text search across the indexed workspace (IntelliJ Ctrl+Shift+F)",
+		ParamSchema: `{"query": "string", "caseSensitive": "optional bool", "limit": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Query         string `json:"query"`
+				CaseSensitive bool   `json:"caseSensitive"`
+				Limit         int    `json:"limit"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Query) == "" {
+				return nil, fmt.Errorf("%w: query is required", ErrInvalidParams)
+			}
+			if p.Limit < 0 || p.Limit > 500 {
+				return nil, fmt.Errorf("%w: limit must be in 0..500", ErrInvalidParams)
+			}
+			limit := p.Limit
+			if limit == 0 {
+				limit = 100
+			}
+			matches, err := s.stubIndex.Grep(s.fsys, p.Query, p.CaseSensitive, limit)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"query":   p.Query,
+				"matches": matches,
+				"count":   len(matches),
 			}, nil
 		},
 	})
@@ -841,37 +1073,6 @@ func NewDefaultRegistry() *CommandRegistry {
 	})
 
 	return reg
-}
-
-func indexWorkspaceSymbols(fsys vfs.FS, rootDir string) []index.SymbolStub {
-	files, err := fsys.WalkFiles(rootDir, 5000)
-	if err != nil {
-		return nil
-	}
-	var stubs []index.SymbolStub
-	for _, f := range files {
-		stubs = append(stubs, index.SymbolStub{
-			Name:     filepath.Base(f),
-			Kind:     index.SymbolFile,
-			Language: doc.DetectLanguage(f),
-			Path:     f,
-			Line:     1,
-		})
-		ext := strings.ToLower(filepath.Ext(f))
-		switch ext {
-		case ".go":
-			if data, err := fsys.ReadFile(f, 1<<20); err == nil {
-				_, goStubs, _ := langgo.InspectSource(f, string(data))
-				stubs = append(stubs, goStubs...)
-			}
-		case ".dart":
-			if data, err := fsys.ReadFile(f, 1<<20); err == nil {
-				_, dartStubs := langflutter.InspectDartSource(f, string(data))
-				stubs = append(stubs, dartStubs...)
-			}
-		}
-	}
-	return stubs
 }
 
 type recoverySummary struct {

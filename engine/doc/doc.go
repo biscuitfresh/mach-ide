@@ -24,6 +24,7 @@ const (
 	LangTOML     LanguageID = "toml"
 	LangJSON     LanguageID = "json"
 	LangProtobuf LanguageID = "protobuf"
+	LangSQL      LanguageID = "sql"
 	LangMarkdown LanguageID = "markdown"
 	LangPlain    LanguageID = "plaintext"
 )
@@ -43,6 +44,8 @@ func DetectLanguage(path string) LanguageID {
 		return LangJSON
 	case ".proto":
 		return LangProtobuf
+	case ".sql":
+		return LangSQL
 	case ".md":
 		return LangMarkdown
 	default:

@@ -44,7 +44,8 @@ func Items() []Item {
 		{ID: "edit.redo", Menu: "Edit", MenuPath: []string{"Edit", "Redo"}, Label: "Redo", DefaultShortcut: "Ctrl+Shift+Z", ExpectedReach: ReachEngine},
 		{ID: "doc.insert", Menu: "Edit", MenuPath: []string{"Edit", "Insert Text"}, Label: "Insert Text", ExpectedReach: ReachEngine},
 		{ID: "doc.delete", Menu: "Edit", MenuPath: []string{"Edit", "Delete Range"}, Label: "Delete Range", ExpectedReach: ReachEngine},
-		{ID: "edit.expandSelection", Menu: "Edit", MenuPath: []string{"Edit", "Extend Selection"}, Label: "Extend Selection", DefaultShortcut: "Ctrl+W", ExpectedReach: ReachEngineGap},
+		{ID: "edit.expandSelection", Menu: "Edit", MenuPath: []string{"Edit", "Extend Selection"}, Label: "Extend Selection", DefaultShortcut: "Ctrl+W", ExpectedReach: ReachEngine},
+		{ID: "edit.shrinkSelection", Menu: "Edit", MenuPath: []string{"Edit", "Shrink Selection"}, Label: "Shrink Selection", DefaultShortcut: "Ctrl+Shift+W", ExpectedReach: ReachEngine},
 
 		// View
 		{ID: "editor.displaySnapshot", Menu: "View", MenuPath: []string{"View", "Refresh Editor Viewport"}, Label: "Refresh Editor Viewport", ExpectedReach: ReachEngine},
@@ -57,6 +58,7 @@ func Items() []Item {
 
 		// Navigate
 		{ID: "navigate.searchEverywhere", Menu: "Navigate", MenuPath: []string{"Navigate", "Search Everywhere…"}, Label: "Search Everywhere…", DefaultShortcut: "Double Shift", ExpectedReach: ReachEngine},
+		{ID: "navigate.findInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Find in Files…"}, Label: "Find in Files…", DefaultShortcut: "Ctrl+Shift+F", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngineGap},
 		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngineGap},
 

@@ -8,7 +8,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 
 | # | Gap | Kind | Gate Impact | Estimate |
 |---|---|---|---|---:|
-| G1 | Incremental CST (`gotreesitter`) & persistent on-disk `StubIndex` | indexing | blocks alpha | 90–140 h |
+| G1 | Incremental CST (`gotreesitter`) & persistent on-disk `StubIndex` | indexing | **done (`M2`)** | 0 h |
 | G2 | Supervised `gopls` VFS sync & integrated Delve (`dlv dap`) debugger | Go | blocks alpha | 110–170 h |
 | G3 | Supervised Dart Analysis, `flutter daemon` Hot Reload & VM Widget Inspector | Flutter | blocks alpha | 120–190 h |
 | G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | blocks alpha | 90–140 h |
@@ -23,9 +23,8 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 
 ## Detailed gaps
 
-### G1. Incremental CST (`gotreesitter`) and persistent StubIndex (`CORE-003`)
-- **Today (`M0`):** `engine/syntax` provides fast lexical line tokenization for Go and Dart, `engine/langgo` parses `.go` files `< 256 KiB` via `go/ast`, and `engine/index.StubIndex` is in-memory.
-- **Missing:** Incremental pure-Go `gotreesitter` CST updates on keystrokes (`P6`), syntactic `Extend Selection` (`edit.expandSelection`), and SQLite/Pebble persistence so warm workspace opens skip re-indexing.
+### G1. Incremental CST (`gotreesitter`) and persistent StubIndex (`CORE-003`, `CORE-005`) — **DONE (`M2`)**
+- **Done 2026-12-02 (`M2`):** Pure-Go `gotreesitter v0.59.0` incremental CSTs (`Go`, `Dart`, `YAML`, `JSON`, `Protobuf`, `SQL`, `Markdown`, `TOML`) in pointer-free `noscan` `[]Node` arenas (`P6` 1.52 ms p95), syntactic `edit.expandSelection`/`edit.shrinkSelection`, and CRC32-verified `.mach/index/mach.idx` persistent `StubIndex` + trigram grep (`250k LOC` cold index in 55 ms, warm load 13.6 ms, `P4` 2.23 ms p95).
 
 ### G2. Supervised `gopls` and Delve debugger (`GO-002`, `GO-003`)
 - **Today (`M0`):** `go/ast` discovers `main()`, `TestX`, `BenchmarkX`, and `t.Run` subtests (`GO-001`).

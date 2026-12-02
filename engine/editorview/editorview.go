@@ -11,6 +11,7 @@ import (
 	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
 	"mach.dev/engine/syntax"
+	"mach.dev/engine/text"
 )
 
 // GutterIconKind identifies actionable icons rendered in the editor gutter.
@@ -51,6 +52,13 @@ type EditorDisplaySnapshot struct {
 // BuildSnapshot materializes at most maxLines starting at startLine (0-based)
 // from snap. Slicing is proportional to maxLines, keeping 50,000-line buffers sub-millisecond.
 func BuildSnapshot(snap doc.BufferSnapshot, startLine, maxLines int) EditorDisplaySnapshot {
+	return BuildSnapshotWithTree(snap, nil, startLine, maxLines)
+}
+
+// BuildSnapshotWithTree materializes at most maxLines starting at startLine,
+// preferring CST-driven syntax highlighting when tree is non-nil and falling
+// back to fast lexical TokenizeLine otherwise.
+func BuildSnapshotWithTree(snap doc.BufferSnapshot, tree *syntax.Tree, startLine, maxLines int) EditorDisplaySnapshot {
 	total := snap.Rope.LineCount()
 	if startLine < 0 {
 		startLine = 0
@@ -83,14 +91,24 @@ func BuildSnapshot(snap doc.BufferSnapshot, startLine, maxLines int) EditorDispl
 		}
 	}
 
+	useCST := tree != nil && tree.Root() != 0
 	lines := make([]DisplayLine, 0, endLine-startLine)
 	for ln := startLine; ln < endLine; ln++ {
 		txt, _ := snap.Rope.LineText(ln)
 		g := gutterByLine[ln+1]
+		var tokens []syntax.TokenSpan
+		if useCST {
+			if lineStart, err := snap.Rope.LineColToByte(text.LineCol{Line: ln, Col: 0}); err == nil {
+				tokens = tree.HighlightLine(uint32(lineStart), uint32(lineStart+len(txt)), txt)
+			}
+		}
+		if len(tokens) == 0 && len(txt) > 0 {
+			tokens = syntax.TokenizeLine(snap.Language, txt)
+		}
 		lines = append(lines, DisplayLine{
 			LineNumber:   ln + 1,
 			Text:         txt,
-			Tokens:       syntax.TokenizeLine(snap.Language, txt),
+			Tokens:       tokens,
 			GutterIcon:   g.icon,
 			GutterTarget: g.name,
 			HasError:     errLines[ln],

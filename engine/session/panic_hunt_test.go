@@ -28,6 +28,9 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"theme": "nonexistent", "uiFontSize": -1, "editorFontSize": 9999}`),
 		json.RawMessage(`{"path": "../../etc/passwd", "sha256": "../../bad"}`),
 		json.RawMessage(`{"docId": "../../etc/passwd"}`),
+		json.RawMessage(`{"docId": "scratch.go", "offset": -10}`),
+		json.RawMessage(`{"docId": "scratch.go", "offset": 9999999}`),
+		json.RawMessage(`{"query": "main", "caseSensitive": true, "limit": 9999}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

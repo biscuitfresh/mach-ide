@@ -16,13 +16,19 @@ status = "done"
 [[item]]
 id = "CORE-003"
 area = "Foundation & VFS"
-title = "Disk-spilling persistent Stub Index (SQLite / Pebble)"
-status = "missing"
+title = "Persistent disk-backed Stub Index (.mach/index/mach.idx) + trigram grep"
+status = "done"
 
 [[item]]
 id = "CORE-004"
 area = "Foundation & VFS"
 title = "fsnotify workspace watcher with .gitignore filtering & crash-recovery journal"
+status = "done"
+
+[[item]]
+id = "CORE-005"
+area = "Foundation & VFS"
+title = "Pure-Go gotreesitter incremental CSTs (8 languages) & syntactic Extend Selection"
 status = "done"
 
 [[item]]

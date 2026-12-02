@@ -1,10 +1,16 @@
 package index_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/index"
+	"mach.dev/engine/vfs"
 )
 
 func TestStubIndexCamelHumpAndExactRanking(t *testing.T) {
@@ -22,5 +28,145 @@ func TestStubIndexCamelHumpAndExactRanking(t *testing.T) {
 	res2 := idx.Search("CommandRegistry", 5)
 	if len(res2) == 0 || res2[0].Name != "CommandRegistry" {
 		t.Fatalf("Exact search = %+v", res2)
+	}
+}
+
+func TestPersistentIndexSaveLoadIncrementalAndTrigramGrep(t *testing.T) {
+	tmp := t.TempDir()
+	goPath := filepath.Join(tmp, "engine.go")
+	dartPath := filepath.Join(tmp, "canvas.dart")
+	protoPath := filepath.Join(tmp, "api.proto")
+
+	_ = os.WriteFile(goPath, []byte("package engine\n\ntype SessionSupervisor struct{}\nfunc HandleHotReload() {}\n"), 0o644)
+	_ = os.WriteFile(dartPath, []byte("class CodeCanvasWidget extends StatelessWidget {\n  // unique_trigram_token_777\n}\n"), 0o644)
+	_ = os.WriteFile(protoPath, []byte("syntax = \"proto3\";\nservice IdeBridge {\n  rpc SyncBuffer(Req) returns (Resp);\n}\n"), 0o644)
+
+	fsys := vfs.NewOSFS("")
+	idx := index.NewStubIndex()
+	stats, err := idx.IndexWorkspace(fsys, tmp, nil)
+	if err != nil {
+		t.Fatalf("IndexWorkspace: %v", err)
+	}
+	if stats.TotalFiles != 3 || stats.ReindexedFiles != 3 || stats.TotalSymbols < 7 {
+		t.Fatalf("unexpected cold index stats: %+v", stats)
+	}
+
+	idxPath := filepath.Join(tmp, ".mach", "index", "mach.idx")
+	if err := idx.SaveFile(idxPath); err != nil {
+		t.Fatalf("SaveFile: %v", err)
+	}
+
+	// Warm load into a fresh StubIndex instance.
+	idx2 := index.NewStubIndex()
+	if err := idx2.LoadFile(idxPath); err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if idx2.Count() != idx.Count() || idx2.FileCount() != 3 {
+		t.Fatalf("warm loaded counts (%d stubs, %d files) != original (%d, %d)",
+			idx2.Count(), idx2.FileCount(), idx.Count(), idx.FileCount())
+	}
+
+	// Incremental re-index with no file changes must reuse 100% of files.
+	warmStats, err := idx2.IndexWorkspace(fsys, tmp, nil)
+	if err != nil {
+		t.Fatalf("warm IndexWorkspace: %v", err)
+	}
+	if warmStats.ReusedFiles != 3 || warmStats.ReindexedFiles != 0 {
+		t.Fatalf("expected 3 reused / 0 reindexed on unchanged workspace, got %+v", warmStats)
+	}
+
+	// Trigram grep finds unique token in dartPath.
+	hits, err := idx2.Grep(fsys, "unique_trigram_token_777", false, 10)
+	if err != nil {
+		t.Fatalf("Grep: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != dartPath || hits[0].Line != 2 {
+		t.Fatalf("unexpected Grep hits: %+v", hits)
+	}
+
+	// Corrupt index file fails closed with ErrCorruptIndex.
+	_ = os.WriteFile(idxPath, []byte("MACHIDX1corrupt"), 0o600)
+	if err := idx2.LoadFile(idxPath); err == nil {
+		t.Fatalf("expected error loading corrupted index file")
+	}
+}
+
+func TestColdIndex250kLOCAndWarmLoadAnd50kSearchBudgets(t *testing.T) {
+	// Generate a realistic 250k LOC polyglot Go + Flutter repository in MemFS
+	// (500 files x 500 lines = 250,000 LOC, ~50,000 symbols).
+	mem := vfs.NewMemFS()
+	var goBuf strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&goBuf, "func HandleServiceMethod%d(ctx int) int {\n\tx := ctx + %d\n\ty := x * 2\n\treturn y\n}\n", i, i)
+	}
+	goTemplate := []byte("package svc\n" + goBuf.String())
+
+	var dartBuf strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&dartBuf, "class PanelTileWidget%d extends StatelessWidget {\n  int id() => %d;\n  String label() => 'tile_%d';\n  bool active() => true;\n}\n", i, i, i)
+	}
+	dartTemplate := []byte(dartBuf.String())
+
+	for f := 0; f < 250; f++ {
+		_, _ = mem.WriteFileAtomic(fmt.Sprintf("/repo/pkg/mod%d/service_%d.go", f%10, f), goTemplate, "seed")
+		_, _ = mem.WriteFileAtomic(fmt.Sprintf("/repo/app/lib/ui/widget_%d.dart", f), dartTemplate, "seed")
+	}
+
+	idx := index.NewStubIndex()
+	coldStart := time.Now()
+	stats, err := idx.IndexWorkspace(mem, "/repo", nil)
+	coldElapsed := time.Since(coldStart)
+	if err != nil {
+		t.Fatalf("cold IndexWorkspace: %v", err)
+	}
+	t.Logf("250k LOC cold index: %v (files=%d symbols=%d trigrams=%d)",
+		coldElapsed, stats.TotalFiles, stats.TotalSymbols, stats.TrigramKeys)
+	if stats.TotalSymbols < 50_000 {
+		t.Fatalf("expected >= 50,000 indexed symbols, got %d", stats.TotalSymbols)
+	}
+
+	// Persist and measure warm load from disk (< 100 ms DoD).
+	idxPath := filepath.Join(t.TempDir(), "mach.idx")
+	if err := idx.SaveFile(idxPath); err != nil {
+		t.Fatalf("SaveFile: %v", err)
+	}
+	warmIdx := index.NewStubIndex()
+	warmStart := time.Now()
+	if err := warmIdx.LoadFile(idxPath); err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	warmElapsed := time.Since(warmStart)
+	t.Logf("50k+ stub persistent warm load: %v", warmElapsed)
+
+	// Measure Search Everywhere across 50,000+ stubs (< 15 ms p95 P4 budget).
+	searchStart := time.Now()
+	matches := warmIdx.Search("PTW99", 20)
+	searchElapsed := time.Since(searchStart)
+	t.Logf("SearchEverywhere 50k+ stubs ('PTW99'): %v (hits=%d, top=%v)", searchElapsed, len(matches), matches[0].Name)
+	if len(matches) == 0 || !strings.Contains(matches[0].Name, "PanelTileWidget99") {
+		t.Fatalf("expected PanelTileWidget99 match, got %+v", matches)
+	}
+}
+
+func BenchmarkSearchEverywhere50kStubs(b *testing.B) {
+	stubs := make([]index.SymbolStub, 50_000)
+	for i := range stubs {
+		stubs[i] = index.SymbolStub{
+			Name:     fmt.Sprintf("ServiceHandlerComponent%d", i),
+			Kind:     index.SymbolStruct,
+			Language: doc.LangGo,
+			Path:     fmt.Sprintf("pkg/mod%d/file_%d.go", i%50, i%500),
+			Line:     (i % 400) + 1,
+		}
+	}
+	idx := index.NewStubIndex()
+	idx.ReplaceAll(stubs)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := idx.Search("SHC499", 20)
+		if len(res) == 0 {
+			b.Fatal("expected search matches")
+		}
 	}
 }

@@ -1,6 +1,7 @@
 // Package syntax provides Mach's L2 arena-indexed Concrete Syntax Tree (CST)
-// representation (`uint32` NodeIDs, zero heap pointer graphs to eliminate Go GC
-// scan pressure), lexical highlighting tokens, and syntactic selection expansion.
+// representation (`uint32` NodeIDs, zero heap pointer graphs inside `[]Node` so
+// Go's GC marks the arena `noscan`), pure-Go `gotreesitter` incremental parsing,
+// CST-driven syntax highlighting, and IntelliJ-style syntactic `Extend Selection`.
 //
 // Layer: L2 (depends only on L0-L1).
 package syntax
@@ -12,7 +13,7 @@ import (
 	"mach.dev/engine/doc"
 )
 
-// NodeID indexes into Tree.Nodes; 0 denotes no node.
+// NodeID indexes into Tree.Nodes; 0 denotes no node (sentinel).
 type NodeID uint32
 
 // TokenKind classifies spans for theme-token syntax highlighting.
@@ -28,9 +29,12 @@ const (
 	TokenNumber   TokenKind = "number"
 )
 
-// Node is a value-type CST node stored inside a flat contiguous slice arena.
+// Node is a pointer-free value-type CST node stored inside a flat contiguous slice arena.
+// Keeping zero pointers inside Node ensures Go's GC treats []Node as noscan.
 type Node struct {
-	Kind        string
+	KindID      uint16
+	Named       bool
+	HasError    bool
 	StartByte   uint32
 	EndByte     uint32
 	Parent      NodeID
@@ -38,10 +42,124 @@ type Node struct {
 	NextSibling NodeID
 }
 
-// Tree is a GC-friendly flat CST arena (to be populated by pure-Go gotreesitter in M2).
+// Tree is a GC-friendly flat CST arena populated by pure-Go gotreesitter.
+// Nodes[0] is the empty sentinel; Nodes[1] is the root node when len(Nodes) > 1.
 type Tree struct {
-	Language doc.LanguageID
-	Nodes    []Node
+	Language  doc.LanguageID
+	KindNames []string
+	Nodes     []Node
+}
+
+// Root returns the root NodeID (1), or 0 if the tree is empty.
+func (t *Tree) Root() NodeID {
+	if t == nil || len(t.Nodes) <= 1 {
+		return 0
+	}
+	return 1
+}
+
+// NodeCount returns the number of real CST nodes in the arena (excluding sentinel 0).
+func (t *Tree) NodeCount() int {
+	if t == nil || len(t.Nodes) <= 1 {
+		return 0
+	}
+	return len(t.Nodes) - 1
+}
+
+// KindOf returns the grammar node type name for id, or "" if invalid.
+func (t *Tree) KindOf(id NodeID) string {
+	if t == nil || id == 0 || int(id) >= len(t.Nodes) {
+		return ""
+	}
+	kid := int(t.Nodes[id].KindID)
+	if kid < 0 || kid >= len(t.KindNames) {
+		return ""
+	}
+	return t.KindNames[kid]
+}
+
+// ExpandSelection implements IntelliJ-style syntactic Extend Selection (Ctrl+W):
+// given a byte selection [startByte, endByte], it returns the next strictly
+// enclosing CST node span, preferring named syntactic constructs.
+func (t *Tree) ExpandSelection(startByte, endByte uint32) (uint32, uint32, string, bool) {
+	root := t.Root()
+	if root == 0 {
+		return startByte, endByte, "", false
+	}
+	if startByte > endByte {
+		startByte, endByte = endByte, startByte
+	}
+	rootNode := t.Nodes[root]
+	if endByte > rootNode.EndByte {
+		endByte = rootNode.EndByte
+	}
+	if startByte > endByte {
+		startByte = endByte
+	}
+
+	cur := t.deepestCoveringNode(root, startByte, endByte)
+	if cur == 0 {
+		return startByte, endByte, "", false
+	}
+
+	// If caret is zero-width, select the innermost non-empty node first.
+	if startByte == endByte {
+		for cur != 0 {
+			n := t.Nodes[cur]
+			if n.EndByte > n.StartByte {
+				return n.StartByte, n.EndByte, t.KindOf(cur), true
+			}
+			cur = n.Parent
+		}
+		return startByte, endByte, "", false
+	}
+
+	// Otherwise climb until finding a strictly larger enclosing span.
+	for cur != 0 {
+		n := t.Nodes[cur]
+		if n.StartByte < startByte || n.EndByte > endByte {
+			// If an anonymous parent has the exact same span as its named parent, prefer the named one.
+			for !t.Nodes[cur].Named && t.Nodes[cur].Parent != 0 {
+				p := t.Nodes[t.Nodes[cur].Parent]
+				if p.StartByte == n.StartByte && p.EndByte == n.EndByte {
+					cur = t.Nodes[cur].Parent
+					continue
+				}
+				break
+			}
+			chosen := t.Nodes[cur]
+			return chosen.StartByte, chosen.EndByte, t.KindOf(cur), true
+		}
+		cur = n.Parent
+	}
+	return startByte, endByte, "", false
+}
+
+func (t *Tree) deepestCoveringNode(id NodeID, startByte, endByte uint32) NodeID {
+	cur := id
+	for {
+		var bestChild NodeID
+		for ch := t.Nodes[cur].FirstChild; ch != 0; ch = t.Nodes[ch].NextSibling {
+			cn := t.Nodes[ch]
+			if startByte == endByte {
+				if cn.StartByte <= startByte && startByte < cn.EndByte {
+					bestChild = ch
+					break
+				}
+				// Caret immediately after an identifier/leaf token still belongs to it if nothing follows.
+				if cn.StartByte < startByte && startByte == cn.EndByte && bestChild == 0 {
+					bestChild = ch
+				}
+			} else if cn.StartByte <= startByte && endByte <= cn.EndByte {
+				bestChild = ch
+				break
+			}
+		}
+		if bestChild == 0 {
+			return cur
+		}
+		cur = bestChild
+	}
 }
 
 // TokenSpan marks a half-open byte range [StartCol, EndCol) within a single line.
@@ -49,6 +167,197 @@ type TokenSpan struct {
 	StartCol int       `json:"startCol"`
 	EndCol   int       `json:"endCol"`
 	Kind     TokenKind `json:"kind"`
+}
+
+// HighlightLine extracts CST-driven TokenSpans for the line occupying
+// [lineStartByte, lineEndByte) in the document. Subtrees outside the line are
+// pruned in O(log N + visibleNodes).
+func (t *Tree) HighlightLine(lineStartByte, lineEndByte uint32, lineText string) []TokenSpan {
+	if len(lineText) == 0 {
+		return nil
+	}
+	root := t.Root()
+	if root == 0 {
+		return TokenizeLine(doc.LangPlain, lineText)
+	}
+	if lineEndByte <= lineStartByte {
+		return nil
+	}
+
+	var raw []TokenSpan
+	t.collectLineSpans(root, lineStartByte, lineEndByte, lineText, &raw)
+	if len(raw) == 0 {
+		return []TokenSpan{{StartCol: 0, EndCol: len(lineText), Kind: TokenPlain}}
+	}
+	return normalizeLineSpans(raw, len(lineText))
+}
+
+func (t *Tree) collectLineSpans(id NodeID, lineStart, lineEnd uint32, lineText string, out *[]TokenSpan) {
+	n := t.Nodes[id]
+	if n.EndByte <= lineStart || n.StartByte >= lineEnd {
+		return
+	}
+
+	kindName := t.KindOf(id)
+	if atomicKind, ok := classifyAtomicNode(kindName); ok {
+		s := int(max(n.StartByte, lineStart) - lineStart)
+		e := int(min(n.EndByte, lineEnd) - lineStart)
+		if e > len(lineText) {
+			e = len(lineText)
+		}
+		if s < e {
+			*out = append(*out, TokenSpan{StartCol: s, EndCol: e, Kind: atomicKind})
+		}
+		return
+	}
+
+	if n.FirstChild == 0 {
+		s := int(max(n.StartByte, lineStart) - lineStart)
+		e := int(min(n.EndByte, lineEnd) - lineStart)
+		if e > len(lineText) {
+			e = len(lineText)
+		}
+		if s < e {
+			tokKind := t.classifyLeafNode(id, kindName, lineText[s:e])
+			*out = append(*out, TokenSpan{StartCol: s, EndCol: e, Kind: tokKind})
+		}
+		return
+	}
+
+	for ch := n.FirstChild; ch != 0; ch = t.Nodes[ch].NextSibling {
+		cn := t.Nodes[ch]
+		if cn.EndByte <= lineStart {
+			continue
+		}
+		if cn.StartByte >= lineEnd {
+			break
+		}
+		t.collectLineSpans(ch, lineStart, lineEnd, lineText, out)
+	}
+}
+
+func classifyAtomicNode(kind string) (TokenKind, bool) {
+	switch {
+	case strings.Contains(kind, "comment"):
+		return TokenComment, true
+	case kind == "interpreted_string_literal" ||
+		kind == "raw_string_literal" ||
+		kind == "rune_literal" ||
+		kind == "string_literal" ||
+		kind == "string" ||
+		kind == "double_quote_scalar" ||
+		kind == "single_quote_scalar" ||
+		kind == "block_scalar" ||
+		kind == "code_fence_content":
+		return TokenString, true
+	case kind == "int_literal" ||
+		kind == "float_literal" ||
+		kind == "imaginary_literal" ||
+		kind == "decimal_integer_literal" ||
+		kind == "decimal_floating_point_literal" ||
+		kind == "hex_integer_literal" ||
+		kind == "integer" ||
+		kind == "float" ||
+		kind == "number":
+		return TokenNumber, true
+	default:
+		return TokenPlain, false
+	}
+}
+
+func (t *Tree) classifyLeafNode(id NodeID, kindName, text string) TokenKind {
+	n := t.Nodes[id]
+	if !n.Named {
+		if isWordToken(text) {
+			return TokenKeyword
+		}
+		return TokenPlain
+	}
+	switch {
+	case strings.Contains(kindName, "type") ||
+		kindName == "class_name" ||
+		kindName == "atx_heading" ||
+		kindName == "heading_content":
+		return TokenType
+	case strings.Contains(kindName, "string") || kindName == "string_content":
+		return TokenString
+	case strings.Contains(kindName, "number") || strings.Contains(kindName, "int") || strings.Contains(kindName, "float"):
+		return TokenNumber
+	case strings.Contains(kindName, "keyword") ||
+		kindName == "true" || kindName == "false" || kindName == "nil" || kindName == "null" ||
+		kindName == "boolean_scalar" || kindName == "null_scalar" ||
+		kindName == "key" || kindName == "bare_key":
+		return TokenKeyword
+	case kindName == "identifier" || kindName == "field_identifier" || kindName == "property_name":
+		parentKind := t.KindOf(n.Parent)
+		switch {
+		case parentKind == "function_declaration" ||
+			parentKind == "method_declaration" ||
+			parentKind == "function_signature" ||
+			parentKind == "call_expression" ||
+			parentKind == "selector_expression" ||
+			parentKind == "rpc":
+			if parentKind == "selector_expression" {
+				// Only color the method/field name if this is the rightmost child in a call.
+				grandKind := t.KindOf(t.Nodes[n.Parent].Parent)
+				if grandKind == "call_expression" && n.NextSibling == 0 {
+					return TokenFunction
+				}
+				return TokenPlain
+			}
+			return TokenFunction
+		case parentKind == "class_definition" ||
+			parentKind == "type_spec" ||
+			parentKind == "message_name" ||
+			parentKind == "service_name" ||
+			parentKind == "enum_name":
+			return TokenType
+		}
+	}
+	return TokenPlain
+}
+
+func isWordToken(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	hasAlpha := false
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			hasAlpha = true
+		} else if r != '_' && !unicode.IsDigit(r) && r != '@' && r != '-' {
+			return false
+		}
+	}
+	return hasAlpha
+}
+
+func normalizeLineSpans(raw []TokenSpan, lineLen int) []TokenSpan {
+	out := make([]TokenSpan, 0, len(raw))
+	cursor := 0
+	for _, sp := range raw {
+		s := sp.StartCol
+		e := sp.EndCol
+		if s < cursor {
+			s = cursor
+		}
+		if e <= s {
+			continue
+		}
+		if s > cursor {
+			out = append(out, TokenSpan{StartCol: cursor, EndCol: s, Kind: TokenPlain})
+		}
+		if len(out) > 0 && out[len(out)-1].Kind == sp.Kind && out[len(out)-1].EndCol == s {
+			out[len(out)-1].EndCol = e
+		} else {
+			out = append(out, TokenSpan{StartCol: s, EndCol: e, Kind: sp.Kind})
+		}
+		cursor = e
+	}
+	if cursor < lineLen {
+		out = append(out, TokenSpan{StartCol: cursor, EndCol: lineLen, Kind: TokenPlain})
+	}
+	return out
 }
 
 var goKeywords = map[string]bool{
@@ -67,7 +376,7 @@ var dartKeywords = map[string]bool{
 }
 
 // TokenizeLine performs fast zero-CGo lexical classification on a single line
-// for Go and Dart buffers (M0 baseline prior to full gotreesitter query highlights in M2).
+// as a fallback when no CST is available (e.g., plaintext or huge log buffers).
 func TokenizeLine(lang doc.LanguageID, line string) []TokenSpan {
 	if len(line) == 0 {
 		return nil
