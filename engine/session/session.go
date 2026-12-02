@@ -94,6 +94,7 @@ type Session struct {
 	history        *ops.History
 	stubIndex      *index.StubIndex
 	runConfigs     []runengine.Configuration
+	dockLayout     DockLayout
 	reloadCount    int
 }
 
@@ -112,6 +113,7 @@ func New(fsys vfs.FS) *Session {
 		selectionStack: make(map[doc.DocID][]doc.Selection),
 		history:        ops.NewHistory(prefs.HistoryMaxDepth),
 		stubIndex:      index.NewStubIndex(),
+		dockLayout:     DefaultDockLayout(),
 	}
 	return s
 }
@@ -262,6 +264,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.workspace = ws
 			s.runConfigs = configs
 			s.mu.Unlock()
+			s.loadDockLayoutFromDisk(ws.RootDir)
 
 			return map[string]any{
 				"workspace":         ws,
@@ -863,6 +866,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			snap, ok := s.docs[doc.DocID(p.DocID)]
 			inc := s.syntaxTrees[doc.DocID(p.DocID)]
 			defaultMax := s.prefs.ViewportMaxLines
+			softWrap := s.prefs.SoftWrapColumn
 			s.mu.RUnlock()
 			if !ok {
 				return nil, ErrUnknownDoc
@@ -871,7 +875,13 @@ func NewDefaultRegistry() *CommandRegistry {
 			if maxLines == 0 {
 				maxLines = defaultMax
 			}
-			return editorview.BuildSnapshotWithTree(snap, inc.Snapshot(), p.StartLine, maxLines), nil
+			return editorview.BuildSnapshotWithOptions(
+				snap,
+				inc.Snapshot(),
+				p.StartLine,
+				maxLines,
+				editorview.Options{SoftWrapColumn: softWrap},
+			), nil
 		},
 	})
 
@@ -1071,6 +1081,8 @@ func NewDefaultRegistry() *CommandRegistry {
 			}, nil
 		},
 	})
+
+	registerEditorAndDockCommands(reg)
 
 	return reg
 }

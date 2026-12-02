@@ -100,8 +100,14 @@ status = "done"
 [[item]]
 id = "UI-003"
 area = "Workspace & UI"
-title = "Detachable, splittable IntelliJ tool-window docking persistence"
-status = "partial"
+title = "Detachable, splittable IntelliJ tool-window docking persistence (.mach/layout.json)"
+status = "done"
+
+[[item]]
+id = "UI-004"
+area = "Workspace & UI"
+title = "Interactive hardware-key + IME TextInputClient editing, multi-cursor, rectangular selection, soft wrap & folding at 120 Hz"
+status = "done"
 
 [[item]]
 id = "AUTO-001"

@@ -11,7 +11,8 @@ type Preferences struct {
 	Theme            string `json:"theme"`            // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
 	UIFontSize       int    `json:"uiFontSize"`       // 10..24 pt
 	EditorFontSize   int    `json:"editorFontSize"`   // 10..32 pt
-	TabSize          int    `json:"tabSize"`          // 2..8 spaces
+	TabSize          int    `json:"tabSize"`          // 1..8 spaces
+	SoftWrapColumn   int    `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
 	HotReloadOnSave  bool   `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
 	HistoryMaxDepth  int    `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
 	ViewportMaxLines int    `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
@@ -30,6 +31,7 @@ func DefaultPreferences() Preferences {
 		UIFontSize:       13,
 		EditorFontSize:   14,
 		TabSize:          4,
+		SoftWrapColumn:   0,
 		HotReloadOnSave:  true,
 		HistoryMaxDepth:  500,
 		ViewportMaxLines: 80,
@@ -49,6 +51,9 @@ func ValidatePreferences(p Preferences) error {
 	if p.TabSize < 1 || p.TabSize > 8 {
 		return errors.New("prefs: tabSize must be in 1..8")
 	}
+	if p.SoftWrapColumn != 0 && (p.SoftWrapColumn < 40 || p.SoftWrapColumn > 240) {
+		return errors.New("prefs: softWrapColumn must be 0 or in 40..240")
+	}
 	if p.HistoryMaxDepth < 10 || p.HistoryMaxDepth > 5000 {
 		return errors.New("prefs: historyMaxDepth must be in 10..5000")
 	}
@@ -65,6 +70,7 @@ type AppearanceViewModel struct {
 	UIFontSize     int    `json:"uiFontSize"`
 	EditorFontSize int    `json:"editorFontSize"`
 	TabSize        int    `json:"tabSize"`
+	SoftWrapColumn int    `json:"softWrapColumn"`
 }
 
 func (p Preferences) Appearance() AppearanceViewModel {
@@ -73,5 +79,6 @@ func (p Preferences) Appearance() AppearanceViewModel {
 		UIFontSize:     p.UIFontSize,
 		EditorFontSize: p.EditorFontSize,
 		TabSize:        p.TabSize,
+		SoftWrapColumn: p.SoftWrapColumn,
 	}
 }

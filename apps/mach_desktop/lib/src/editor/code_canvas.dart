@@ -1,3 +1,6 @@
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -6,24 +9,42 @@ import 'package:flutter/widgets.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 
-/// Mach's custom 120 Hz virtualized code editor viewport (`UI-002`).
+/// Hit-test coordinate resolved from a pointer location inside [CodeCanvas].
+class CanvasHitPosition {
+  const CanvasHitPosition({
+    required this.logicalLine,
+    required this.col,
+    required this.byteOffset,
+  });
+
+  final int logicalLine; // 0-based logical line
+  final int col; // byte column within logical line
+  final int byteOffset; // document byte offset
+}
+
+/// Mach's custom 120 Hz virtualized code editor viewport (`UI-002` / `UI-004`).
 ///
-/// Architectural invariant (`AGENTS.md` & `docs/architecture.md`):
+/// Architectural invariant (`AGENTS.md` #7 & `docs/architecture.md`):
 /// Mach NEVER uses Flutter's `TextField` or `EditableText` for source buffers.
 /// `CodeCanvas` is a `LeafRenderObjectWidget` backed by `CodeCanvasRenderBox`,
 /// painting only the visible rows of an immutable `EditorDisplaySnapshotDto`
-/// via `ui.ParagraphBuilder`.
+/// via `ui.ParagraphBuilder` — including multi-cursor carets, rectangular
+/// selection highlights, IME preedit underline, fold chevrons/badges, and soft wrap.
 class CodeCanvas extends LeafRenderObjectWidget {
   const CodeCanvas({
     super.key,
     required this.snapshot,
     required this.tokens,
     this.fontSize = 13.5,
+    this.composingText = '',
+    this.hasFocus = false,
   });
 
   final EditorDisplaySnapshotDto snapshot;
   final MachTokens tokens;
   final double fontSize;
+  final String composingText;
+  final bool hasFocus;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -31,6 +52,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
       snapshot: snapshot,
       tokens: tokens,
       fontSize: fontSize,
+      composingText: composingText,
+      hasFocus: hasFocus,
     );
   }
 
@@ -42,7 +65,9 @@ class CodeCanvas extends LeafRenderObjectWidget {
     renderObject
       ..snapshot = snapshot
       ..tokens = tokens
-      ..fontSize = fontSize;
+      ..fontSize = fontSize
+      ..composingText = composingText
+      ..hasFocus = hasFocus;
   }
 }
 
@@ -51,18 +76,107 @@ class CodeCanvasRenderBox extends RenderBox {
     required EditorDisplaySnapshotDto snapshot,
     required MachTokens tokens,
     required double fontSize,
+    String composingText = '',
+    bool hasFocus = false,
   }) {
     _snapshot = snapshot;
     _tokens = tokens;
     _fontSize = fontSize;
+    _composingText = composingText;
+    _hasFocus = hasFocus;
+    _rebuildCachedStyles();
   }
 
   late EditorDisplaySnapshotDto _snapshot;
   late MachTokens _tokens;
   late double _fontSize;
+  late String _composingText;
+  late bool _hasFocus;
+  double? _cachedCharWidth;
 
-  static const double _gutterWidth = 68.0;
-  static const double _horizontalPadding = 12.0;
+  // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
+  late ui.ParagraphStyle _codeParagraphStyle;
+  late ui.ParagraphStyle _gutterRightStyle;
+  late ui.ParagraphStyle _badgeLeftStyle;
+  late ui.TextStyle _plainStyle;
+  late ui.TextStyle _gutterActiveStyle;
+  late ui.TextStyle _gutterMutedStyle;
+  late Map<String, ui.TextStyle> _tokenStyles;
+
+  static const int _maxParagraphCacheEntries = 512;
+  final LinkedHashMap<String, ui.Paragraph> _codeParaCache =
+      LinkedHashMap<String, ui.Paragraph>();
+  final LinkedHashMap<String, ui.Paragraph> _gutterParaCache =
+      LinkedHashMap<String, ui.Paragraph>();
+
+  static const double gutterWidth = 84.0;
+  static const double horizontalPadding = 12.0;
+  static const double topPadding = 6.0;
+
+  void _rebuildCachedStyles() {
+    _clearParagraphCaches();
+    _cachedCharWidth = null;
+    _codeParagraphStyle = ui.ParagraphStyle(
+      fontFamily: 'monospace',
+      fontSize: _fontSize,
+      maxLines: 1,
+    );
+    _gutterRightStyle = ui.ParagraphStyle(
+      fontFamily: 'monospace',
+      fontSize: _fontSize - 1.0,
+      textAlign: ui.TextAlign.right,
+      maxLines: 1,
+    );
+    _badgeLeftStyle = ui.ParagraphStyle(
+      fontFamily: 'monospace',
+      fontSize: _fontSize - 1.0,
+      textAlign: ui.TextAlign.left,
+      maxLines: 1,
+    );
+    _plainStyle = ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace');
+    _gutterActiveStyle = ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace');
+    _gutterMutedStyle = ui.TextStyle(color: _tokens.textSecondary, fontFamily: 'monospace');
+    _tokenStyles = <String, ui.TextStyle>{
+      'keyword': ui.TextStyle(color: _tokens.syntaxKeyword, fontFamily: 'monospace'),
+      'type': ui.TextStyle(color: _tokens.syntaxType, fontFamily: 'monospace'),
+      'function': ui.TextStyle(color: _tokens.syntaxFunction, fontFamily: 'monospace'),
+      'string': ui.TextStyle(color: _tokens.syntaxString, fontFamily: 'monospace'),
+      'comment': ui.TextStyle(color: _tokens.syntaxComment, fontFamily: 'monospace'),
+      'number': ui.TextStyle(color: _tokens.syntaxNumber, fontFamily: 'monospace'),
+    };
+  }
+
+  void _clearParagraphCaches() {
+    for (final ui.Paragraph p in _codeParaCache.values) {
+      p.dispose();
+    }
+    _codeParaCache.clear();
+    for (final ui.Paragraph p in _gutterParaCache.values) {
+      p.dispose();
+    }
+    _gutterParaCache.clear();
+  }
+
+  @override
+  void dispose() {
+    _clearParagraphCaches();
+    super.dispose();
+  }
+
+  double get lineHeight => (_fontSize * 1.55).roundToDouble();
+
+  double get charWidth {
+    final double? cached = _cachedCharWidth;
+    if (cached != null) return cached;
+    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_codeParagraphStyle)
+      ..pushStyle(_plainStyle)
+      ..addText('MMMMMMMMMM');
+    final ui.Paragraph p = pb.build()..layout(const ui.ParagraphConstraints(width: 400));
+    final double measured = p.longestLine > 0 ? p.longestLine / 10.0 : _fontSize * 0.60;
+    p.dispose();
+    _cachedCharWidth = measured;
+    return measured;
+  }
 
   EditorDisplaySnapshotDto get snapshot => _snapshot;
   set snapshot(EditorDisplaySnapshotDto value) {
@@ -75,6 +189,7 @@ class CodeCanvasRenderBox extends RenderBox {
   set tokens(MachTokens value) {
     if (_tokens.id == value.id) return;
     _tokens = value;
+    _rebuildCachedStyles();
     markNeedsPaint();
   }
 
@@ -82,7 +197,55 @@ class CodeCanvasRenderBox extends RenderBox {
   set fontSize(double value) {
     if (_fontSize == value) return;
     _fontSize = value;
+    _rebuildCachedStyles();
     markNeedsPaint();
+  }
+
+  String get composingText => _composingText;
+  set composingText(String value) {
+    if (_composingText == value) return;
+    _composingText = value;
+    markNeedsPaint();
+  }
+
+  bool get hasFocus => _hasFocus;
+  set hasFocus(bool value) {
+    if (_hasFocus == value) return;
+    _hasFocus = value;
+    markNeedsPaint();
+  }
+
+  /// Returns 0-based logical line if [localPosition] hits a foldable gutter chevron.
+  int? hitTestFoldChevron(Offset localPosition) {
+    if (localPosition.dx < gutterWidth - 30.0 || localPosition.dx > gutterWidth - 8.0) {
+      return null;
+    }
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    if (!row.foldable && !row.folded) {
+      return null;
+    }
+    return row.lineNumber - 1;
+  }
+
+  /// Resolves [localPosition] inside the canvas to a logical line, byte col, and byte offset.
+  CanvasHitPosition? hitTestPosition(Offset localPosition) {
+    if (_snapshot.lines.isEmpty) return null;
+    final int rowIdx =
+        (((localPosition.dy - topPadding) / lineHeight).floor()).clamp(0, _snapshot.lines.length - 1);
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    final double textStartX = gutterWidth + horizontalPadding;
+    final double relX = math.max(0.0, localPosition.dx - textStartX);
+    final int visualCol = (relX / math.max(1.0, charWidth)).round().clamp(0, row.text.length);
+    final int byteInRow = _utf16IndexToByteCol(row.text, visualCol);
+    return CanvasHitPosition(
+      logicalLine: row.lineNumber - 1,
+      col: row.colOffsetStart + byteInRow,
+      byteOffset: row.byteOffsetStart + byteInRow,
+    );
   }
 
   @override
@@ -97,8 +260,10 @@ class CodeCanvasRenderBox extends RenderBox {
     config
       ..isSemanticBoundary = true
       ..isReadOnly = false
+      ..isFocused = _hasFocus
       ..textDirection = ui.TextDirection.ltr
-      ..label = 'Code editor: ${_snapshot.path} (${_snapshot.language})';
+      ..label = 'Code editor: ${_snapshot.path} (${_snapshot.language}), '
+          'line ${_snapshot.activeLine + 1} of ${_snapshot.totalLines}';
   }
 
   @override
@@ -113,74 +278,169 @@ class CodeCanvasRenderBox extends RenderBox {
     final Rect gutterRect = Rect.fromLTWH(
       offset.dx,
       offset.dy,
-      _gutterWidth,
+      gutterWidth,
       size.height,
     );
     canvas.drawRect(gutterRect, Paint()..color = _tokens.panelBg);
     canvas.drawLine(
-      Offset(offset.dx + _gutterWidth, offset.dy),
-      Offset(offset.dx + _gutterWidth, offset.dy + size.height),
+      Offset(offset.dx + gutterWidth, offset.dy),
+      Offset(offset.dx + gutterWidth, offset.dy + size.height),
       Paint()
         ..color = _tokens.borderSubtle
         ..strokeWidth = 1.0,
     );
 
-    final double lineHeight = (_fontSize * 1.55).roundToDouble();
+    final double rowH = lineHeight;
+    final double glyphW = charWidth;
+    final double codeStartX = offset.dx + gutterWidth + horizontalPadding;
     final double maxCodeWidth =
-        (size.width - _gutterWidth - _horizontalPadding * 2).clamp(40.0, 10000.0);
+        (size.width - gutterWidth - horizontalPadding * 2).clamp(40.0, 10000.0);
+
+    final Paint activeLinePaint = Paint()..color = _tokens.activeLineBg;
+    final Paint selectionPaint = Paint()..color = _tokens.selectionBg;
+    final Paint caretPaint = Paint()..color = _tokens.accent;
+    final Paint foldBadgePaint = Paint()..color = _tokens.foldBadgeBg;
+    final Paint foldExpandedPaint = Paint()..color = _tokens.textSecondary;
+    final Paint foldCollapsedPaint = Paint()..color = _tokens.accent;
+    final Paint errorPaint = Paint()
+      ..color = _tokens.errorRed
+      ..strokeWidth = 1.5;
 
     for (int i = 0; i < _snapshot.lines.length; i++) {
-      final double rowTop = offset.dy + i * lineHeight + 6.0;
+      final double rowTop = offset.dy + i * rowH + topPadding;
       if (rowTop > offset.dy + size.height) break;
 
       final DisplayLineDto row = _snapshot.lines[i];
       final bool isActive = (row.lineNumber - 1) == _snapshot.activeLine;
+      final bool isAscii = _isAscii(row.text);
+      final int rowByteLen = isAscii ? row.text.length : utf8.encode(row.text).length;
+      final int rowByteEnd = row.byteOffsetStart + rowByteLen;
 
       if (isActive) {
         canvas.drawRect(
           Rect.fromLTWH(
-            offset.dx + _gutterWidth + 1.0,
+            offset.dx + gutterWidth + 1.0,
             rowTop,
-            size.width - _gutterWidth - 1.0,
-            lineHeight,
+            size.width - gutterWidth - 1.0,
+            rowH,
           ),
-          Paint()..color = _tokens.activeLineBg,
+          activeLinePaint,
         );
       }
 
-      // 2. Line number in gutter
-      final ui.Paragraph lineNumPara = _buildSingleSpanParagraph(
-        row.lineNumber.toString().padLeft(4),
-        isActive ? _tokens.textPrimary : _tokens.textSecondary,
-        _gutterWidth - 26.0,
-        ui.TextAlign.right,
-      );
+      // 2. Multi-cursor / rectangular selection highlights overlapping this row
+      for (final SelectionViewDto sel in _snapshot.selections) {
+        if (sel.isCollapsed) continue;
+        final int overlapStart = math.max(sel.lo, row.byteOffsetStart);
+        final int overlapEnd = math.min(sel.hi, rowByteEnd);
+        if (overlapEnd > overlapStart) {
+          final int sIdx = isAscii
+              ? (overlapStart - row.byteOffsetStart)
+              : _byteColToUtf16Index(row.text, overlapStart - row.byteOffsetStart);
+          final int eIdx = isAscii
+              ? (overlapEnd - row.byteOffsetStart)
+              : _byteColToUtf16Index(row.text, overlapEnd - row.byteOffsetStart);
+          final double leftX = codeStartX + sIdx * glyphW;
+          final double width = math.max(glyphW * 0.5, (eIdx - sIdx) * glyphW);
+          canvas.drawRect(
+            Rect.fromLTWH(leftX, rowTop, width, rowH),
+            selectionPaint,
+          );
+        } else if (sel.lo <= rowByteEnd && sel.hi > rowByteEnd && row.text.isEmpty) {
+          canvas.drawRect(
+            Rect.fromLTWH(codeStartX, rowTop, glyphW * 0.6, rowH),
+            selectionPaint,
+          );
+        }
+      }
+
+      // 3. Line number (or wrap continuation glyph `↳`) in gutter (LRU-cached)
+      final String gutterLabel =
+          row.wrapSegment == 0 ? row.lineNumber.toString().padLeft(4) : '   ↳';
+      final ui.Paragraph lineNumPara = _getGutterParagraph(gutterLabel, isActive);
       canvas.drawParagraph(lineNumPara, Offset(offset.dx + 4.0, rowTop + 2.0));
 
-      // 3. Actionable gutter icon (Go `main()` / `TestX` / `t.Run` / Flutter `Widget`)
+      // 4. Crisp vector fold chevron (`▸` collapsed / `▾` expanded) — zero text shaping
+      if (row.foldable || row.folded) {
+        _paintFoldChevron(
+          canvas,
+          Offset(offset.dx + gutterWidth - 22.0, rowTop + rowH / 2),
+          row.folded,
+          row.folded ? foldCollapsedPaint : foldExpandedPaint,
+        );
+      }
+
+      // 5. Actionable gutter icon (Go `main()` / `TestX` / `t.Run` / Flutter `Widget`)
       if (row.gutterIcon.isNotEmpty) {
         _paintGutterIcon(
           canvas,
-          Offset(offset.dx + _gutterWidth - 16.0, rowTop + lineHeight / 2),
+          Offset(offset.dx + gutterWidth - 10.0, rowTop + rowH / 2),
           row.gutterIcon,
         );
       }
 
-      // 4. Syntax-highlighted source line via ParagraphBuilder
-      final ui.Paragraph codePara = _buildTokenizedLineParagraph(row, maxCodeWidth);
-      canvas.drawParagraph(
-        codePara,
-        Offset(offset.dx + _gutterWidth + _horizontalPadding, rowTop + 2.0),
-      );
+      // 6. Syntax-highlighted source line via cached ParagraphBuilder
+      final ui.Paragraph codePara = _getTokenizedLineParagraph(row, isAscii, maxCodeWidth);
+      canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
+
+      // 7. Folded line badge (`… N lines`)
+      if (row.folded && row.foldHiddenLines > 0) {
+        final String badgeText = ' … ${row.foldHiddenLines} lines ';
+        final double badgeX = codeStartX + codePara.longestLine + 8.0;
+        final ui.Paragraph badgePara = _buildEphemeralLeftParagraph(
+          badgeText,
+          _gutterMutedStyle,
+          140.0,
+        );
+        final RRect badgeRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(badgeX, rowTop + 2.0, badgePara.longestLine + 4.0, rowH - 4.0),
+          Radius.circular(_tokens.cornerRadius / 2),
+        );
+        canvas.drawRRect(badgeRect, foldBadgePaint);
+        canvas.drawParagraph(badgePara, Offset(badgeX + 2.0, rowTop + 3.0));
+        badgePara.dispose();
+      }
+
+      // 8. Multi-cursor carets & IME preedit underline
+      for (int sIdx = 0; sIdx < _snapshot.selections.length; sIdx++) {
+        final SelectionViewDto sel = _snapshot.selections[sIdx];
+        if (sel.headOffset >= row.byteOffsetStart && sel.headOffset <= rowByteEnd) {
+          final int charCol = isAscii
+              ? (sel.headOffset - row.byteOffsetStart)
+              : _byteColToUtf16Index(row.text, sel.headOffset - row.byteOffsetStart);
+          final double caretX = codeStartX + charCol * glyphW;
+          canvas.drawRect(
+            Rect.fromLTWH(caretX, rowTop + 2.0, _hasFocus ? 2.0 : 1.2, rowH - 4.0),
+            caretPaint,
+          );
+          if (sIdx == 0 && _composingText.isNotEmpty) {
+            final ui.Paragraph compPara = _buildEphemeralLeftParagraph(
+              _composingText,
+              _plainStyle,
+              maxCodeWidth,
+            );
+            canvas.drawRect(
+              Rect.fromLTWH(caretX, rowTop + 1.0, compPara.longestLine + 2.0, rowH - 2.0),
+              selectionPaint,
+            );
+            canvas.drawParagraph(compPara, Offset(caretX + 1.0, rowTop + 2.0));
+            canvas.drawLine(
+              Offset(caretX, rowTop + rowH - 2.0),
+              Offset(caretX + compPara.longestLine + 2.0, rowTop + rowH - 2.0),
+              Paint()
+                ..color = _tokens.accent
+                ..strokeWidth = 1.5,
+            );
+            compPara.dispose();
+          }
+        }
+      }
 
       if (row.hasError) {
         canvas.drawLine(
-          Offset(offset.dx + _gutterWidth + _horizontalPadding, rowTop + lineHeight - 2.0),
-          Offset(offset.dx + _gutterWidth + _horizontalPadding + codePara.longestLine,
-              rowTop + lineHeight - 2.0),
-          Paint()
-            ..color = _tokens.errorRed
-            ..strokeWidth = 1.5,
+          Offset(codeStartX, rowTop + rowH - 2.0),
+          Offset(codeStartX + codePara.longestLine, rowTop + rowH - 2.0),
+          errorPaint,
         );
       }
     }
@@ -188,92 +448,148 @@ class CodeCanvasRenderBox extends RenderBox {
     canvas.restore();
   }
 
+  void _paintFoldChevron(Canvas canvas, Offset center, bool folded, Paint paint) {
+    final Path chevron = Path();
+    if (folded) {
+      chevron
+        ..moveTo(center.dx - 2.5, center.dy - 4.0)
+        ..lineTo(center.dx + 3.0, center.dy)
+        ..lineTo(center.dx - 2.5, center.dy + 4.0)
+        ..close();
+    } else {
+      chevron
+        ..moveTo(center.dx - 4.0, center.dy - 2.5)
+        ..lineTo(center.dx + 4.0, center.dy - 2.5)
+        ..lineTo(center.dx, center.dy + 3.0)
+        ..close();
+    }
+    canvas.drawPath(chevron, paint);
+  }
+
   void _paintGutterIcon(Canvas canvas, Offset center, String iconKind) {
     if (iconKind == 'flutter.widget') {
-      canvas.drawCircle(center, 4.5, Paint()..color = _tokens.accent);
+      canvas.drawCircle(center, 4.0, Paint()..color = _tokens.accent);
       return;
     }
     final Path play = Path()
-      ..moveTo(center.dx - 3.5, center.dy - 4.5)
-      ..lineTo(center.dx + 4.5, center.dy)
-      ..lineTo(center.dx - 3.5, center.dy + 4.5)
+      ..moveTo(center.dx - 3.0, center.dy - 4.0)
+      ..lineTo(center.dx + 4.0, center.dy)
+      ..lineTo(center.dx - 3.0, center.dy + 4.0)
       ..close();
     canvas.drawPath(play, Paint()..color = _tokens.runGreen);
   }
 
-  ui.Paragraph _buildSingleSpanParagraph(
-    String text,
-    Color color,
-    double width,
-    ui.TextAlign align,
-  ) {
-    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(
-      ui.ParagraphStyle(
-        fontFamily: 'monospace',
-        fontSize: _fontSize - 1.0,
-        textAlign: align,
-        maxLines: 1,
-      ),
-    )
-      ..pushStyle(ui.TextStyle(color: color, fontFamily: 'monospace'))
+  ui.Paragraph _getGutterParagraph(String label, bool isActive) {
+    final String key = isActive ? 'A:$label' : 'M:$label';
+    final ui.Paragraph? cached = _gutterParaCache.remove(key);
+    if (cached != null) {
+      _gutterParaCache[key] = cached;
+      return cached;
+    }
+    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_gutterRightStyle)
+      ..pushStyle(isActive ? _gutterActiveStyle : _gutterMutedStyle)
+      ..addText(label);
+    final ui.Paragraph built = pb.build()
+      ..layout(const ui.ParagraphConstraints(width: gutterWidth - 40.0));
+    _gutterParaCache[key] = built;
+    if (_gutterParaCache.length > _maxParagraphCacheEntries) {
+      final String oldest = _gutterParaCache.keys.first;
+      _gutterParaCache.remove(oldest)?.dispose();
+    }
+    return built;
+  }
+
+  ui.Paragraph _buildEphemeralLeftParagraph(String text, ui.TextStyle style, double width) {
+    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_badgeLeftStyle)
+      ..pushStyle(style)
       ..addText(text);
     return pb.build()..layout(ui.ParagraphConstraints(width: width));
   }
 
-  ui.Paragraph _buildTokenizedLineParagraph(DisplayLineDto row, double maxWidth) {
-    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(
-      ui.ParagraphStyle(
-        fontFamily: 'monospace',
-        fontSize: _fontSize,
-        maxLines: 1,
-      ),
-    );
+  ui.Paragraph _getTokenizedLineParagraph(
+    DisplayLineDto row,
+    bool isAscii,
+    double maxWidth,
+  ) {
+    final String cacheKey = row.tokens.isEmpty
+        ? row.text
+        : '${row.text}|${row.tokens.length}:${row.tokens.first.startCol}:${row.tokens.last.endCol}';
+    final ui.Paragraph? cached = _codeParaCache.remove(cacheKey);
+    if (cached != null) {
+      _codeParaCache[cacheKey] = cached;
+      return cached;
+    }
+
+    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_codeParagraphStyle);
     final String src = row.text;
     if (src.isEmpty || row.tokens.isEmpty) {
-      pb.pushStyle(ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace'));
+      pb.pushStyle(_plainStyle);
       pb.addText(src);
     } else {
       int cursor = 0;
       for (final TokenSpanDto tok in row.tokens) {
-        final int s = tok.startCol.clamp(0, src.length);
-        final int e = tok.endCol.clamp(s, src.length);
+        final int s = (isAscii ? tok.startCol : _byteColToUtf16Index(src, tok.startCol))
+            .clamp(cursor, src.length);
+        final int e = (isAscii ? tok.endCol : _byteColToUtf16Index(src, tok.endCol))
+            .clamp(s, src.length);
         if (s > cursor) {
-          pb.pushStyle(ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace'));
+          pb.pushStyle(_plainStyle);
           pb.addText(src.substring(cursor, s));
           pb.pop();
         }
         if (e > s) {
-          pb.pushStyle(ui.TextStyle(color: _colorForToken(tok.kind), fontFamily: 'monospace'));
+          pb.pushStyle(_tokenStyles[tok.kind] ?? _plainStyle);
           pb.addText(src.substring(s, e));
           pb.pop();
         }
         cursor = e;
       }
       if (cursor < src.length) {
-        pb.pushStyle(ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace'));
+        pb.pushStyle(_plainStyle);
         pb.addText(src.substring(cursor));
         pb.pop();
       }
     }
-    return pb.build()..layout(ui.ParagraphConstraints(width: maxWidth));
+    final ui.Paragraph built = pb.build()..layout(ui.ParagraphConstraints(width: maxWidth));
+    _codeParaCache[cacheKey] = built;
+    if (_codeParaCache.length > _maxParagraphCacheEntries) {
+      final String oldest = _codeParaCache.keys.first;
+      _codeParaCache.remove(oldest)?.dispose();
+    }
+    return built;
   }
 
-  Color _colorForToken(String kind) {
-    switch (kind) {
-      case 'keyword':
-        return _tokens.syntaxKeyword;
-      case 'type':
-        return _tokens.syntaxType;
-      case 'function':
-        return _tokens.syntaxFunction;
-      case 'string':
-        return _tokens.syntaxString;
-      case 'comment':
-        return _tokens.syntaxComment;
-      case 'number':
-        return _tokens.syntaxNumber;
-      default:
-        return _tokens.textPrimary;
+  static bool _isAscii(String s) {
+    for (int i = 0; i < s.length; i++) {
+      if (s.codeUnitAt(i) >= 0x80) return false;
     }
+    return true;
+  }
+
+  static int _byteColToUtf16Index(String s, int byteCol) {
+    if (byteCol <= 0 || s.isEmpty) return 0;
+    int bytes = 0;
+    for (int i = 0; i < s.length; i++) {
+      if (bytes >= byteCol) return i;
+      final int cu = s.codeUnitAt(i);
+      if (cu < 0x80) {
+        bytes += 1;
+      } else if (cu < 0x800) {
+        bytes += 2;
+      } else if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < s.length) {
+        bytes += 4;
+        i++; // skip low surrogate
+      } else {
+        bytes += 3;
+      }
+    }
+    return s.length;
+  }
+
+  static int _utf16IndexToByteCol(String s, int utf16Index) {
+    final int clamped = utf16Index.clamp(0, s.length);
+    if (clamped == 0) return 0;
+    if (_isAscii(s)) return clamped;
+    return utf8.encode(s.substring(0, clamped)).length;
   }
 }

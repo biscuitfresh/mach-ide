@@ -1,0 +1,59 @@
+package editorview_test
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"mach.dev/engine/doc"
+	"mach.dev/engine/editorview"
+	"mach.dev/engine/text"
+)
+
+func TestBuildSnapshot50kLinesBudgetP2(t *testing.T) {
+	var b strings.Builder
+	b.Grow(50000 * 72)
+	b.WriteString("package bench\n\n")
+	for i := 0; i < 49998; i++ {
+		fmt.Fprintf(&b, "func worker_%05d(v int) int { return v + %d }\n", i, i)
+	}
+	rp, err := text.NewRope(b.String())
+	if err != nil {
+		t.Fatalf("NewRope: %v", err)
+	}
+	snap := doc.BufferSnapshot{
+		ID:       "bench50k.go",
+		Path:     "bench50k.go",
+		Language: doc.LangGo,
+		Revision: 1,
+		Rope:     rp,
+		Selections: []doc.Selection{
+			{AnchorOffset: 25000 * 48, HeadOffset: 25000*48 + 12},
+		},
+		FoldedRanges: []doc.FoldRange{{StartLine: 25002, EndLine: 25010}},
+	}
+
+	// Warmup
+	_ = editorview.BuildSnapshotWithOptions(snap, nil, 25000, 80, editorview.Options{SoftWrapColumn: 100})
+
+	const runs = 40
+	latencies := make([]float64, 0, runs)
+	for i := 0; i < runs; i++ {
+		start := time.Now()
+		ds := editorview.BuildSnapshotWithOptions(snap, nil, 20000+i*100, 80, editorview.Options{SoftWrapColumn: 100})
+		elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
+		if len(ds.Lines) != 80 {
+			t.Fatalf("expected 80 display lines, got %d", len(ds.Lines))
+		}
+		latencies = append(latencies, elapsedMs)
+	}
+	sort.Float64s(latencies)
+	p50 := latencies[runs/2]
+	p95 := latencies[(runs*95)/100]
+	t.Logf("P2 50k-line 80-row BuildSnapshotWithOptions: p50=%.3fms p95=%.3fms max=%.3fms", p50, p95, latencies[runs-1])
+	if p95 > 1.0 {
+		t.Fatalf("P2 regression: p95=%.3fms > 1.0ms", p95)
+	}
+}

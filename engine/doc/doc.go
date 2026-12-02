@@ -83,22 +83,29 @@ type Selection struct {
 	HeadOffset   int `json:"headOffset"`
 }
 
+// FoldRange represents a collapsed line range [StartLine+1, EndLine] (0-based).
+type FoldRange struct {
+	StartLine int `json:"startLine"`
+	EndLine   int `json:"endLine"`
+}
+
 // BufferSnapshot is an immutable, lock-free snapshot of an open document.
 // Readers (UI viewport, background indexers, refactorings) hold a value copy
 // whose underlying Rope chunks are shared without copying text.
 type BufferSnapshot struct {
-	ID          DocID        `json:"id"`
-	Path        string       `json:"path"`
-	Language    LanguageID   `json:"language"`
-	Revision    uint64       `json:"revision"`
-	Dirty       bool         `json:"dirty"`
-	Rope        text.Rope    `json:"-"`
-	Selections  []Selection  `json:"selections"`
-	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
+	ID           DocID        `json:"id"`
+	Path         string       `json:"path"`
+	Language     LanguageID   `json:"language"`
+	Revision     uint64       `json:"revision"`
+	Dirty        bool         `json:"dirty"`
+	Rope         text.Rope    `json:"-"`
+	Selections   []Selection  `json:"selections"`
+	FoldedRanges []FoldRange  `json:"foldedRanges,omitempty"`
+	Diagnostics  []Diagnostic `json:"diagnostics,omitempty"`
 }
 
 // RebaseAfterEdit returns a derived BufferSnapshot with a new Rope, incremented
-// Revision, Dirty=true, and rebased Diagnostics and Selections.
+// Revision, Dirty=true, and rebased Diagnostics, Selections, and FoldedRanges.
 func (b BufferSnapshot) RebaseAfterEdit(nextRope text.Rope, editStart, deletedBytes, insertedBytes int) BufferSnapshot {
 	diags := make([]Diagnostic, len(b.Diagnostics))
 	for i, d := range b.Diagnostics {
@@ -116,10 +123,18 @@ func (b BufferSnapshot) RebaseAfterEdit(nextRope text.Rope, editStart, deletedBy
 		caret := editStart + insertedBytes
 		sels = []Selection{{AnchorOffset: caret, HeadOffset: caret}}
 	}
+	maxLine := nextRope.LineCount() - 1
+	var folds []FoldRange
+	for _, f := range b.FoldedRanges {
+		if f.StartLine >= 0 && f.EndLine > f.StartLine && f.EndLine <= maxLine {
+			folds = append(folds, f)
+		}
+	}
 	b.Rope = nextRope
 	b.Revision++
 	b.Dirty = true
 	b.Diagnostics = diags
 	b.Selections = sels
+	b.FoldedRanges = folds
 	return b
 }

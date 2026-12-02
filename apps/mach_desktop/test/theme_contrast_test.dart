@@ -35,6 +35,8 @@ void main() {
         ('headerBg', theme.headerBg),
         ('statusBarBg', theme.statusBarBg),
         ('activeLineBg', theme.activeLineBg),
+        ('selectionBg', theme.selectionBg),
+        ('foldBadgeBg', theme.foldBadgeBg),
       ];
       for (final (String surfaceName, Color surfaceColor) in surfaces) {
         final double primaryRatio = _contrastRatio(theme.textPrimary, surfaceColor);

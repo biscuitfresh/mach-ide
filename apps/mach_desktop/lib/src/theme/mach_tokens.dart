@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 /// Tokenized design system for Mach Desktop (`docs/ui-design.md`).
 ///
-/// Rule (AGENTS.md #14): Widgets MUST read colors, radii, and font metrics from
+/// Rule (AGENTS.md #12): Widgets MUST read colors, radii, and font metrics from
 /// `MachTokens.of(context)` rather than hard-coding color literals. Every theme
 /// guarantees >= 4.5:1 WCAG contrast for primary and secondary text on all
 /// surfaces (`test/theme_contrast_test.dart`).
@@ -17,6 +17,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
     required this.headerBg,
     required this.statusBarBg,
     required this.activeLineBg,
+    required this.selectionBg,
+    required this.foldBadgeBg,
     required this.borderSubtle,
     required this.accent,
     required this.runGreen,
@@ -40,6 +42,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
   final Color headerBg;
   final Color statusBarBg;
   final Color activeLineBg;
+  final Color selectionBg;
+  final Color foldBadgeBg;
   final Color borderSubtle;
   final Color accent;
   final Color runGreen;
@@ -63,6 +67,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
     headerBg: Color(0xFF13151A),
     statusBarBg: Color(0xFF13151A),
     activeLineBg: Color(0xFF232733),
+    selectionBg: Color(0xFF1F365C),
+    foldBadgeBg: Color(0xFF252A36),
     borderSubtle: Color(0xFF2E3340),
     accent: Color(0xFF4C8DFF),
     runGreen: Color(0xFF49C774),
@@ -87,6 +93,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
     headerBg: Color(0xFF232528),
     statusBarBg: Color(0xFF232528),
     activeLineBg: Color(0xFF26282E),
+    selectionBg: Color(0xFF203A6B),
+    foldBadgeBg: Color(0xFF30333A),
     borderSubtle: Color(0xFF393B40),
     accent: Color(0xFF3574F0),
     runGreen: Color(0xFF57965C),
@@ -111,6 +119,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
     headerBg: Color(0xFFEBEEF4),
     statusBarBg: Color(0xFFEBEEF4),
     activeLineBg: Color(0xFFF0F4FC),
+    selectionBg: Color(0xFFD6E4FF),
+    foldBadgeBg: Color(0xFFE3E8F2),
     borderSubtle: Color(0xFFD4DAE4),
     accent: Color(0xFF245BDB),
     runGreen: Color(0xFF1E7E3E),
@@ -135,6 +145,8 @@ class MachTokens extends ThemeExtension<MachTokens> {
     headerBg: Color(0xFF06080B),
     statusBarBg: Color(0xFF06080B),
     activeLineBg: Color(0xFF182232),
+    selectionBg: Color(0xFF1A3A6E),
+    foldBadgeBg: Color(0xFF1B2436),
     borderSubtle: Color(0xFF7A8CA8),
     accent: Color(0xFF66B2FF),
     runGreen: Color(0xFF5CE68A),

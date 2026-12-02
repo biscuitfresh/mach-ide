@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
-/// TokenSpan inside a single virtualized [DisplayLine].
+/// TokenSpan inside a single virtualized [DisplayLineDto].
 class TokenSpanDto {
   const TokenSpanDto({
     required this.startCol,
@@ -21,30 +22,94 @@ class TokenSpanDto {
       kind: (json['kind'] as String?) ?? 'plain',
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'startCol': startCol,
+        'endCol': endCol,
+        'kind': kind,
+      };
 }
 
-/// One row of a virtualized [EditorDisplaySnapshotDto].
+/// Multi-cursor / selection coordinate projection from `engine/editorview`.
+class SelectionViewDto {
+  const SelectionViewDto({
+    required this.anchorLine,
+    required this.anchorCol,
+    required this.headLine,
+    required this.headCol,
+    required this.anchorOffset,
+    required this.headOffset,
+  });
+
+  final int anchorLine;
+  final int anchorCol;
+  final int headLine;
+  final int headCol;
+  final int anchorOffset;
+  final int headOffset;
+
+  int get lo => math.min(anchorOffset, headOffset);
+  int get hi => math.max(anchorOffset, headOffset);
+  bool get isCollapsed => anchorOffset == headOffset;
+
+  factory SelectionViewDto.fromJson(Map<String, dynamic> json) {
+    return SelectionViewDto(
+      anchorLine: (json['anchorLine'] as num?)?.toInt() ?? 0,
+      anchorCol: (json['anchorCol'] as num?)?.toInt() ?? 0,
+      headLine: (json['headLine'] as num?)?.toInt() ?? 0,
+      headCol: (json['headCol'] as num?)?.toInt() ?? 0,
+      anchorOffset: (json['anchorOffset'] as num?)?.toInt() ?? 0,
+      headOffset: (json['headOffset'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'anchorLine': anchorLine,
+        'anchorCol': anchorCol,
+        'headLine': headLine,
+        'headCol': headCol,
+        'anchorOffset': anchorOffset,
+        'headOffset': headOffset,
+      };
+}
+
+/// One visual row of a virtualized [EditorDisplaySnapshotDto].
 class DisplayLineDto {
   const DisplayLineDto({
     required this.lineNumber,
     required this.text,
+    this.wrapSegment = 0,
+    this.byteOffsetStart = 0,
+    this.colOffsetStart = 0,
     this.tokens = const <TokenSpanDto>[],
     this.gutterIcon = '',
     this.gutterTarget = '',
     this.hasError = false,
+    this.foldable = false,
+    this.folded = false,
+    this.foldHiddenLines = 0,
   });
 
-  final int lineNumber;
+  final int lineNumber; // 1-based logical line
   final String text;
+  final int wrapSegment;
+  final int byteOffsetStart;
+  final int colOffsetStart;
   final List<TokenSpanDto> tokens;
   final String gutterIcon;
   final String gutterTarget;
   final bool hasError;
+  final bool foldable;
+  final bool folded;
+  final int foldHiddenLines;
 
   factory DisplayLineDto.fromJson(Map<String, dynamic> json) {
     final rawTokens = json['tokens'] as List<dynamic>? ?? const <dynamic>[];
     return DisplayLineDto(
       lineNumber: (json['lineNumber'] as num?)?.toInt() ?? 1,
+      wrapSegment: (json['wrapSegment'] as num?)?.toInt() ?? 0,
+      byteOffsetStart: (json['byteOffsetStart'] as num?)?.toInt() ?? 0,
+      colOffsetStart: (json['colOffsetStart'] as num?)?.toInt() ?? 0,
       text: (json['text'] as String?) ?? '',
       tokens: rawTokens
           .whereType<Map<String, dynamic>>()
@@ -53,8 +118,26 @@ class DisplayLineDto {
       gutterIcon: (json['gutterIcon'] as String?) ?? '',
       gutterTarget: (json['gutterTarget'] as String?) ?? '',
       hasError: (json['hasError'] as bool?) ?? false,
+      foldable: (json['foldable'] as bool?) ?? false,
+      folded: (json['folded'] as bool?) ?? false,
+      foldHiddenLines: (json['foldHiddenLines'] as num?)?.toInt() ?? 0,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'lineNumber': lineNumber,
+        'wrapSegment': wrapSegment,
+        'byteOffsetStart': byteOffsetStart,
+        'colOffsetStart': colOffsetStart,
+        'text': text,
+        'tokens': tokens.map((TokenSpanDto t) => t.toJson()).toList(growable: false),
+        'gutterIcon': gutterIcon,
+        'gutterTarget': gutterTarget,
+        'hasError': hasError,
+        'foldable': foldable,
+        'folded': folded,
+        'foldHiddenLines': foldHiddenLines,
+      };
 }
 
 /// Toolkit-agnostic viewport snapshot produced by `engine/editorview`.
@@ -69,6 +152,8 @@ class EditorDisplaySnapshotDto {
     required this.startLine,
     required this.activeLine,
     required this.lines,
+    this.softWrapColumn = 0,
+    this.selections = const <SelectionViewDto>[],
   });
 
   final String docId;
@@ -79,10 +164,13 @@ class EditorDisplaySnapshotDto {
   final int totalLines;
   final int startLine;
   final int activeLine;
+  final int softWrapColumn;
+  final List<SelectionViewDto> selections;
   final List<DisplayLineDto> lines;
 
   factory EditorDisplaySnapshotDto.fromJson(Map<String, dynamic> json) {
     final rawLines = json['lines'] as List<dynamic>? ?? const <dynamic>[];
+    final rawSels = json['selections'] as List<dynamic>? ?? const <dynamic>[];
     return EditorDisplaySnapshotDto(
       docId: (json['docId'] as String?) ?? '',
       path: (json['path'] as String?) ?? '',
@@ -92,12 +180,104 @@ class EditorDisplaySnapshotDto {
       totalLines: (json['totalLines'] as num?)?.toInt() ?? rawLines.length,
       startLine: (json['startLine'] as num?)?.toInt() ?? 0,
       activeLine: (json['activeLine'] as num?)?.toInt() ?? 0,
+      softWrapColumn: (json['softWrapColumn'] as num?)?.toInt() ?? 0,
+      selections: rawSels
+          .whereType<Map<String, dynamic>>()
+          .map(SelectionViewDto.fromJson)
+          .toList(growable: false),
       lines: rawLines
           .whereType<Map<String, dynamic>>()
           .map(DisplayLineDto.fromJson)
           .toList(growable: false),
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'docId': docId,
+        'path': path,
+        'language': language,
+        'revision': revision,
+        'dirty': dirty,
+        'totalLines': totalLines,
+        'startLine': startLine,
+        'activeLine': activeLine,
+        'softWrapColumn': softWrapColumn,
+        'selections': selections.map((SelectionViewDto s) => s.toJson()).toList(growable: false),
+        'lines': lines.map((DisplayLineDto l) => l.toJson()).toList(growable: false),
+      };
+}
+
+/// Persistent tool-window dock geometry synced via `workspace.getDockLayout` /
+/// `workspace.setDockLayout`.
+class DockLayoutDto {
+  const DockLayoutDto({
+    this.showProject = true,
+    this.showBottom = true,
+    this.showFlutterInspector = true,
+    this.leftWidth = 250.0,
+    this.rightWidth = 240.0,
+    this.bottomHeight = 130.0,
+    this.editorSplitMode = 'single',
+    this.detachedPanels = const <String>[],
+  });
+
+  final bool showProject;
+  final bool showBottom;
+  final bool showFlutterInspector;
+  final double leftWidth;
+  final double rightWidth;
+  final double bottomHeight;
+  final String editorSplitMode;
+  final List<String> detachedPanels;
+
+  bool isDetached(String panelId) => detachedPanels.contains(panelId);
+
+  DockLayoutDto copyWith({
+    bool? showProject,
+    bool? showBottom,
+    bool? showFlutterInspector,
+    double? leftWidth,
+    double? rightWidth,
+    double? bottomHeight,
+    String? editorSplitMode,
+    List<String>? detachedPanels,
+  }) {
+    return DockLayoutDto(
+      showProject: showProject ?? this.showProject,
+      showBottom: showBottom ?? this.showBottom,
+      showFlutterInspector: showFlutterInspector ?? this.showFlutterInspector,
+      leftWidth: (leftWidth ?? this.leftWidth).clamp(140.0, 640.0),
+      rightWidth: (rightWidth ?? this.rightWidth).clamp(140.0, 640.0),
+      bottomHeight: (bottomHeight ?? this.bottomHeight).clamp(80.0, 500.0),
+      editorSplitMode: editorSplitMode ?? this.editorSplitMode,
+      detachedPanels: detachedPanels ?? this.detachedPanels,
+    );
+  }
+
+  factory DockLayoutDto.fromJson(Map<String, dynamic> json) {
+    final rawDetached = json['detachedPanels'] as List<dynamic>? ?? const <dynamic>[];
+    return DockLayoutDto(
+      showProject: (json['showProject'] as bool?) ?? true,
+      showBottom: (json['showBottom'] as bool?) ?? true,
+      showFlutterInspector: (json['showFlutterInspector'] as bool?) ?? true,
+      leftWidth: ((json['leftWidth'] as num?)?.toDouble() ?? 250.0).clamp(140.0, 640.0),
+      rightWidth: ((json['rightWidth'] as num?)?.toDouble() ?? 240.0).clamp(140.0, 640.0),
+      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 130.0).clamp(80.0, 500.0),
+      editorSplitMode: (json['editorSplitMode'] as String?) == 'vertical' ? 'vertical' : 'single',
+      detachedPanels: rawDetached.whereType<String>().toList(growable: false),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'showProject': showProject,
+        'showBottom': showBottom,
+        'showFlutterInspector': showFlutterInspector,
+        'leftWidth': leftWidth,
+        'rightWidth': rightWidth,
+        'bottomHeight': bottomHeight,
+        'editorSplitMode': editorSplitMode,
+        'detachedPanels': detachedPanels,
+      };
 }
 
 /// UI-Swap Seam client interface: Flutter panels dispatch registered commands
@@ -158,95 +338,416 @@ class UnixSocketEngineClient implements MachEngineClient {
 }
 
 /// Deterministic in-memory fallback client used by headless Flutter widget tests
-/// and standalone UI previews before attaching to `machd`.
+/// and standalone UI previews before attaching to `machd`. Supports interactive
+/// multi-cursor edits, rectangular selection, folding, soft wrap, undo/redo,
+/// and persistent dock layout commands matching the real Go Engine protocol.
 class FallbackPreviewEngineClient implements MachEngineClient {
+  FallbackPreviewEngineClient() {
+    _buffer = _defaultSource;
+  }
+
+  static const String _defaultDocId = 'engine/session/session.go';
+  static const String _defaultSource =
+      '// Mach L5 Session: every GUI, CLI, and MCP action is a registered command.\n'
+      'package session\n'
+      '\n'
+      'type Session struct {\n'
+      '    registry  *CommandRegistry\n'
+      '    stubIndex *index.StubIndex\n'
+      '}\n'
+      '\n'
+      'func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {\n'
+      '    t.Run("rejects hostile JSON without panicking", func(t *testing.T) {})\n'
+      '}\n';
+
   final List<String> dispatchedCommands = <String>[];
+  late String _buffer;
+  int _revision = 1;
+  bool _dirty = false;
+  int _softWrapColumn = 0;
+  DockLayoutDto _dockLayout = const DockLayoutDto();
+  List<(int, int)> _selections = <(int, int)>[(0, 0)];
+  final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
+  final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
+  final List<(String, List<(int, int)>)> _redoStack = <(String, List<(int, int)>)>[];
 
   @override
   bool get isConnectedToDaemon => false;
 
+  String get currentBufferText => _buffer;
+
   @override
   Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params) async {
     dispatchedCommands.add(id);
-    if (id == 'flutter.hotReload') {
-      return <String, dynamic>{
-        'mode': 'hot_reload',
-        'status': 'no_active_flutter_daemon_session',
-        'daemonAttached': false,
-      };
+    switch (id) {
+      case 'flutter.hotReload':
+        return <String, dynamic>{
+          'mode': 'hot_reload',
+          'status': 'no_active_flutter_daemon_session',
+          'daemonAttached': false,
+        };
+      case 'workspace.getDockLayout':
+        return _dockLayout.toJson();
+      case 'workspace.setDockLayout':
+        _dockLayout = DockLayoutDto.fromJson(params);
+        return _dockLayout.toJson();
+      case 'prefs.set':
+        final int? sw = (params['softWrapColumn'] as num?)?.toInt();
+        if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
+          _softWrapColumn = sw;
+        }
+        return <String, dynamic>{'softWrapColumn': _softWrapColumn};
+      case 'editor.setSelections':
+        final raw = params['selections'] as List<dynamic>? ?? const <dynamic>[];
+        final next = <(int, int)>[];
+        for (final dynamic item in raw) {
+          if (item is Map<String, dynamic>) {
+            final int a = ((item['anchorOffset'] as num?)?.toInt() ?? 0).clamp(0, _buffer.length);
+            final int h = ((item['headOffset'] as num?)?.toInt() ?? 0).clamp(0, _buffer.length);
+            next.add((a, h));
+          }
+        }
+        if (next.isNotEmpty) {
+          _selections = _dedupSorted(next);
+        }
+        return <String, dynamic>{'count': _selections.length};
+      case 'editor.addCursor':
+        int off = 0;
+        if (params['offset'] != null) {
+          off = ((params['offset'] as num).toInt()).clamp(0, _buffer.length);
+        } else {
+          final int line = (params['line'] as num?)?.toInt() ?? 0;
+          final int col = (params['col'] as num?)?.toInt() ?? 0;
+          off = _lineColToOffset(line, col);
+        }
+        _selections = _dedupSorted(<(int, int)>[..._selections, (off, off)]);
+        return <String, dynamic>{'count': _selections.length};
+      case 'editor.rectangularSelect':
+        final int sLine = (params['startLine'] as num?)?.toInt() ?? 0;
+        final int eLine = (params['endLine'] as num?)?.toInt() ?? 0;
+        final int sCol = (params['startCol'] as num?)?.toInt() ?? 0;
+        final int eCol = (params['endCol'] as num?)?.toInt() ?? 0;
+        final List<String> lines = _buffer.split('\n');
+        final int loL = math.min(sLine, eLine).clamp(0, lines.length - 1);
+        final int hiL = math.max(sLine, eLine).clamp(0, lines.length - 1);
+        final List<(int, int)> rect = <(int, int)>[];
+        for (int ln = loL; ln <= hiL; ln++) {
+          rect.add((_lineColToOffset(ln, sCol), _lineColToOffset(ln, eCol)));
+        }
+        _selections = rect;
+        return <String, dynamic>{'count': _selections.length};
+      case 'editor.typeText':
+        final String text = (params['text'] as String?) ?? '';
+        _applyMultiReplace(text);
+        return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.backspace':
+        final List<(int, int)> ranges = _selections.map(((int, int) sel) {
+          final int lo = math.min(sel.$1, sel.$2);
+          final int hi = math.max(sel.$1, sel.$2);
+          if (lo == hi && lo > 0) {
+            return (lo - 1, hi);
+          }
+          return (lo, hi);
+        }).toList(growable: false);
+        _selections = ranges;
+        _applyMultiReplace('');
+        return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.moveCursor':
+        final String dir = (params['direction'] as String?) ?? 'right';
+        final bool extend = (params['extend'] as bool?) ?? false;
+        _moveCursors(dir, extend);
+        return <String, dynamic>{'count': _selections.length};
+      case 'editor.toggleFold':
+        final int line = (params['line'] as num?)?.toInt() ?? 0;
+        if (_foldedRanges.containsKey(line)) {
+          _foldedRanges.remove(line);
+          return <String, dynamic>{'folded': false};
+        }
+        final int? endLine = _findFoldEnd(line);
+        if (endLine != null && endLine > line) {
+          _foldedRanges[line] = endLine;
+          return <String, dynamic>{'folded': true};
+        }
+        return <String, dynamic>{'folded': false, 'foldable': false};
+      case 'edit.undo':
+        if (_undoStack.isNotEmpty) {
+          _redoStack.add((_buffer, List<(int, int)>.from(_selections)));
+          final prev = _undoStack.removeLast();
+          _buffer = prev.$1;
+          _selections = prev.$2;
+          _revision++;
+        }
+        return <String, dynamic>{'revision': _revision};
+      case 'edit.redo':
+        if (_redoStack.isNotEmpty) {
+          _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+          final next = _redoStack.removeLast();
+          _buffer = next.$1;
+          _selections = next.$2;
+          _revision++;
+        }
+        return <String, dynamic>{'revision': _revision};
+      case 'doc.save':
+        _dirty = false;
+        return <String, dynamic>{'saved': true};
+      case 'editor.displaySnapshot':
+        final int startLine = (params['startLine'] as num?)?.toInt() ?? 0;
+        final int maxLines = (params['maxLines'] as num?)?.toInt() ?? 80;
+        return buildSnapshot(startLine: startLine, maxLines: maxLines).toJson();
+      default:
+        return <String, dynamic>{'ok': true, 'command': id};
     }
-    return <String, dynamic>{'ok': true, 'command': id};
+  }
+
+  void _applyMultiReplace(String replacement) {
+    _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+    _redoStack.clear();
+
+    final List<(int, int)> spans = _selections
+        .map(((int, int) s) => (math.min(s.$1, s.$2).clamp(0, _buffer.length), math.max(s.$1, s.$2).clamp(0, _buffer.length)))
+        .toList()
+      ..sort(((int, int) a, (int, int) b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+
+    String buf = _buffer;
+    for (int i = spans.length - 1; i >= 0; i--) {
+      final (int lo, int hi) = spans[i];
+      buf = buf.substring(0, lo) + replacement + buf.substring(hi);
+    }
+    int delta = 0;
+    final List<(int, int)> nextSels = <(int, int)>[];
+    for (final (int lo, int hi) in spans) {
+      final int caret = lo + delta + replacement.length;
+      nextSels.add((caret, caret));
+      delta += replacement.length - (hi - lo);
+    }
+    _buffer = buf;
+    _selections = nextSels.isEmpty ? <(int, int)>[(0, 0)] : nextSels;
+    _revision++;
+    _dirty = true;
+  }
+
+  void _moveCursors(String dir, bool extend) {
+    final List<String> lines = _buffer.split('\n');
+    final List<(int, int)> next = <(int, int)>[];
+    for (final (int a, int h) in _selections) {
+      int nh = h;
+      switch (dir) {
+        case 'left':
+          nh = math.max(0, h - 1);
+        case 'right':
+          nh = math.min(_buffer.length, h + 1);
+        case 'up':
+          final (int ln, int col) = _offsetToLineCol(h);
+          nh = ln > 0 ? _lineColToOffset(ln - 1, col) : 0;
+        case 'down':
+          final (int ln, int col) = _offsetToLineCol(h);
+          nh = ln + 1 < lines.length ? _lineColToOffset(ln + 1, col) : _buffer.length;
+        case 'home':
+          final (int ln, _) = _offsetToLineCol(h);
+          nh = _lineColToOffset(ln, 0);
+        case 'end':
+          final (int ln, _) = _offsetToLineCol(h);
+          nh = _lineColToOffset(ln, lines[ln].length);
+      }
+      next.add((extend ? a : nh, nh));
+    }
+    _selections = _dedupSorted(next);
+  }
+
+  List<(int, int)> _dedupSorted(List<(int, int)> list) {
+    final copy = List<(int, int)>.from(list)
+      ..sort(((int, int) a, (int, int) b) {
+        final int la = math.min(a.$1, a.$2);
+        final int lb = math.min(b.$1, b.$2);
+        return la != lb ? la.compareTo(lb) : a.$2.compareTo(b.$2);
+      });
+    final out = <(int, int)>[];
+    for (final item in copy) {
+      if (out.isEmpty || out.last != item) {
+        out.add(item);
+      }
+    }
+    return out;
+  }
+
+  int _lineColToOffset(int line, int col) {
+    final List<String> lines = _buffer.split('\n');
+    final int clampedLine = line.clamp(0, lines.length - 1);
+    int off = 0;
+    for (int i = 0; i < clampedLine; i++) {
+      off += lines[i].length + 1;
+    }
+    return off + col.clamp(0, lines[clampedLine].length);
+  }
+
+  (int, int) _offsetToLineCol(int offset) {
+    final int clamped = offset.clamp(0, _buffer.length);
+    int line = 0;
+    int lineStart = 0;
+    for (int i = 0; i < clamped; i++) {
+      if (_buffer.codeUnitAt(i) == 10) {
+        line++;
+        lineStart = i + 1;
+      }
+    }
+    return (line, clamped - lineStart);
+  }
+
+  int? _findFoldEnd(int startLine) {
+    final List<String> lines = _buffer.split('\n');
+    if (startLine < 0 || startLine >= lines.length) return null;
+    if (!lines[startLine].contains('{')) return null;
+    int depth = 0;
+    for (int ln = startLine; ln < lines.length; ln++) {
+      for (int i = 0; i < lines[ln].length; i++) {
+        final int ch = lines[ln].codeUnitAt(i);
+        if (ch == 123) depth++; // '{'
+        if (ch == 125) {
+          depth--;
+          if (depth <= 0 && ln > startLine) return ln;
+        }
+      }
+    }
+    return null;
+  }
+
+  EditorDisplaySnapshotDto buildSnapshot({int startLine = 0, int maxLines = 80}) {
+    final List<String> rawLines = _buffer.split('\n');
+    final int clampedStart = startLine.clamp(0, math.max(0, rawLines.length - 1));
+    final List<SelectionViewDto> selViews = _selections.map(((int, int) s) {
+      final (int al, int ac) = _offsetToLineCol(s.$1);
+      final (int hl, int hc) = _offsetToLineCol(s.$2);
+      return SelectionViewDto(
+        anchorLine: al,
+        anchorCol: ac,
+        headLine: hl,
+        headCol: hc,
+        anchorOffset: s.$1,
+        headOffset: s.$2,
+      );
+    }).toList(growable: false);
+    final int activeLine = selViews.isNotEmpty ? selViews.first.headLine : 0;
+
+    final List<DisplayLineDto> out = <DisplayLineDto>[];
+    int byteCursor = 0;
+    for (int i = 0; i < clampedStart; i++) {
+      byteCursor += rawLines[i].length + 1;
+    }
+
+    for (int ln = clampedStart; ln < rawLines.length && out.length < maxLines; ln++) {
+      final int rowByteStart = byteCursor;
+      final String txt = rawLines[ln];
+      byteCursor += txt.length + 1;
+
+      bool hidden = false;
+      for (final MapEntry<int, int> fr in _foldedRanges.entries) {
+        if (ln > fr.key && ln <= fr.value) {
+          hidden = true;
+          break;
+        }
+      }
+      if (hidden) continue;
+
+      final int? foldEnd = _findFoldEnd(ln);
+      final bool foldable = foldEnd != null && foldEnd > ln;
+      final bool folded = _foldedRanges.containsKey(ln);
+      final int hiddenCount = folded ? (_foldedRanges[ln]! - ln) : 0;
+      String gutterIcon = '';
+      if (txt.startsWith('func Test') || txt.contains('t.Run(')) {
+        gutterIcon = 'run.test';
+      }
+
+      if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
+        out.add(DisplayLineDto(
+          lineNumber: ln + 1,
+          byteOffsetStart: rowByteStart,
+          text: txt,
+          tokens: _quickTokens(txt),
+          gutterIcon: gutterIcon,
+          foldable: foldable,
+          folded: folded,
+          foldHiddenLines: hiddenCount,
+        ));
+      } else {
+        int segIdx = 0;
+        for (int col = 0; col < txt.length && out.length < maxLines; col += _softWrapColumn) {
+          final int end = math.min(txt.length, col + _softWrapColumn);
+          final String seg = txt.substring(col, end);
+          out.add(DisplayLineDto(
+            lineNumber: ln + 1,
+            wrapSegment: segIdx,
+            byteOffsetStart: rowByteStart + col,
+            colOffsetStart: col,
+            text: seg,
+            tokens: _quickTokens(seg),
+            gutterIcon: segIdx == 0 ? gutterIcon : '',
+            foldable: segIdx == 0 && foldable,
+            folded: segIdx == 0 && folded,
+            foldHiddenLines: segIdx == 0 ? hiddenCount : 0,
+          ));
+          segIdx++;
+        }
+      }
+    }
+
+    return EditorDisplaySnapshotDto(
+      docId: _defaultDocId,
+      path: _defaultDocId,
+      language: 'go',
+      revision: _revision,
+      dirty: _dirty,
+      totalLines: rawLines.length,
+      startLine: clampedStart,
+      activeLine: activeLine,
+      softWrapColumn: _softWrapColumn,
+      selections: selViews,
+      lines: out,
+    );
+  }
+
+  static List<TokenSpanDto> _quickTokens(String line) {
+    final String trimmed = line.trimLeft();
+    if (trimmed.startsWith('//')) {
+      return <TokenSpanDto>[TokenSpanDto(startCol: 0, endCol: line.length, kind: 'comment')];
+    }
+    const Set<String> keywords = <String>{'package', 'type', 'struct', 'func', 'return', 'import'};
+    final List<TokenSpanDto> spans = <TokenSpanDto>[];
+    int i = 0;
+    while (i < line.length) {
+      final int ch = line.codeUnitAt(i);
+      if (ch == 34) {
+        final int start = i++;
+        while (i < line.length && line.codeUnitAt(i) != 34) {
+          i++;
+        }
+        if (i < line.length) i++;
+        spans.add(TokenSpanDto(startCol: start, endCol: i, kind: 'string'));
+        continue;
+      }
+      if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95) {
+        final int start = i++;
+        while (i < line.length) {
+          final int c = line.codeUnitAt(i);
+          if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            i++;
+          } else {
+            break;
+          }
+        }
+        final String word = line.substring(start, i);
+        if (keywords.contains(word)) {
+          spans.add(TokenSpanDto(startCol: start, endCol: i, kind: 'keyword'));
+        } else if (word.isNotEmpty && word.codeUnitAt(0) >= 65 && word.codeUnitAt(0) <= 90) {
+          spans.add(TokenSpanDto(startCol: start, endCol: i, kind: 'type'));
+        }
+        continue;
+      }
+      i++;
+    }
+    return spans;
   }
 
   static EditorDisplaySnapshotDto sampleSnapshot() {
-    return const EditorDisplaySnapshotDto(
-      docId: 'engine/session/session.go',
-      path: 'engine/session/session.go',
-      language: 'go',
-      revision: 1,
-      dirty: false,
-      totalLines: 14,
-      startLine: 0,
-      activeLine: 5,
-      lines: <DisplayLineDto>[
-        DisplayLineDto(
-          lineNumber: 1,
-          text: '// Mach L5 Session: every GUI, CLI, and MCP action is a registered command.',
-          tokens: <TokenSpanDto>[TokenSpanDto(startCol: 0, endCol: 75, kind: 'comment')],
-        ),
-        DisplayLineDto(
-          lineNumber: 2,
-          text: 'package session',
-          tokens: <TokenSpanDto>[
-            TokenSpanDto(startCol: 0, endCol: 7, kind: 'keyword'),
-            TokenSpanDto(startCol: 8, endCol: 15, kind: 'plain'),
-          ],
-        ),
-        DisplayLineDto(lineNumber: 3, text: ''),
-        DisplayLineDto(
-          lineNumber: 4,
-          text: 'type Session struct {',
-          tokens: <TokenSpanDto>[
-            TokenSpanDto(startCol: 0, endCol: 4, kind: 'keyword'),
-            TokenSpanDto(startCol: 5, endCol: 12, kind: 'type'),
-            TokenSpanDto(startCol: 13, endCol: 19, kind: 'keyword'),
-          ],
-        ),
-        DisplayLineDto(
-          lineNumber: 5,
-          text: '    registry  *CommandRegistry',
-          tokens: <TokenSpanDto>[TokenSpanDto(startCol: 15, endCol: 30, kind: 'type')],
-        ),
-        DisplayLineDto(
-          lineNumber: 6,
-          text: '    stubIndex *index.StubIndex',
-          tokens: <TokenSpanDto>[TokenSpanDto(startCol: 21, endCol: 30, kind: 'type')],
-        ),
-        DisplayLineDto(lineNumber: 7, text: '}'),
-        DisplayLineDto(lineNumber: 8, text: ''),
-        DisplayLineDto(
-          lineNumber: 9,
-          text: 'func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {',
-          gutterIcon: 'run.test',
-          gutterTarget: 'TestPanicHuntSweepsEveryRegisteredCommand',
-          tokens: <TokenSpanDto>[
-            TokenSpanDto(startCol: 0, endCol: 4, kind: 'keyword'),
-            TokenSpanDto(startCol: 5, endCol: 46, kind: 'function'),
-          ],
-        ),
-        DisplayLineDto(
-          lineNumber: 10,
-          text: '    t.Run("rejects hostile JSON without panicking", func(t *testing.T) {})',
-          gutterIcon: 'run.test',
-          gutterTarget: 'TestPanicHuntSweepsEveryRegisteredCommand/rejects hostile JSON without panicking',
-          tokens: <TokenSpanDto>[
-            TokenSpanDto(startCol: 6, endCol: 9, kind: 'function'),
-            TokenSpanDto(startCol: 10, endCol: 50, kind: 'string'),
-            TokenSpanDto(startCol: 52, endCol: 56, kind: 'keyword'),
-          ],
-        ),
-        DisplayLineDto(lineNumber: 11, text: '}'),
-      ],
-    );
+    return FallbackPreviewEngineClient().buildSnapshot();
   }
 }

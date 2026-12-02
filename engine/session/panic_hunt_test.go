@@ -31,6 +31,12 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "scratch.go", "offset": -10}`),
 		json.RawMessage(`{"docId": "scratch.go", "offset": 9999999}`),
 		json.RawMessage(`{"query": "main", "caseSensitive": true, "limit": 9999}`),
+		json.RawMessage(`{"docId": "scratch.go", "selections": [{"anchorOffset": -5, "headOffset": 999999}]}`),
+		json.RawMessage(`{"docId": "scratch.go", "line": -1, "col": -1}`),
+		json.RawMessage(`{"docId": "scratch.go", "startLine": 0, "startCol": 0, "endLine": 50000, "endCol": 50}`),
+		json.RawMessage(`{"docId": "scratch.go", "direction": "diagonal", "extend": true}`),
+		json.RawMessage(`{"docId": "scratch.go", "line": 99999}`),
+		json.RawMessage(`{"showProject": true, "leftWidth": -10, "rightWidth": 9999, "bottomHeight": 0, "editorSplitMode": "invalid", "detachedPanels": ["rootkit"]}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

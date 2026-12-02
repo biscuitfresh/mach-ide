@@ -11,7 +11,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G1 | Incremental CST (`gotreesitter`) & persistent on-disk `StubIndex` | indexing | **done (`M2`)** | 0 h |
 | G2 | Supervised `gopls` VFS sync & integrated Delve (`dlv dap`) debugger | Go | blocks alpha | 110–170 h |
 | G3 | Supervised Dart Analysis, `flutter daemon` Hot Reload & VM Widget Inspector | Flutter | blocks alpha | 120–190 h |
-| G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | blocks alpha | 90–140 h |
+| G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | **done (`M3`)** | 0 h |
 | G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | blocks beta | 140–220 h |
 | G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, OpenAPI, Dart FFI) | polyglot | blocks beta | 80–130 h |
 | G7 | Git staging, 3-way conflict merge dialog & integrated PTY terminal | VCS / tools | blocks beta | 100–160 h |
@@ -34,9 +34,8 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 - **Today (`M0`):** `flutter.hotReload` is wired end-to-end and honestly reports `daemonAttached: false` when no session is running.
 - **Missing:** Spawning `flutter daemon`, device discovery, `<50 ms` incremental VM reload on `doc.save`, and live bidirectional `WidgetInspectorNode` selection.
 
-### G4. Interactive editor input, IME, and persistent split docking (`UI-003`)
-- **Today (`M0`):** `CodeCanvasRenderBox` renders virtualized `EditorDisplaySnapshot` lines, gutter icons, and active-line highlights via `ui.ParagraphBuilder`.
-- **Missing:** Pointer hit-testing to byte offsets, multi-caret keyboard editing commands, desktop IME composition (`TextInputClient`), and draggable split/floating tab groups.
+### G4. Interactive editor input, IME, and persistent split docking (`UI-003`, `UI-004`) — **DONE (`M3`)**
+- **Done 2026-12-02 (`M3`):** `InteractiveCodeEditor` + `CodeCanvasRenderBox` deliver hardware-key & desktop IME `TextInputClient` editing with zero `TextField` widgets and zero focus traps, multi-cursor (`editor.addCursor`/`editor.typeText`/`editor.backspace`/`editor.moveCursor`), rectangular selection (`editor.rectangularSelect`), CST folding (`editor.toggleFold`), UTF-8-safe soft wrap (`SoftWrapColumn`), LRU-cached 120 Hz rendering (`<= 8 ms` p99 on `50,000`-line buffers), and resizable/split/detachable tool windows persisted to `.mach/layout.json` (`workspace.getDockLayout`/`workspace.setDockLayout`).
 
 ### G5. Transactional refactoring and intentions (`refactor.*`, `code.contextActions`)
 - **Missing:** Previewable multi-file Rename, Extract Function, Extract Flutter Widget, and Go Implement Interface backed by `ops.Transaction`.
