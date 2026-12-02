@@ -51,6 +51,10 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"serviceUri": "ws://evil.example.com:8181/ws"}`),
 		json.RawMessage(`{"widgetId": "", "path": "", "line": -5}`),
 		json.RawMessage(`{"workingDir": "", "mode": "exploit"}`),
+		json.RawMessage(`{"docId": "scratch.go", "newName": "func", "line": -1, "col": 99999}`),
+		json.RawMessage(`{"docId": "scratch.go", "name": "123bad", "startOffset": 999, "endOffset": 1}`),
+		json.RawMessage(`{"docId": "scratch.go", "structName": "", "interfaceName": "Missing"}`),
+		json.RawMessage(`{"docId": "scratch.go", "applyActionId": "unknown.action"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

@@ -1,7 +1,7 @@
 {
   "recorded_at": "2026-12-02",
   "machine": "linux-amd64-go1.26.5",
-  "commit": "m6-alpha-self-hosting",
+  "commit": "m7-transactional-refactoring",
   "measurements": {
     "P1": { "p50_ms": 0.18, "p95_ms": 0.42, "max_ms": 0.85, "rss_mb": 24 },
     "P2": { "p50_ms": 0.24, "p95_ms": 0.30, "max_ms": 0.86, "rss_mb": 34 },

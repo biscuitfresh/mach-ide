@@ -35,7 +35,8 @@ class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
-  String _bottomTab = 'run'; // 'run' | 'debug'
+  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug'
+  String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
   bool _vmInspectorAttached = false;
   WidgetInspectorNodeDto? _liveWidgetRoot;
@@ -652,6 +653,7 @@ class MachShellState extends State<MachShell> {
               setState(() => _statusMessage = msg);
             },
             onRunGutterTarget: _runGutterTarget,
+            onContextActions: _openContextActionsDialog,
           ),
         ),
       );
@@ -911,6 +913,13 @@ class MachShellState extends State<MachShell> {
             ),
           ),
           const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Show Context Actions (Alt+Enter)',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            icon: Icon(Icons.lightbulb_outline, size: 15, color: tokens.accent),
+            onPressed: _openContextActionsDialog,
+          ),
           TextButton.icon(
             onPressed: _toggleSoftWrap,
             style: TextButton.styleFrom(
@@ -1005,6 +1014,143 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _refreshProblems() async {
+    setState(() => _bottomTab = 'problems');
+    try {
+      final dynamic raw =
+          await widget.client.dispatchCommand('workspace.problems', const <String, dynamic>{});
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final int errs = (raw['errors'] as num?)?.toInt() ?? 0;
+        final int warns = (raw['warnings'] as num?)?.toInt() ?? 0;
+        final List<dynamic> list = raw['problems'] as List<dynamic>? ?? const <dynamic>[];
+        final String details = list
+            .whereType<Map<String, dynamic>>()
+            .take(12)
+            .map((Map<String, dynamic> p) =>
+                '${p['severity']}: ${p['path']}:${p['line']}:${p['col']} — ${p['message']}')
+            .join('\n');
+        setState(() {
+          _problemsSummary = details.isEmpty
+              ? 'Problems: $errs errors, $warns warnings across open buffers'
+              : 'Problems: $errs errors, $warns warnings\n$details';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _problemsSummary = 'workspace.problems failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openContextActionsDialog() async {
+    final MachTokens tokens = MachTokens.of(context);
+    final int col = _activeSnapshot.selections.isNotEmpty
+        ? _activeSnapshot.selections.first.headCol
+        : 0;
+    List<Map<String, dynamic>> actions = const <Map<String, dynamic>>[];
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'code.contextActions',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'line': _activeSnapshot.activeLine,
+          'col': col,
+        },
+      );
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> list = raw['actions'] as List<dynamic>? ?? const <dynamic>[];
+        actions = list.whereType<Map<String, dynamic>>().toList(growable: false);
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'code.contextActions failed: $err');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final Map<String, dynamic>? chosen = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return Dialog(
+          backgroundColor: tokens.panelBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.cornerRadius),
+            side: BorderSide(color: tokens.borderSubtle),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480, maxHeight: 320),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(Icons.lightbulb_outline, size: 16, color: tokens.accent),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Context Actions (Alt+Enter)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Divider(color: tokens.borderSubtle, height: 1),
+                  Expanded(
+                    child: actions.isEmpty
+                        ? Center(
+                            child: Text(
+                              'No context actions at current caret position',
+                              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: actions.length,
+                            itemBuilder: (BuildContext ctx, int idx) {
+                              final Map<String, dynamic> act = actions[idx];
+                              return ListTile(
+                                dense: true,
+                                title: Text(
+                                  (act['title'] as String?) ?? '',
+                                  style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+                                ),
+                                subtitle: Text(
+                                  (act['commandId'] as String?) ?? '',
+                                  style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+                                ),
+                                onTap: () => Navigator.of(dialogCtx).pop(act),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    if (chosen != null && mounted) {
+      final String cmdId = (chosen['commandId'] as String?) ?? 'code.contextActions';
+      final Map<String, dynamic> cmdParams = chosen['params'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(chosen['params'] as Map<String, dynamic>)
+          : const <String, dynamic>{};
+      await _invokeCommand(cmdId, cmdParams);
+      await _refreshActiveSnapshot();
+    }
+  }
+
   Widget _buildBottomRunDock(MachTokens tokens) {
     return Container(
       height: _layout.bottomHeight,
@@ -1029,9 +1175,21 @@ class MachShellState extends State<MachShell> {
                       InkWell(
                         onTap: () => setState(() => _bottomTab = 'run'),
                         child: Text(
-                          'RUN · PROBLEMS',
+                          'RUN · OUTPUT',
                           style: TextStyle(
                             color: _bottomTab == 'run' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      InkWell(
+                        onTap: _refreshProblems,
+                        child: Text(
+                          'PROBLEMS',
+                          style: TextStyle(
+                            color: _bottomTab == 'problems' ? tokens.accent : tokens.textSecondary,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1089,9 +1247,12 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildBottomRunBody(MachTokens tokens) {
+    final String bodyText = _bottomTab == 'debug'
+        ? _debugSummary
+        : (_bottomTab == 'problems' ? _problemsSummary : _statusMessage);
     return SingleChildScrollView(
       child: Text(
-        _bottomTab == 'debug' ? _debugSummary : _statusMessage,
+        bodyText,
         style: TextStyle(
           color: tokens.textPrimary,
           fontFamily: 'monospace',

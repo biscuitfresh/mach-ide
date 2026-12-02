@@ -12,7 +12,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G2 | Supervised `gopls` VFS sync & integrated Delve (`dlv dap`) debugger | Go | **done (`M5`)** | 0 h |
 | G3 | Supervised Dart Analysis, `flutter daemon` Hot Reload & VM Widget Inspector | Flutter | **done (`M6`)** | 0 h |
 | G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | **done (`M3`)** | 0 h |
-| G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | blocks beta | 140–220 h |
+| G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | **done (`M7`)** | 0 h |
 | G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, OpenAPI, Dart FFI) | polyglot | blocks beta | 80–130 h |
 | G7 | Git staging, 3-way conflict merge dialog & integrated PTY terminal | VCS / tools | blocks beta | 100–160 h |
 | G8 | Go `pprof` flamegraphs, Dart timeline & inline test coverage gutters | profiling | medium | 80–130 h |
@@ -35,8 +35,8 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 ### G4. Interactive editor input, IME, and persistent split docking (`UI-003`, `UI-004`) — **DONE (`M3`)**
 - **Done 2026-12-02 (`M3`):** `InteractiveCodeEditor` + `CodeCanvasRenderBox` deliver hardware-key & desktop IME `TextInputClient` editing with zero `TextField` widgets and zero focus traps, multi-cursor (`editor.addCursor`/`editor.typeText`/`editor.backspace`/`editor.moveCursor`), rectangular selection (`editor.rectangularSelect`), CST folding (`editor.toggleFold`), UTF-8-safe soft wrap (`SoftWrapColumn`), LRU-cached 120 Hz rendering (`<= 8 ms` p99 on `50,000`-line buffers), and resizable/split/detachable tool windows persisted to `.mach/layout.json` (`workspace.getDockLayout`/`workspace.setDockLayout`).
 
-### G5. Transactional refactoring and intentions (`refactor.*`, `code.contextActions`)
-- **Missing:** Previewable multi-file Rename, Extract Function, Extract Flutter Widget, and Go Implement Interface backed by `ops.Transaction`.
+### G5. Transactional refactoring and intentions (`refactor.*`, `code.contextActions`) — **DONE (`M7`)**
+- **Done 2026-12-02 (`M7`):** `engine/refactor` + `engine/session` implement previewable multi-file AST/token Rename (`refactor.rename`), Extract Function (`refactor.extractFunction`), Extract Flutter Widget (`refactor.extractFlutterWidget`), Flutter `Wrap with Padding/Column/Builder/Center`, Go Implement Interface (`refactor.goImplementInterface`), Go JSON struct tags, and `Alt+Enter` Context Actions (`code.contextActions`), all committing as single-step undoable `ops.Transaction`s, paired with `workspace.problems` and Flutter Desktop's lightbulb popup & `PROBLEMS` dock.
 
 ### G6. Polyglot Go ↔ Flutter symbol bridge (`POLY-001`)
 - **Missing:** Indexing `.proto` RPCs, OpenAPI operations, and `//export` C symbols so `Go to Implementation` and `Rename` cross the Dart ↔ Go boundary seamlessly.

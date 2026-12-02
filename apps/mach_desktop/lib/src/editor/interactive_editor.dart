@@ -30,6 +30,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     required this.onSnapshotUpdated,
     this.onStatusMessage,
     this.onRunGutterTarget,
+    this.onContextActions,
     this.fontSize = 13.5,
   });
 
@@ -38,6 +39,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<EditorDisplaySnapshotDto> onSnapshotUpdated;
   final ValueChanged<String>? onStatusMessage;
   final void Function(String iconKind, String targetName)? onRunGutterTarget;
+  final VoidCallback? onContextActions;
   final double fontSize;
 
   @override
@@ -489,6 +491,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         ctrl ? 'editor.deleteWordForward' : 'editor.deleteForward',
         <String, dynamic>{'docId': widget.snapshot.docId},
       );
+      return KeyEventResult.handled;
+    }
+
+    // Alt+Enter -> Show Context Actions (IntelliJ lightbulb intentions)
+    if (alt && !ctrl && !shift && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) {
+      widget.onContextActions?.call();
       return KeyEventResult.handled;
     }
 

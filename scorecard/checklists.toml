@@ -62,6 +62,12 @@ title = "Integrated Delve (dlv dap) goroutine, locals, watch & subtest debugger 
 status = "done"
 
 [[item]]
+id = "GO-004"
+area = "Go Intelligence"
+title = "Transactional multi-file Rename, Extract Function, Implement Interface & JSON struct tags (single-step undo)"
+status = "done"
+
+[[item]]
 id = "FLUT-001"
 area = "Flutter & Dart Intelligence"
 title = "Flutter package/app facet detection & Stateful Hot Reload on save (`P7` <= 50 ms p95)"
@@ -77,6 +83,12 @@ status = "done"
 id = "FLUT-003"
 area = "Flutter & Dart Intelligence"
 title = "Live Dart VM Service Widget Tree <-> Source bidirectional inspector"
+status = "done"
+
+[[item]]
+id = "FLUT-004"
+area = "Flutter & Dart Intelligence"
+title = "Transactional Extract Flutter Widget & Alt+Enter Wrap with Padding/Column/Builder/Center"
 status = "done"
 
 [[item]]

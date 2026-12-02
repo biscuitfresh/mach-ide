@@ -625,6 +625,55 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'attached': false,
           'status': 'idle',
         };
+      case 'code.contextActions':
+        final String applyId = (params['applyActionId'] as String?) ?? '';
+        if (applyId.isNotEmpty) {
+          _revision++;
+          return <String, dynamic>{
+            'kind': 'refactor.intention',
+            'description': 'Applied $applyId',
+            'applied': true,
+            'fileCount': 1,
+          };
+        }
+        return <String, dynamic>{
+          'docId': _defaultDocId,
+          'count': 2,
+          'actions': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'go.addJsonTags',
+              'title': 'Add JSON struct tags to exported fields',
+              'kind': 'refactor.goAddJsonTags',
+              'commandId': 'code.contextActions',
+              'params': <String, dynamic>{'docId': _defaultDocId, 'applyActionId': 'go.addJsonTags'},
+            },
+            <String, dynamic>{
+              'id': 'rename:Session',
+              'title': "Rename 'Session'… (Shift+F6)",
+              'kind': 'refactor.rename',
+              'commandId': 'refactor.rename',
+              'params': <String, dynamic>{'docId': _defaultDocId, 'newName': 'EngineSession'},
+            },
+          ],
+        };
+      case 'refactor.rename':
+      case 'refactor.extractFunction':
+      case 'refactor.extractFlutterWidget':
+      case 'refactor.goImplementInterface':
+        _revision++;
+        return <String, dynamic>{
+          'kind': id,
+          'description': 'Applied $id',
+          'applied': true,
+          'fileCount': 1,
+        };
+      case 'workspace.problems':
+        return <String, dynamic>{
+          'total': 0,
+          'errors': 0,
+          'warnings': 0,
+          'problems': const <dynamic>[],
+        };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();
       case 'workspace.setDockLayout':

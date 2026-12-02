@@ -1187,6 +1187,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM4KeymapAndJobCommands(reg)
 	registerM5GoAndDebugCommands(reg)
 	registerM6FlutterCommands(reg)
+	registerM7RefactorCommands(reg)
 
 	return reg
 }

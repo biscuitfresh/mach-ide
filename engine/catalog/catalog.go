@@ -89,11 +89,12 @@ func Items() []Item {
 		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngine},
 
 		// Code & Refactor
-		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngineGap},
-		{ID: "refactor.rename", Menu: "Refactor", MenuPath: []string{"Refactor", "Rename…"}, Label: "Rename…", DefaultShortcut: "Shift+F6", ExpectedReach: ReachEngineGap},
-		{ID: "refactor.extractFunction", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Method / Function…"}, Label: "Extract Method / Function…", DefaultShortcut: "Ctrl+Alt+M", ExpectedReach: ReachEngineGap},
-		{ID: "refactor.extractFlutterWidget", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Flutter Widget…"}, Label: "Extract Flutter Widget…", DefaultShortcut: "Ctrl+Alt+W", ExpectedReach: ReachEngineGap},
-		{ID: "refactor.goImplementInterface", Menu: "Refactor", MenuPath: []string{"Refactor", "Implement Go Interface…"}, Label: "Implement Go Interface…", DefaultShortcut: "Ctrl+I", ExpectedReach: ReachEngineGap},
+		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngine},
+		{ID: "workspace.problems", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Inspect Problems"}, Label: "Inspect Workspace Problems", ExpectedReach: ReachEngine},
+		{ID: "refactor.rename", Menu: "Refactor", MenuPath: []string{"Refactor", "Rename…"}, Label: "Rename…", DefaultShortcut: "Shift+F6", ExpectedReach: ReachEngine},
+		{ID: "refactor.extractFunction", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Method / Function…"}, Label: "Extract Method / Function…", DefaultShortcut: "Ctrl+Alt+M", ExpectedReach: ReachEngine},
+		{ID: "refactor.extractFlutterWidget", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Flutter Widget…"}, Label: "Extract Flutter Widget…", DefaultShortcut: "Ctrl+Alt+W", ExpectedReach: ReachEngine},
+		{ID: "refactor.goImplementInterface", Menu: "Refactor", MenuPath: []string{"Refactor", "Implement Go Interface…"}, Label: "Implement Go Interface…", DefaultShortcut: "Ctrl+I", ExpectedReach: ReachEngine},
 
 		// Run (Go & Flutter)
 		{ID: "run.listConfigurations", Menu: "Run", MenuPath: []string{"Run", "Run Configurations…"}, Label: "Run Configurations…", ExpectedReach: ReachEngine},
