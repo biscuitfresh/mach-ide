@@ -10,12 +10,15 @@ void main() {
   final String socketPath = Platform.environment['MACH_SOCKET'] ??
       '${Platform.environment['XDG_RUNTIME_DIR'] ?? Directory.systemTemp.path}/mach/machd.sock';
   final String token = Platform.environment['MACH_TOKEN'] ?? '';
+  final String? workspaceDir = Platform.environment['MACH_WORKSPACE'];
 
-  final MachEngineClient client = File(socketPath).existsSync()
+  final bool socketExists =
+      FileSystemEntity.typeSync(socketPath) != FileSystemEntityType.notFound;
+  final MachEngineClient client = socketExists
       ? UnixSocketEngineClient(socketPath: socketPath, token: token)
       : FallbackPreviewEngineClient();
 
-  runApp(MachApp(client: client));
+  runApp(MachApp(client: client, workspaceDir: workspaceDir));
 }
 
 class MachApp extends StatefulWidget {
@@ -23,10 +26,12 @@ class MachApp extends StatefulWidget {
     super.key,
     required this.client,
     this.initialThemeId = 'islands-dark',
+    this.workspaceDir,
   });
 
   final MachEngineClient client;
   final String initialThemeId;
+  final String? workspaceDir;
 
   @override
   State<MachApp> createState() => _MachAppState();
@@ -58,6 +63,7 @@ class _MachAppState extends State<MachApp> {
       home: MachShell(
         client: widget.client,
         initialSnapshot: FallbackPreviewEngineClient.sampleSnapshot(),
+        workspaceDir: widget.workspaceDir,
         onCycleTheme: _cycleTheme,
       ),
     );

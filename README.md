@@ -24,20 +24,17 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 ## Quick Start
 
 ```sh
-# 1. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
+# 1. Start everything (Go Engine Daemon + Flutter Desktop shell) in one command
+./scripts/run.sh
+
+# 2. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
 
-# 2. Inspect Mach's own polyglot Go + Flutter workspace from the headless CLI
+# 3. Inspect Mach's own polyglot Go + Flutter workspace from the headless CLI
 go run ./cmd/mach-cli inspect --workspace .
 
-# 3. List all registered Engine commands
+# 4. List all registered Engine commands
 go run ./cmd/mach-cli commands
-
-# 4. Start the local Unix-socket Engine Daemon (machd)
-go run ./cmd/mach-cli serve
-
-# 5. Launch the Mach Desktop shell (Linux / macOS / Windows)
-cd apps/mach_desktop && flutter run -d linux
 ```
 
 To expose Mach's semantic engine over MCP to an AI agent (read/write roots are mandatory and fail closed):

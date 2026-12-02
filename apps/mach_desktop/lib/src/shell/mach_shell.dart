@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -15,11 +17,13 @@ class MachShell extends StatefulWidget {
     required this.client,
     required this.initialSnapshot,
     required this.onCycleTheme,
+    this.workspaceDir,
   });
 
   final MachEngineClient client;
   final EditorDisplaySnapshotDto initialSnapshot;
   final VoidCallback onCycleTheme;
+  final String? workspaceDir;
 
   @override
   State<MachShell> createState() => _MachShellState();
@@ -31,12 +35,72 @@ class _MachShellState extends State<MachShell> {
   bool _showFlutterInspector = true;
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
+  late EditorDisplaySnapshotDto _activeSnapshot;
 
   static const List<String> _runConfigs = <String>[
     'Full Stack: Go Engine + Flutter Desktop',
     'Go Tests (mach.dev) · dlv-dap',
     'Flutter Run (mach_desktop) · dart-dap',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _activeSnapshot = widget.initialSnapshot;
+    if (widget.client is UnixSocketEngineClient) {
+      Future<void>.microtask(_bootstrapFromDaemon);
+    }
+  }
+
+  Future<void> _bootstrapFromDaemon() async {
+    try {
+      await widget.client.dispatchCommand('session.ping', const <String, dynamic>{});
+      final String? wsDir = widget.workspaceDir;
+      if (wsDir != null && wsDir.isNotEmpty) {
+        final dynamic opened = await widget.client.dispatchCommand(
+          'workspace.open',
+          <String, dynamic>{'rootDir': wsDir},
+        );
+        int symbols = 0;
+        if (opened is Map<String, dynamic>) {
+          symbols = (opened['indexedSymbols'] as num?)?.toInt() ?? 0;
+        }
+        final String candidateFile = '$wsDir/engine/session/session.go';
+        if (File(candidateFile).existsSync()) {
+          await widget.client.dispatchCommand(
+            'doc.open',
+            <String, dynamic>{'path': candidateFile},
+          );
+          final dynamic snapRaw = await widget.client.dispatchCommand(
+            'editor.displaySnapshot',
+            <String, dynamic>{'docId': candidateFile, 'startLine': 0, 'maxLines': 60},
+          );
+          if (snapRaw is Map<String, dynamic> && mounted) {
+            setState(() {
+              _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw);
+              _statusMessage = 'Connected to machd · opened $wsDir ($symbols indexed symbols)';
+            });
+            return;
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _statusMessage = 'Connected to machd · opened $wsDir ($symbols indexed symbols)';
+          });
+        }
+      } else if (mounted) {
+        setState(() {
+          _statusMessage = 'Connected to machd over Unix domain socket';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _statusMessage = 'machd bootstrap failed: $err';
+        });
+      }
+    }
+  }
 
   Future<void> _invokeCommand(String commandId, [Map<String, dynamic>? params]) async {
     switch (commandId) {
@@ -174,7 +238,7 @@ class _MachShellState extends State<MachShell> {
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(tokens.cornerRadius),
                                 child: CodeCanvas(
-                                  snapshot: widget.initialSnapshot,
+                                  snapshot: _activeSnapshot,
                                   tokens: tokens,
                                 ),
                               ),
@@ -388,7 +452,7 @@ class _MachShellState extends State<MachShell> {
               border: Border.all(color: tokens.borderSubtle),
             ),
             child: Text(
-              widget.initialSnapshot.path,
+              _activeSnapshot.path,
               style: TextStyle(
                 color: tokens.textPrimary,
                 fontSize: 12,
@@ -491,7 +555,7 @@ class _MachShellState extends State<MachShell> {
           Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: 11)),
           const Spacer(),
           Text(
-            'Theme: ${tokens.displayName}  ·  Ln ${widget.initialSnapshot.activeLine + 1}  ·  UTF-8  ·  Go / Flutter',
+            'Theme: ${tokens.displayName}  ·  Ln ${_activeSnapshot.activeLine + 1}  ·  UTF-8  ·  Go / Flutter',
             style: TextStyle(color: tokens.textSecondary, fontSize: 11),
           ),
         ],
