@@ -421,6 +421,64 @@ class JobInfoDto {
       };
 }
 
+/// One target device returned by `flutter.devices`.
+class FlutterDeviceDto {
+  const FlutterDeviceDto({
+    required this.id,
+    required this.name,
+    this.platform = '',
+    this.category = '',
+  });
+
+  final String id;
+  final String name;
+  final String platform;
+  final String category;
+
+  factory FlutterDeviceDto.fromJson(Map<String, dynamic> json) {
+    return FlutterDeviceDto(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      platform: (json['platform'] as String?) ?? '',
+      category: (json['category'] as String?) ?? '',
+    );
+  }
+}
+
+/// Live widget node returned by `flutter.widgetTree` / `flutter.selectWidget`.
+class WidgetInspectorNodeDto {
+  const WidgetInspectorNodeDto({
+    required this.id,
+    required this.widgetType,
+    this.sourcePath = '',
+    this.line = 0,
+    this.renderBox = '',
+    this.children = const <WidgetInspectorNodeDto>[],
+  });
+
+  final String id;
+  final String widgetType;
+  final String sourcePath;
+  final int line;
+  final String renderBox;
+  final List<WidgetInspectorNodeDto> children;
+
+  factory WidgetInspectorNodeDto.fromJson(Map<String, dynamic> json) {
+    final rawChildren = json['children'] as List<dynamic>? ?? const <dynamic>[];
+    return WidgetInspectorNodeDto(
+      id: (json['id'] as String?) ?? '',
+      widgetType: (json['widgetType'] as String?) ?? '',
+      sourcePath: (json['sourcePath'] as String?) ?? '',
+      line: (json['line'] as num?)?.toInt() ?? 0,
+      renderBox: (json['renderBox'] as String?) ?? '',
+      children: rawChildren
+          .whereType<Map<String, dynamic>>()
+          .map(WidgetInspectorNodeDto.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
 /// UI-Swap Seam client interface: Flutter panels dispatch registered commands
 /// and read snapshots without holding semantic or compiler state locally.
 abstract class MachEngineClient {
@@ -466,7 +524,7 @@ class UnixSocketEngineClient implements MachEngineClient {
           .bind(sock)
           .transform(const LineSplitter())
           .first
-          .timeout(const Duration(seconds: 2));
+          .timeout(const Duration(seconds: 15));
       final decoded = jsonDecode(line) as Map<String, dynamic>;
       if (decoded['error'] != null) {
         throw StateError(decoded['error'].toString());
@@ -531,6 +589,41 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'mode': 'hot_reload',
           'status': 'no_active_flutter_daemon_session',
           'daemonAttached': false,
+        };
+      case 'flutter.sdks':
+        return <String, dynamic>{
+          'found': true,
+          'active': <String, dynamic>{
+            'flutterVersion': '3.44.9',
+            'dartVersion': '3.12.2',
+          },
+        };
+      case 'flutter.lspStatus':
+        return <String, dynamic>{
+          'name': 'dart-lsp',
+          'state': 'stopped',
+          'attached': false,
+        };
+      case 'flutter.devices':
+        return <String, dynamic>{
+          'daemonAttached': false,
+          'devices': const <dynamic>[],
+        };
+      case 'flutter.widgetTree':
+        return <String, dynamic>{
+          'attached': false,
+          'status': <String, dynamic>{'attached': false},
+        };
+      case 'flutter.selectWidget':
+        return <String, dynamic>{
+          'attached': false,
+          'status': <String, dynamic>{'attached': false},
+        };
+      case 'debug.startDart':
+        return <String, dynamic>{
+          'adapter': 'dart-dap',
+          'attached': false,
+          'status': 'idle',
         };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();
@@ -724,10 +817,134 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         _selections = ranges;
         _applyMultiReplace('');
         return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.deleteForward':
+        final List<(int, int)> fwdRanges = _selections.map(((int, int) sel) {
+          final int lo = math.min(sel.$1, sel.$2);
+          final int hi = math.max(sel.$1, sel.$2);
+          if (lo == hi && hi < _buffer.length) {
+            return (lo, hi + 1);
+          }
+          return (lo, hi);
+        }).toList(growable: false);
+        _selections = fwdRanges;
+        _applyMultiReplace('');
+        return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.deleteWordBackward':
+        final List<(int, int)> wbRanges = _selections.map(((int, int) sel) {
+          final int lo = math.min(sel.$1, sel.$2);
+          final int hi = math.max(sel.$1, sel.$2);
+          if (lo == hi && lo > 0) {
+            return (_prevWordOffset(lo), hi);
+          }
+          return (lo, hi);
+        }).toList(growable: false);
+        _selections = wbRanges;
+        _applyMultiReplace('');
+        return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.deleteWordForward':
+        final List<(int, int)> wfRanges = _selections.map(((int, int) sel) {
+          final int lo = math.min(sel.$1, sel.$2);
+          final int hi = math.max(sel.$1, sel.$2);
+          if (lo == hi && hi < _buffer.length) {
+            return (lo, _nextWordOffset(hi));
+          }
+          return (lo, hi);
+        }).toList(growable: false);
+        _selections = wfRanges;
+        _applyMultiReplace('');
+        return <String, dynamic>{'revision': _revision, 'bytes': _buffer.length};
+      case 'editor.selectAll':
+        _selections = <(int, int)>[(0, _buffer.length)];
+        return <String, dynamic>{'count': 1};
+      case 'editor.selectWord':
+        final int off = ((params['offset'] as num?)?.toInt() ?? 0).clamp(0, _buffer.length);
+        final int lo = _prevWordOffset(math.min(_buffer.length, off + 1));
+        final int hi = _nextWordOffset(off);
+        _selections = <(int, int)>[(lo, hi)];
+        return <String, dynamic>{'text': _buffer.substring(lo, hi)};
+      case 'editor.selectLine':
+        final int ln = (params['line'] as num?)?.toInt() ?? 0;
+        final List<String> lines = _buffer.split('\n');
+        final int clamped = ln.clamp(0, lines.length - 1);
+        final int lo = _lineColToOffset(clamped, 0);
+        final int hi = math.min(_buffer.length, lo + lines[clamped].length + 1);
+        _selections = <(int, int)>[(lo, hi)];
+        return <String, dynamic>{'count': 1};
+      case 'editor.getSelectedText':
+        final (int a, int h) = _selections.first;
+        final int lo = math.min(a, h);
+        final int hi = math.max(a, h);
+        if (lo != hi) {
+          return <String, dynamic>{'text': _buffer.substring(lo, hi), 'usedLineFallback': false};
+        }
+        final (int ln, _) = _offsetToLineCol(lo);
+        final List<String> lines = _buffer.split('\n');
+        return <String, dynamic>{'text': '${lines[ln]}\n', 'usedLineFallback': true};
+      case 'editor.duplicateLine':
+        final (int a, int h) = _selections.first;
+        final (int ln, int col) = _offsetToLineCol(h);
+        final List<String> lines = _buffer.split('\n');
+        final int endOff = _lineColToOffset(ln, lines[ln].length);
+        _selections = <(int, int)>[(endOff, endOff)];
+        _applyMultiReplace('\n${lines[ln]}');
+        final int nextCaret = _lineColToOffset(ln + 1, col);
+        _selections = <(int, int)>[(nextCaret, nextCaret)];
+        return <String, dynamic>{'revision': _revision};
+      case 'editor.deleteLine':
+        final (int ln, _) = _offsetToLineCol(_selections.first.$2);
+        final List<String> lines = _buffer.split('\n');
+        final int lo = _lineColToOffset(ln, 0);
+        final int hi = math.min(_buffer.length, lo + lines[ln].length + 1);
+        _selections = <(int, int)>[(lo, hi)];
+        _applyMultiReplace('');
+        return <String, dynamic>{'revision': _revision};
+      case 'editor.toggleComment':
+        final (int ln, _) = _offsetToLineCol(_selections.first.$2);
+        final List<String> lines = _buffer.split('\n');
+        final int lStart = _lineColToOffset(ln, 0);
+        if (lines[ln].trimLeft().startsWith('// ')) {
+          final int idx = lines[ln].indexOf('// ');
+          _selections = <(int, int)>[(lStart + idx, lStart + idx + 3)];
+          _applyMultiReplace('');
+        } else {
+          _selections = <(int, int)>[(lStart, lStart)];
+          _applyMultiReplace('// ');
+        }
+        return <String, dynamic>{'revision': _revision};
+      case 'editor.moveLine':
+        final String dir = (params['direction'] as String?) ?? 'up';
+        final (int ln, int col) = _offsetToLineCol(_selections.first.$2);
+        final List<String> lines = _buffer.split('\n');
+        final int target = dir == 'down' ? ln + 1 : ln - 1;
+        if (target >= 0 && target < lines.length) {
+          final String tmp = lines[ln];
+          lines[ln] = lines[target];
+          lines[target] = tmp;
+          _buffer = lines.join('\n');
+          _revision++;
+          final int c = _lineColToOffset(target, col);
+          _selections = <(int, int)>[(c, c)];
+        }
+        return <String, dynamic>{'revision': _revision};
+      case 'editor.newlineIndent':
+        final (int ln, int col) = _offsetToLineCol(_selections.first.$2);
+        final List<String> lines = _buffer.split('\n');
+        final String curLine = lines[ln];
+        int ws = 0;
+        while (ws < curLine.length && (curLine[ws] == ' ' || curLine[ws] == '\t')) {
+          ws++;
+        }
+        String indent = curLine.substring(0, math.min(ws, col));
+        if (curLine.substring(0, math.min(col, curLine.length)).trimRight().endsWith('{')) {
+          indent += '    ';
+        }
+        _applyMultiReplace('\n$indent');
+        return <String, dynamic>{'revision': _revision};
       case 'editor.moveCursor':
         final String dir = (params['direction'] as String?) ?? 'right';
         final bool extend = (params['extend'] as bool?) ?? false;
-        _moveCursors(dir, extend);
+        final int pageLines = (params['pageLines'] as num?)?.toInt() ?? 30;
+        _moveCursors(dir, extend, pageLines);
         return <String, dynamic>{'count': _selections.length};
       case 'editor.toggleFold':
         final int line = (params['line'] as num?)?.toInt() ?? 0;
@@ -798,32 +1015,86 @@ class FallbackPreviewEngineClient implements MachEngineClient {
     _dirty = true;
   }
 
-  void _moveCursors(String dir, bool extend) {
+  void _moveCursors(String dir, bool extend, int pageLines) {
     final List<String> lines = _buffer.split('\n');
     final List<(int, int)> next = <(int, int)>[];
     for (final (int a, int h) in _selections) {
       int nh = h;
       switch (dir) {
         case 'left':
-          nh = math.max(0, h - 1);
+          nh = (!extend && a != h) ? math.min(a, h) : math.max(0, h - 1);
         case 'right':
-          nh = math.min(_buffer.length, h + 1);
+          nh = (!extend && a != h) ? math.max(a, h) : math.min(_buffer.length, h + 1);
+        case 'wordLeft':
+          nh = _prevWordOffset(h);
+        case 'wordRight':
+          nh = _nextWordOffset(h);
         case 'up':
           final (int ln, int col) = _offsetToLineCol(h);
           nh = ln > 0 ? _lineColToOffset(ln - 1, col) : 0;
         case 'down':
           final (int ln, int col) = _offsetToLineCol(h);
           nh = ln + 1 < lines.length ? _lineColToOffset(ln + 1, col) : _buffer.length;
+        case 'pageUp':
+          final (int ln, int col) = _offsetToLineCol(h);
+          nh = _lineColToOffset(math.max(0, ln - pageLines), col);
+        case 'pageDown':
+          final (int ln, int col) = _offsetToLineCol(h);
+          nh = _lineColToOffset(math.min(lines.length - 1, ln + pageLines), col);
         case 'home':
           final (int ln, _) = _offsetToLineCol(h);
           nh = _lineColToOffset(ln, 0);
         case 'end':
           final (int ln, _) = _offsetToLineCol(h);
           nh = _lineColToOffset(ln, lines[ln].length);
+        case 'docStart':
+          nh = 0;
+        case 'docEnd':
+          nh = _buffer.length;
       }
       next.add((extend ? a : nh, nh));
     }
     _selections = _dedupSorted(next);
+  }
+
+  static bool _isWordChar(int c) =>
+      (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+
+  int _prevWordOffset(int offset) {
+    int pos = offset.clamp(0, _buffer.length);
+    if (pos == 0) return 0;
+    if (_buffer.codeUnitAt(pos - 1) == 10) return pos - 1;
+    while (pos > 0 && (_buffer.codeUnitAt(pos - 1) == 32 || _buffer.codeUnitAt(pos - 1) == 9)) {
+      pos--;
+    }
+    if (pos == 0 || _buffer.codeUnitAt(pos - 1) == 10) return pos;
+    final bool word = _isWordChar(_buffer.codeUnitAt(pos - 1));
+    while (pos > 0) {
+      final int c = _buffer.codeUnitAt(pos - 1);
+      if (c == 10 || c == 32 || c == 9 || _isWordChar(c) != word) break;
+      pos--;
+    }
+    return pos;
+  }
+
+  int _nextWordOffset(int offset) {
+    int pos = offset.clamp(0, _buffer.length);
+    if (pos >= _buffer.length) return _buffer.length;
+    final int first = _buffer.codeUnitAt(pos);
+    if (first == 10) return pos + 1;
+    if (first == 32 || first == 9) {
+      while (pos < _buffer.length && (_buffer.codeUnitAt(pos) == 32 || _buffer.codeUnitAt(pos) == 9)) {
+        pos++;
+      }
+      return pos;
+    }
+    final bool word = _isWordChar(first);
+    while (pos < _buffer.length) {
+      final int c = _buffer.codeUnitAt(pos);
+      if (c == 10 || c == 32 || c == 9 || _isWordChar(c) != word) break;
+      pos++;
+    }
+    return pos;
   }
 
   List<(int, int)> _dedupSorted(List<(int, int)> list) {

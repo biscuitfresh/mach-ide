@@ -47,6 +47,10 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "scratch.go", "line": 0, "condition": "x == 1"}`),
 		json.RawMessage(`{"workingDir": "", "mode": "kernel"}`),
 		json.RawMessage(`{"action": "halt-and-catch-fire", "threadId": -99}`),
+		json.RawMessage(`{"flutterBinary": "/nonexistent/flutter"}`),
+		json.RawMessage(`{"serviceUri": "ws://evil.example.com:8181/ws"}`),
+		json.RawMessage(`{"widgetId": "", "path": "", "line": -5}`),
+		json.RawMessage(`{"workingDir": "", "mode": "exploit"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

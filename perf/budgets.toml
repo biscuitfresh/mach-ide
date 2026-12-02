@@ -48,7 +48,7 @@ id = "P7"
 scenario = "Save .dart buffer -> flutter daemon Stateful Hot Reload request dispatched"
 target = "<= 50.0 ms p95"
 max_p95_ms = 50.0
-enforced = false
+enforced = true
 
 [[budget]]
 id = "P8"

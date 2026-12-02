@@ -103,11 +103,21 @@ type Session struct {
 	jobPool           *protocol.JobPool
 	goToolchain       langgo.ToolchainInfo
 	goLSP             *lsp.Supervisor
+	flutterSDK        langflutter.SDKInfo
+	dartLSP           *lsp.Supervisor
+	flutterDaemon     *langflutter.DaemonSupervisor
+	vmInspector       *langflutter.VMInspectorClient
 	dapClient         *dap.Client
 	breakpoints       map[string][]dap.Breakpoint
 	delveOverrideBin  string
 	delveOverrideArgs []string
 	delveOverrideEnv  []string
+	flutterDaemonBin  string
+	flutterDaemonArgs []string
+	flutterDaemonEnv  []string
+	dartDAPBin        string
+	dartDAPArgs       []string
+	dartDAPEnv        []string
 	reloadCount       int
 }
 
@@ -129,6 +139,8 @@ func New(fsys vfs.FS) *Session {
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
+		flutterDaemon:  langflutter.NewDaemonSupervisor(),
+		vmInspector:    langflutter.NewVMInspectorClient(),
 		dapClient:      dap.NewClient(),
 		breakpoints:    make(map[string][]dap.Breakpoint),
 	}
@@ -141,7 +153,7 @@ func (s *Session) JobPool() *protocol.JobPool { return s.jobPool }
 // DAPClient returns the session's supervised Debug Adapter Protocol client.
 func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 
-// Close cancels in-flight background jobs, stops LSP/DAP supervisors, and releases CST handles.
+// Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
 func (s *Session) Close() {
 	if s.jobPool != nil {
 		s.jobPool.Close()
@@ -149,6 +161,10 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	goLSP := s.goLSP
 	s.goLSP = nil
+	dartLSP := s.dartLSP
+	s.dartLSP = nil
+	flutterDaemon := s.flutterDaemon
+	vmInspector := s.vmInspector
 	dapClient := s.dapClient
 	for id, tree := range s.syntaxTrees {
 		if tree != nil {
@@ -159,6 +175,15 @@ func (s *Session) Close() {
 	s.mu.Unlock()
 	if goLSP != nil {
 		_ = goLSP.Stop(context.Background())
+	}
+	if dartLSP != nil {
+		_ = dartLSP.Stop(context.Background())
+	}
+	if vmInspector != nil {
+		vmInspector.Detach()
+	}
+	if flutterDaemon != nil {
+		_ = flutterDaemon.Stop(context.Background())
 	}
 	if dapClient != nil {
 		_ = dapClient.Stop(context.Background())
@@ -310,12 +335,14 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Lock()
 			s.workspace = ws
 			s.runConfigs = configs
-			if isOSFS && s.goLSP == nil {
+			if isOSFS {
 				for _, mod := range ws.Modules {
 					for _, fc := range mod.Facets {
-						if fc.Kind == project.FacetGoModule {
-							s.initGoLSPLocked(ws.RootDir)
-							break
+						if fc.Kind == project.FacetGoModule && s.goLSP == nil {
+							s.initGoLSPLocked(mod.RootDir)
+						}
+						if (fc.Kind == project.FacetFlutterApp || fc.Kind == project.FacetDartPackage) && s.dartLSP == nil {
+							s.initDartLSPLocked(mod.RootDir)
 						}
 					}
 				}
@@ -623,16 +650,27 @@ func NewDefaultRegistry() *CommandRegistry {
 				cur.Dirty = false
 				s.docs[snap.ID] = cur
 			}
-			triggeredHotReload := false
-			if hotReloadEnabled && snap.Language == doc.LangDart {
-				s.reloadCount++
-				triggeredHotReload = true
-			}
 			s.mu.Unlock()
+
+			triggeredHotReload := false
+			var reloadReport *langflutter.HotReloadReport
+			if hotReloadEnabled && snap.Language == doc.LangDart {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				rep := s.flutterDaemon.HotReload(ctx, false)
+				cancel()
+				reloadReport = &rep
+				if rep.DaemonAttached {
+					s.mu.Lock()
+					s.reloadCount++
+					s.mu.Unlock()
+					triggeredHotReload = true
+				}
+			}
 
 			return map[string]any{
 				"historyRecord":      rec,
 				"triggeredHotReload": triggeredHotReload,
+				"hotReloadReport":    reloadReport,
 			}, nil
 		},
 	})
@@ -1063,20 +1101,15 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
 			}
-			mode := "hot_reload"
-			if p.Restart {
-				mode = "hot_restart"
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			rep := s.flutterDaemon.HotReload(ctx, p.Restart)
+			if rep.DaemonAttached {
+				s.mu.Lock()
+				s.reloadCount++
+				s.mu.Unlock()
 			}
-			s.mu.Lock()
-			s.reloadCount++
-			s.mu.Unlock()
-			// Per AGENTS.md Rule #15: never present an unattached daemon as a live VM reload;
-			// report DaemonAttached=false explicitly until M6 attaches `flutter daemon`.
-			return langflutter.HotReloadReport{
-				Mode:           mode,
-				Status:         "no_active_flutter_daemon_session",
-				DaemonAttached: false,
-			}, nil
+			return rep, nil
 		},
 	})
 
@@ -1150,8 +1183,10 @@ func NewDefaultRegistry() *CommandRegistry {
 	})
 
 	registerEditorAndDockCommands(reg)
+	registerEditorPowerEditingCommands(reg)
 	registerM4KeymapAndJobCommands(reg)
 	registerM5GoAndDebugCommands(reg)
+	registerM6FlutterCommands(reg)
 
 	return reg
 }

@@ -299,21 +299,30 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "editor.moveCursor",
-		Summary:     "Move all active cursors by direction (left|right|up|down|home|end) with optional selection extension",
-		ParamSchema: `{"docId": "string", "direction": "left|right|up|down|home|end", "extend": "optional bool"}`,
+		Summary:     "Move all active cursors by direction (left|right|up|down|home|end|wordLeft|wordRight|docStart|docEnd|pageUp|pageDown) with optional selection extension",
+		ParamSchema: `{"docId": "string", "direction": "left|right|up|down|home|end|wordLeft|wordRight|docStart|docEnd|pageUp|pageDown", "extend": "optional bool", "pageLines": "optional int"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				DocID     string `json:"docId"`
 				Direction string `json:"direction"`
 				Extend    bool   `json:"extend"`
+				PageLines int    `json:"pageLines"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
 			}
 			switch p.Direction {
-			case "left", "right", "up", "down", "home", "end":
+			case "left", "right", "up", "down", "home", "end",
+				"wordLeft", "wordRight", "docStart", "docEnd", "pageUp", "pageDown":
 			default:
-				return nil, fmt.Errorf("%w: direction must be left|right|up|down|home|end", ErrInvalidParams)
+				return nil, fmt.Errorf("%w: unsupported direction %q", ErrInvalidParams, p.Direction)
+			}
+			pageStep := p.PageLines
+			if pageStep <= 0 {
+				pageStep = 30
+			}
+			if pageStep > 500 {
+				pageStep = 500
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -328,9 +337,21 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 				nextHead := head
 				switch p.Direction {
 				case "left":
-					nextHead = prevRuneOffset(snap.Rope, head)
+					if !p.Extend && sel.AnchorOffset != sel.HeadOffset {
+						nextHead = min(sel.AnchorOffset, sel.HeadOffset)
+					} else {
+						nextHead = prevRuneOffset(snap.Rope, head)
+					}
 				case "right":
-					nextHead = nextRuneOffset(snap.Rope, head)
+					if !p.Extend && sel.AnchorOffset != sel.HeadOffset {
+						nextHead = max(sel.AnchorOffset, sel.HeadOffset)
+					} else {
+						nextHead = nextRuneOffset(snap.Rope, head)
+					}
+				case "wordLeft":
+					nextHead = prevWordOffset(snap.Rope, head)
+				case "wordRight":
+					nextHead = nextWordOffset(snap.Rope, head)
 				case "up":
 					lc, _ := snap.Rope.ByteToLineCol(head)
 					if lc.Line > 0 {
@@ -345,13 +366,25 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 					} else {
 						nextHead = snap.Rope.ByteLen()
 					}
+				case "pageUp":
+					lc, _ := snap.Rope.ByteToLineCol(head)
+					target := max(0, lc.Line-pageStep)
+					nextHead = clampLineColToByte(snap.Rope, target, lc.Col)
+				case "pageDown":
+					lc, _ := snap.Rope.ByteToLineCol(head)
+					target := min(max(0, snap.Rope.LineCount()-1), lc.Line+pageStep)
+					nextHead = clampLineColToByte(snap.Rope, target, lc.Col)
 				case "home":
 					lc, _ := snap.Rope.ByteToLineCol(head)
-					nextHead = clampLineColToByte(snap.Rope, lc.Line, 0)
+					nextHead = smartHomeOffset(snap.Rope, lc.Line, lc.Col)
 				case "end":
 					lc, _ := snap.Rope.ByteToLineCol(head)
 					lt, _ := snap.Rope.LineText(lc.Line)
 					nextHead = clampLineColToByte(snap.Rope, lc.Line, len(lt))
+				case "docStart":
+					nextHead = 0
+				case "docEnd":
+					nextHead = snap.Rope.ByteLen()
 				}
 				anchor := nextHead
 				if p.Extend {

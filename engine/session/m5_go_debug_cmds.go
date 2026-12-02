@@ -10,6 +10,7 @@ import (
 
 	"mach.dev/engine/dap"
 	"mach.dev/engine/doc"
+	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/text"
@@ -92,11 +93,14 @@ func (s *Session) applyPublishedDiagnostics(path string, published []lsp.Publish
 }
 
 func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
-	if snap.Language != doc.LangGo {
-		return
-	}
 	s.mu.RLock()
-	sup := s.goLSP
+	var sup *lsp.Supervisor
+	switch snap.Language {
+	case doc.LangGo:
+		sup = s.goLSP
+	case doc.LangDart:
+		sup = s.dartLSP
+	}
 	s.mu.RUnlock()
 	if sup != nil && sup.Status().Attached {
 		_ = sup.SyncDocument(snap)
@@ -288,18 +292,42 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			}
 			s.mu.RLock()
 			snap, ok := s.docs[doc.DocID(p.DocID)]
-			sup := s.goLSP
+			goSup := s.goLSP
+			dartSup := s.dartLSP
 			rootDir := s.workspace.RootDir
-			overlays := s.unsavedGoOverlaysLocked()
+			goOverlays := s.unsavedGoOverlaysLocked()
+			dartOverlays := s.unsavedDartOverlaysLocked()
 			s.mu.RUnlock()
 			if !ok {
 				return nil, ErrUnknownDoc
 			}
 
-			if sup != nil && sup.Status().Attached && snap.Language == doc.LangGo {
-				_ = sup.SyncDocument(snap)
+			if snap.Language == doc.LangDart {
+				if dartSup != nil && dartSup.Status().Attached {
+					_ = dartSup.SyncDocument(snap)
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					locs, err := dartSup.Definition(ctx, snap.Path, p.Line, p.Col)
+					cancel()
+					if err == nil && len(locs) > 0 {
+						return map[string]any{
+							"source":          "dart-lsp",
+							"dartLspAttached": true,
+							"locations":       locs,
+						}, nil
+					}
+				}
+				dartLocs := langflutter.FindDeclarations(s.fsys, rootDir, dartOverlays, snap.Path, p.Line, p.Col)
+				return map[string]any{
+					"source":          "dart/scan",
+					"dartLspAttached": dartSup != nil && dartSup.Status().Attached,
+					"locations":       dartLocs,
+				}, nil
+			}
+
+			if goSup != nil && goSup.Status().Attached && snap.Language == doc.LangGo {
+				_ = goSup.SyncDocument(snap)
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				locs, err := sup.Definition(ctx, snap.Path, p.Line, p.Col)
+				locs, err := goSup.Definition(ctx, snap.Path, p.Line, p.Col)
 				cancel()
 				if err == nil && len(locs) > 0 {
 					return map[string]any{
@@ -310,10 +338,10 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 				}
 			}
 
-			astLocs := langgo.FindDeclarations(s.fsys, rootDir, overlays, snap.Path, p.Line, p.Col)
+			astLocs := langgo.FindDeclarations(s.fsys, rootDir, goOverlays, snap.Path, p.Line, p.Col)
 			return map[string]any{
 				"source":        "go/ast",
-				"goplsAttached": sup != nil && sup.Status().Attached,
+				"goplsAttached": goSup != nil && goSup.Status().Attached,
 				"locations":     astLocs,
 			}, nil
 		},

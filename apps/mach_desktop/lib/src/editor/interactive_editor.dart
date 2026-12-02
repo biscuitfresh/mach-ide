@@ -9,11 +9,16 @@ import '../theme/mach_tokens.dart';
 import 'code_canvas.dart';
 
 /// Interactive 120 Hz editor surface wrapping [CodeCanvas] with:
-/// - Hardware keyboard navigation & shortcuts (zero focus traps: `Tab` /
-///   `Shift+Tab` traverse normally and `Esc` releases focus cleanly)
+/// - Hardware keyboard navigation & IDE power-editing (`Ctrl+Backspace`,
+///   `Ctrl+Delete`, `Ctrl+Left/Right`, `Ctrl+A/C/X/V`, `Ctrl+D`, `Ctrl+Y`,
+///   `Ctrl+/`, `Alt+Shift+Up/Down`, `PageUp/PageDown`, smart `Enter`) with
+///   zero focus traps (`Tab`/`Shift+Tab` traverse normally; `Esc` unfocuses)
 /// - Desktop IME `TextInputClient` preedit + commit (`TextInput.attach`)
-/// - Pointer click, `Alt+Click` multi-cursor, `Alt+Shift+Drag` rectangular
-///   selection, gutter fold chevron toggle, and virtualized wheel scrolling.
+/// - Pointer click, double-click word select, triple-click line select,
+///   `Alt+Click` multi-cursor, `Alt+Shift+Drag` rectangular selection,
+///   gutter breakpoint/run/fold clicks
+/// - Smooth mouse-wheel + trackpad scrolling + draggable vertical scrollbar +
+///   auto-scroll to keep the active caret in view.
 ///
 /// Architectural invariant (`AGENTS.md` #7 & #8): NEVER uses `TextField`; all
 /// buffer state mutations dispatch registered Engine `CommandId`s.
@@ -49,6 +54,16 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   String _composingText = '';
   int _viewportStartLine = 0;
 
+  // Scroll coalescing & fractional trackpad/smooth-wheel accumulator.
+  double _scrollAccumPx = 0.0;
+  bool _snapshotInFlight = false;
+  int? _pendingStartLine;
+
+  // Multi-click (double-click word, triple-click line) tracking.
+  DateTime _lastTapTime = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset _lastTapPos = Offset.zero;
+  int _tapStreak = 0;
+
   CanvasHitPosition? _dragAnchor;
   bool _dragRectangular = false;
 
@@ -65,6 +80,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.snapshot.docId != widget.snapshot.docId) {
       _viewportStartLine = widget.snapshot.startLine;
+      _scrollAccumPx = 0.0;
     }
   }
 
@@ -118,33 +134,121 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return ro is CodeCanvasRenderBox ? ro : null;
   }
 
-  Future<void> _refreshSnapshot({int? startLine}) async {
-    final int nextStart = (startLine ?? _viewportStartLine)
-        .clamp(0, math.max(0, widget.snapshot.totalLines - 1));
-    _viewportStartLine = nextStart;
+  int get _visibleLines => _renderBox?.visibleLineCount ?? 40;
+
+  int get _maxStartLine {
+    final int total = widget.snapshot.totalLines;
+    if (total <= 1) return 0;
+    return math.max(0, total - math.max(1, _visibleLines ~/ 2));
+  }
+
+  Future<void> _refreshSnapshot({int? startLine, bool ensureCaretVisible = false}) async {
+    final int clamped = (startLine ?? _viewportStartLine).clamp(0, _maxStartLine);
+    _viewportStartLine = clamped;
+
+    if (_snapshotInFlight) {
+      _pendingStartLine = clamped;
+      return;
+    }
+    _snapshotInFlight = true;
     try {
+      final int requestLines = math.max(120, _visibleLines + 20).clamp(80, 500);
       final dynamic raw = await widget.client.dispatchCommand(
         'editor.displaySnapshot',
         <String, dynamic>{
           'docId': widget.snapshot.docId,
-          'startLine': nextStart,
-          'maxLines': 80,
+          'startLine': clamped,
+          'maxLines': requestLines,
         },
       );
       if (raw is Map<String, dynamic> && mounted) {
-        widget.onSnapshotUpdated(EditorDisplaySnapshotDto.fromJson(raw));
+        final EditorDisplaySnapshotDto next = EditorDisplaySnapshotDto.fromJson(raw);
+        if (ensureCaretVisible) {
+          final int vis = _visibleLines;
+          final int active = next.activeLine;
+          int? adjusted;
+          if (active < _viewportStartLine) {
+            adjusted = math.max(0, active - 2);
+          } else if (active >= _viewportStartLine + math.max(1, vis - 2)) {
+            adjusted = math.max(0, active - vis + 4);
+          }
+          if (adjusted != null && adjusted != _viewportStartLine) {
+            _viewportStartLine = adjusted.clamp(0, math.max(0, next.totalLines - 1));
+            _snapshotInFlight = false;
+            await _refreshSnapshot(startLine: _viewportStartLine);
+            return;
+          }
+        }
+        widget.onSnapshotUpdated(next);
       }
     } catch (err) {
       widget.onStatusMessage?.call('editor.displaySnapshot failed: $err');
+    } finally {
+      _snapshotInFlight = false;
+      final int? pending = _pendingStartLine;
+      _pendingStartLine = null;
+      if (pending != null && mounted && pending != clamped) {
+        _refreshSnapshot(startLine: pending);
+      }
     }
   }
 
-  Future<void> _dispatchAndRefresh(String commandId, Map<String, dynamic> params) async {
+  Future<void> _dispatchAndRefresh(
+    String commandId,
+    Map<String, dynamic> params, {
+    bool ensureCaretVisible = true,
+  }) async {
     try {
       await widget.client.dispatchCommand(commandId, params);
-      await _refreshSnapshot();
+      await _refreshSnapshot(ensureCaretVisible: ensureCaretVisible);
     } catch (err) {
       widget.onStatusMessage?.call('$commandId failed: $err');
+    }
+  }
+
+  Future<void> _copySelection({required bool cut}) async {
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'editor.getSelectedText',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      if (res is Map<String, dynamic>) {
+        final String txt = (res['text'] as String?) ?? '';
+        final bool lineFallback = (res['usedLineFallback'] as bool?) ?? false;
+        if (txt.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: txt));
+        }
+        if (cut) {
+          if (lineFallback) {
+            await _dispatchAndRefresh(
+              'editor.deleteLine',
+              <String, dynamic>{'docId': widget.snapshot.docId},
+            );
+          } else {
+            await _dispatchAndRefresh(
+              'editor.backspace',
+              <String, dynamic>{'docId': widget.snapshot.docId},
+            );
+          }
+        }
+      }
+    } catch (err) {
+      widget.onStatusMessage?.call('${cut ? 'Cut' : 'Copy'} failed: $err');
+    }
+  }
+
+  Future<void> _pasteClipboard() async {
+    try {
+      final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
+      final String? txt = data?.text;
+      if (txt != null && txt.isNotEmpty) {
+        await _dispatchAndRefresh(
+          'editor.typeText',
+          <String, dynamic>{'docId': widget.snapshot.docId, 'text': txt},
+        );
+      }
+    } catch (err) {
+      widget.onStatusMessage?.call('Paste failed: $err');
     }
   }
 
@@ -189,8 +293,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   void performAction(TextInputAction action) {
     if (action == TextInputAction.newline) {
       _dispatchAndRefresh(
-        'editor.typeText',
-        <String, dynamic>{'docId': widget.snapshot.docId, 'text': '\n'},
+        'editor.newlineIndent',
+        <String, dynamic>{'docId': widget.snapshot.docId},
       );
     }
   }
@@ -241,7 +345,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     final bool alt = HardwareKeyboard.instance.isAltPressed;
 
     // Zero focus traps (AGENTS.md #12): Tab / Shift+Tab always traverse focus,
-    // and Escape exits editor focus cleanly to the next focusable control.
+    // and Escape exits editor focus cleanly.
     if (key == LogicalKeyboardKey.tab) {
       return KeyEventResult.ignored;
     }
@@ -250,16 +354,75 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
-    // Standard editing & IDE shortcuts
+    // Clipboard & selection
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyA) {
+      _dispatchAndRefresh(
+        'editor.selectAll',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+        ensureCaretVisible: false,
+      );
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyC) {
+      _copySelection(cut: false);
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyX) {
+      _copySelection(cut: true);
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyV) {
+      _pasteClipboard();
+      return KeyEventResult.handled;
+    }
+
+    // Undo / Redo / Save / IntelliJ power-editing
     if (ctrl && !alt && key == LogicalKeyboardKey.keyZ) {
       _dispatchAndRefresh(shift ? 'edit.redo' : 'edit.undo', const <String, dynamic>{});
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyS) {
-      _dispatchAndRefresh('doc.save', <String, dynamic>{'docId': widget.snapshot.docId});
+      _dispatchAndRefresh(
+        'doc.save',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+        ensureCaretVisible: false,
+      );
       widget.onStatusMessage?.call('Saved ${widget.snapshot.path}');
       return KeyEventResult.handled;
     }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyD) {
+      _dispatchAndRefresh(
+        'editor.duplicateLine',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyY) {
+      _dispatchAndRefresh(
+        'editor.deleteLine',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.slash) {
+      _dispatchAndRefresh(
+        'editor.toggleComment',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (alt && shift && !ctrl && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+      _dispatchAndRefresh(
+        'editor.moveLine',
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          'direction': key == LogicalKeyboardKey.arrowUp ? 'up' : 'down',
+        },
+      );
+      return KeyEventResult.handled;
+    }
+
+    // Extend / Shrink selection, Fold, Go to Declaration/Implementation, Breakpoint, Multi-cursor
     if (ctrl && !alt && key == LogicalKeyboardKey.keyW) {
       _dispatchAndRefresh(
         shift ? 'edit.shrinkSelection' : 'edit.expandSelection',
@@ -271,6 +434,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _dispatchAndRefresh(
         'editor.toggleFold',
         <String, dynamic>{'docId': widget.snapshot.docId, 'line': widget.snapshot.activeLine},
+        ensureCaretVisible: false,
       );
       return KeyEventResult.handled;
     }
@@ -296,6 +460,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           'docId': widget.snapshot.docId,
           'line': widget.snapshot.activeLine + 1,
         },
+        ensureCaretVisible: false,
       );
       return KeyEventResult.handled;
     }
@@ -311,41 +476,60 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
+    // Deletion: Backspace, Ctrl+Backspace, Delete, Ctrl+Delete
     if (key == LogicalKeyboardKey.backspace) {
-      _dispatchAndRefresh('editor.backspace', <String, dynamic>{'docId': widget.snapshot.docId});
+      _dispatchAndRefresh(
+        ctrl ? 'editor.deleteWordBackward' : 'editor.backspace',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+    if (key == LogicalKeyboardKey.delete) {
       _dispatchAndRefresh(
-        'editor.typeText',
-        <String, dynamic>{'docId': widget.snapshot.docId, 'text': '\n'},
+        ctrl ? 'editor.deleteWordForward' : 'editor.deleteForward',
+        <String, dynamic>{'docId': widget.snapshot.docId},
       );
       return KeyEventResult.handled;
     }
 
+    // Smart Enter (preserves leading whitespace + block indent)
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      _dispatchAndRefresh(
+        'editor.newlineIndent',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+
+    // Cursor navigation (char, word, line, page, document)
     String? moveDir;
     if (key == LogicalKeyboardKey.arrowLeft) {
-      moveDir = 'left';
+      moveDir = ctrl ? 'wordLeft' : 'left';
     } else if (key == LogicalKeyboardKey.arrowRight) {
-      moveDir = 'right';
-    } else if (key == LogicalKeyboardKey.arrowUp) {
+      moveDir = ctrl ? 'wordRight' : 'right';
+    } else if (key == LogicalKeyboardKey.arrowUp && !alt) {
       moveDir = 'up';
-    } else if (key == LogicalKeyboardKey.arrowDown) {
+    } else if (key == LogicalKeyboardKey.arrowDown && !alt) {
       moveDir = 'down';
     } else if (key == LogicalKeyboardKey.home) {
-      moveDir = 'home';
+      moveDir = ctrl ? 'docStart' : 'home';
     } else if (key == LogicalKeyboardKey.end) {
-      moveDir = 'end';
+      moveDir = ctrl ? 'docEnd' : 'end';
+    } else if (key == LogicalKeyboardKey.pageUp) {
+      moveDir = 'pageUp';
+    } else if (key == LogicalKeyboardKey.pageDown) {
+      moveDir = 'pageDown';
     }
     if (moveDir != null) {
-      _dispatchAndRefresh(
-        'editor.moveCursor',
-        <String, dynamic>{
-          'docId': widget.snapshot.docId,
-          'direction': moveDir,
-          'extend': shift,
-        },
-      );
+      final Map<String, dynamic> params = <String, dynamic>{
+        'docId': widget.snapshot.docId,
+        'direction': moveDir,
+        'extend': shift,
+      };
+      if (moveDir == 'pageUp' || moveDir == 'pageDown') {
+        params['pageLines'] = math.max(5, _visibleLines - 2);
+      }
+      _dispatchAndRefresh('editor.moveCursor', params);
       return KeyEventResult.handled;
     }
 
@@ -365,7 +549,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return KeyEventResult.ignored;
   }
 
-  // ---- Pointer & Scroll Interaction ----
+  // ---- Pointer, Multi-Click & Scroll Interaction ----
 
   void _handleTapDown(TapDownDetails details) {
     _focusNode.requestFocus();
@@ -377,6 +561,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _dispatchAndRefresh(
         'debug.setBreakpoint',
         <String, dynamic>{'docId': widget.snapshot.docId, 'line': bpLine},
+        ensureCaretVisible: false,
       );
       return;
     }
@@ -392,6 +577,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _dispatchAndRefresh(
         'editor.toggleFold',
         <String, dynamic>{'docId': widget.snapshot.docId, 'line': foldLine},
+        ensureCaretVisible: false,
       );
       return;
     }
@@ -399,10 +585,33 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     final CanvasHitPosition? hit = box.hitTestPosition(details.localPosition);
     if (hit == null) return;
 
+    final DateTime now = DateTime.now();
+    final bool sameSpot = (details.localPosition - _lastTapPos).distance < 12.0;
+    if (now.difference(_lastTapTime).inMilliseconds < 400 && sameSpot) {
+      _tapStreak = (_tapStreak % 3) + 1;
+    } else {
+      _tapStreak = 1;
+    }
+    _lastTapTime = now;
+    _lastTapPos = details.localPosition;
+
     if (HardwareKeyboard.instance.isAltPressed) {
       _dispatchAndRefresh(
         'editor.addCursor',
         <String, dynamic>{'docId': widget.snapshot.docId, 'offset': hit.byteOffset},
+        ensureCaretVisible: false,
+      );
+    } else if (_tapStreak == 2) {
+      _dispatchAndRefresh(
+        'editor.selectWord',
+        <String, dynamic>{'docId': widget.snapshot.docId, 'offset': hit.byteOffset},
+        ensureCaretVisible: false,
+      );
+    } else if (_tapStreak == 3) {
+      _dispatchAndRefresh(
+        'editor.selectLine',
+        <String, dynamic>{'docId': widget.snapshot.docId, 'line': hit.logicalLine},
+        ensureCaretVisible: false,
       );
     } else {
       _dispatchAndRefresh(
@@ -413,6 +622,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
             <String, int>{'anchorOffset': hit.byteOffset, 'headOffset': hit.byteOffset},
           ],
         },
+        ensureCaretVisible: false,
       );
     }
   }
@@ -443,6 +653,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           'endLine': current.logicalLine,
           'endCol': current.col,
         },
+        ensureCaretVisible: false,
       );
     } else {
       _dispatchAndRefresh(
@@ -453,6 +664,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
             <String, int>{'anchorOffset': anchor.byteOffset, 'headOffset': current.byteOffset},
           ],
         },
+        ensureCaretVisible: false,
       );
     }
   }
@@ -462,17 +674,97 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     _dragRectangular = false;
   }
 
-  void _handlePointerSignal(PointerSignalEvent event) {
-    if (event is PointerScrollEvent) {
-      final int deltaLines = (event.scrollDelta.dy / 20.0).round();
-      if (deltaLines != 0) {
-        final int next = (_viewportStartLine + deltaLines)
-            .clamp(0, math.max(0, widget.snapshot.totalLines - 1));
-        if (next != _viewportStartLine) {
-          _refreshSnapshot(startLine: next);
-        }
+  void _scrollByPixels(double dy) {
+    final double linePx = _renderBox?.lineHeight ?? 21.0;
+    _scrollAccumPx += dy;
+    int deltaLines = (_scrollAccumPx / linePx).truncate();
+    if (deltaLines == 0 && dy.abs() >= 12.0) {
+      deltaLines = dy > 0 ? 1 : -1;
+      _scrollAccumPx = 0.0;
+    } else if (deltaLines != 0) {
+      _scrollAccumPx -= deltaLines * linePx;
+    }
+    if (deltaLines != 0) {
+      final int next = (_viewportStartLine + deltaLines).clamp(0, _maxStartLine);
+      if (next != _viewportStartLine) {
+        _refreshSnapshot(startLine: next);
       }
     }
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent) {
+      GestureBinding.instance.pointerSignalResolver.register(event, (PointerSignalEvent e) {
+        if (e is PointerScrollEvent) {
+          _scrollByPixels(e.scrollDelta.dy);
+        }
+      });
+    }
+  }
+
+  void _handlePointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    if (event.panDelta.dy != 0.0) {
+      // Natural trackpad drag: dragging fingers up (negative panDelta.dy) scrolls down.
+      _scrollByPixels(-event.panDelta.dy);
+    }
+  }
+
+  Widget _buildVerticalScrollbar(MachTokens tokens) {
+    final int total = math.max(1, widget.snapshot.totalLines);
+    final int visible = math.max(1, _visibleLines);
+    final int maxStart = math.max(1, _maxStartLine);
+
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints constraints) {
+        final double trackH = math.max(1.0, constraints.maxHeight);
+        final double thumbFraction = (visible / total).clamp(0.06, 1.0);
+        final double thumbH = math.max(24.0, trackH * thumbFraction);
+        final double maxTravel = math.max(0.0, trackH - thumbH);
+        final double progress = (_viewportStartLine / maxStart).clamp(0.0, 1.0);
+        final double thumbTop = maxTravel * progress;
+
+        void jumpToOffset(double localY) {
+          if (maxTravel <= 0.0) return;
+          final double frac = ((localY - thumbH / 2) / maxTravel).clamp(0.0, 1.0);
+          final int target = (frac * _maxStartLine).round().clamp(0, _maxStartLine);
+          if (target != _viewportStartLine) {
+            _refreshSnapshot(startLine: target);
+          }
+        }
+
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (TapDownDetails d) => jumpToOffset(d.localPosition.dy),
+            onVerticalDragUpdate: (DragUpdateDetails d) => jumpToOffset(d.localPosition.dy),
+            child: Container(
+              width: 12.0,
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                border: Border(left: BorderSide(color: tokens.borderSubtle)),
+              ),
+              child: Stack(
+                children: <Widget>[
+                  Positioned(
+                    top: thumbTop,
+                    left: 2.0,
+                    right: 2.0,
+                    height: thumbH,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: tokens.borderSubtle,
+                        borderRadius: BorderRadius.circular(4.0),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -481,26 +773,35 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: _handleKeyEvent,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.text,
-        child: Listener(
-          onPointerSignal: _handlePointerSignal,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: _handleTapDown,
-            onPanStart: _handlePanStart,
-            onPanUpdate: _handlePanUpdate,
-            onPanEnd: _handlePanEnd,
-            child: CodeCanvas(
-              key: _canvasKey,
-              snapshot: widget.snapshot,
-              tokens: tokens,
-              fontSize: widget.fontSize,
-              composingText: _composingText,
-              hasFocus: _focusNode.hasFocus,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.text,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerSignal: _handlePointerSignal,
+                onPointerPanZoomUpdate: _handlePointerPanZoomUpdate,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: _handleTapDown,
+                  onPanStart: _handlePanStart,
+                  onPanUpdate: _handlePanUpdate,
+                  onPanEnd: _handlePanEnd,
+                  child: CodeCanvas(
+                    key: _canvasKey,
+                    snapshot: widget.snapshot,
+                    tokens: tokens,
+                    fontSize: widget.fontSize,
+                    composingText: _composingText,
+                    hasFocus: _focusNode.hasFocus,
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
+          _buildVerticalScrollbar(tokens),
+        ],
       ),
     );
   }

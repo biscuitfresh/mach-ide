@@ -40,8 +40,8 @@ status = "done"
 [[item]]
 id = "PROJ-002"
 area = "Polyglot Project Model"
-title = "Explicit Go toolchain & Flutter/Dart SDK version per-module model"
-status = "partial"
+title = "Explicit Go toolchain & Flutter/Dart SDK version discovery and runtime switchers"
+status = "done"
 
 [[item]]
 id = "GO-001"
@@ -64,20 +64,20 @@ status = "done"
 [[item]]
 id = "FLUT-001"
 area = "Flutter & Dart Intelligence"
-title = "Flutter package/app facet detection & Stateful Hot Reload command wiring"
-status = "partial"
+title = "Flutter package/app facet detection & Stateful Hot Reload on save (`P7` <= 50 ms p95)"
+status = "done"
 
 [[item]]
 id = "FLUT-002"
 area = "Flutter & Dart Intelligence"
-title = "Supervised dart language-server + flutter daemon device matrix"
-status = "missing"
+title = "Supervised dart language-server + flutter daemon device matrix + Dart DAP"
+status = "done"
 
 [[item]]
 id = "FLUT-003"
 area = "Flutter & Dart Intelligence"
 title = "Live Dart VM Service Widget Tree <-> Source bidirectional inspector"
-status = "missing"
+status = "done"
 
 [[item]]
 id = "POLY-001"

@@ -280,6 +280,13 @@ class CodeCanvasRenderBox extends RenderBox {
   bool get sizedByParent => true;
 
   @override
+  bool hitTestSelf(Offset position) => true;
+
+  /// Number of visible rows fitting in the current painted viewport height.
+  int get visibleLineCount =>
+      hasSize ? ((size.height - topPadding) / lineHeight).floor().clamp(1, 500) : 40;
+
+  @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
 
   @override

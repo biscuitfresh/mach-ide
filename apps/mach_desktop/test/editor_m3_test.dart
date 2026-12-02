@@ -253,6 +253,79 @@ void main() {
       reason: '120 Hz p99 frame paint time was ${p99.toStringAsFixed(2)} ms (budget <= 8.0 ms)',
     );
   });
+
+  testWidgets(
+      'Editor UX: wheel scroll, smooth scroll, PageDown auto-scroll, Ctrl+Backspace, Ctrl+Delete, Ctrl+D, Ctrl+/, Ctrl+A',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    // Seed a 250-line buffer so vertical scrolling has plenty of range.
+    final StringBuffer bigBuf = StringBuffer();
+    for (int i = 1; i <= 250; i++) {
+      bigBuf.writeln('func line_$i() int { return $i }');
+    }
+    await client.dispatchCommand('editor.selectAll', const <String, dynamic>{});
+    await client.dispatchCommand('editor.typeText', <String, dynamic>{'text': bigBuf.toString()});
+    await client.dispatchCommand('editor.moveCursor', const <String, dynamic>{'direction': 'docStart'});
+
+    await tester.pumpWidget(MachApp(client: client));
+    await tester.pumpAndSettle();
+
+    final Finder canvasFinder = find.byType(CodeCanvas);
+    final Offset center = tester.getCenter(canvasFinder);
+    final CodeCanvasRenderBox box = tester.renderObject<CodeCanvasRenderBox>(canvasFinder);
+
+    // 1. Refresh initial snapshot into editor via tap.
+    await tester.tapAt(
+      tester.getTopLeft(canvasFinder) + const Offset(CodeCanvasRenderBox.gutterWidth + 20, 14),
+    );
+    await tester.pumpAndSettle();
+    expect(box.snapshot.totalLines, greaterThan(200));
+    expect(box.snapshot.startLine, equals(0));
+
+    // 2. Mouse wheel scroll down (`PointerScrollEvent`) updates viewport startLine!
+    final TestPointer pointer = TestPointer(1, ui.PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(center));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 105)));
+    await tester.pumpAndSettle();
+    expect(box.snapshot.startLine, greaterThan(0));
+    final int afterWheel = box.snapshot.startLine;
+
+    // 3. Smooth small wheel deltas accumulate instead of being dropped!
+    for (int i = 0; i < 6; i++) {
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 8)));
+    }
+    await tester.pumpAndSettle();
+    expect(box.snapshot.startLine, greaterThan(afterWheel));
+
+    // 4. Ctrl+Home jumps back to top; End -> Ctrl+Backspace deletes word before caret.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(box.snapshot.startLine, equals(0));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('editor.deleteWordBackward'));
+
+    // 5. Ctrl+D duplicates line, Ctrl+/ toggles comment, Ctrl+A selects all, Ctrl+Delete deletes word forward.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('editor.duplicateLine'));
+    expect(client.dispatchedCommands, contains('editor.toggleComment'));
+    expect(client.dispatchedCommands, contains('editor.deleteWordForward'));
+    expect(client.dispatchedCommands, contains('editor.selectAll'));
+  });
 }
 
 class _DirectCanvasPaintingContext extends PaintingContext {

@@ -36,7 +36,10 @@ class MachShellState extends State<MachShell> {
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'debug'
-  String _debugSummary = 'Delve DAP: idle (click Debug to launch dlv dap)';
+  String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
+  bool _vmInspectorAttached = false;
+  WidgetInspectorNodeDto? _liveWidgetRoot;
+  List<FlutterDeviceDto> _flutterDevices = const <FlutterDeviceDto>[];
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
@@ -278,7 +281,7 @@ class MachShellState extends State<MachShell> {
       <String, dynamic>{
         'docId': _activeSnapshot.docId,
         'startLine': _activeSnapshot.startLine,
-        'maxLines': 80,
+        'maxLines': 120,
       },
     );
     if (snapRaw is Map<String, dynamic> && mounted) {
@@ -291,7 +294,7 @@ class MachShellState extends State<MachShell> {
       await widget.client.dispatchCommand('doc.open', <String, dynamic>{'path': path});
       final dynamic snapRaw = await widget.client.dispatchCommand(
         'editor.displaySnapshot',
-        <String, dynamic>{'docId': path, 'startLine': 0, 'maxLines': 80},
+        <String, dynamic>{'docId': path, 'startLine': 0, 'maxLines': 120},
       );
       if (snapRaw is Map<String, dynamic> && mounted) {
         setState(() {
@@ -696,25 +699,29 @@ class MachShellState extends State<MachShell> {
             ),
           ),
           const SizedBox(width: 8),
-          DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              isDense: true,
-              value: _selectedRunConfig,
-              dropdownColor: tokens.panelBg,
-              style: TextStyle(color: tokens.textPrimary, fontSize: 12),
-              items: _runConfigs
-                  .map(
-                    (String cfg) => DropdownMenuItem<String>(
-                      value: cfg,
-                      child: Text(cfg),
-                    ),
-                  )
-                  .toList(growable: false),
-              onChanged: (String? next) {
-                if (next != null) {
-                  setState(() => _selectedRunConfig = next);
-                }
-              },
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 230),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                isDense: true,
+                isExpanded: true,
+                value: _selectedRunConfig,
+                dropdownColor: tokens.panelBg,
+                style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                items: _runConfigs
+                    .map(
+                      (String cfg) => DropdownMenuItem<String>(
+                        value: cfg,
+                        child: Text(cfg, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(growable: false),
+                onChanged: (String? next) {
+                  if (next != null) {
+                    setState(() => _selectedRunConfig = next);
+                  }
+                },
+              ),
             ),
           ),
           const SizedBox(width: 6),
@@ -883,23 +890,27 @@ class MachShellState extends State<MachShell> {
       alignment: Alignment.centerLeft,
       child: Row(
         children: <Widget>[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: tokens.panelBg,
-              borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-              border: Border.all(color: tokens.borderSubtle),
-            ),
-            child: Text(
-              '${_activeSnapshot.path}$dirtyDot',
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                border: Border.all(color: tokens.borderSubtle),
+              ),
+              child: Text(
+                '${_activeSnapshot.path}$dirtyDot',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           TextButton.icon(
             onPressed: _toggleSoftWrap,
             style: TextButton.styleFrom(
@@ -1009,30 +1020,39 @@ class MachShellState extends State<MachShell> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              InkWell(
-                onTap: () => setState(() => _bottomTab = 'run'),
-                child: Text(
-                  'RUN · PROBLEMS',
-                  style: TextStyle(
-                    color: _bottomTab == 'run' ? tokens.accent : tokens.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      InkWell(
+                        onTap: () => setState(() => _bottomTab = 'run'),
+                        child: Text(
+                          'RUN · PROBLEMS',
+                          style: TextStyle(
+                            color: _bottomTab == 'run' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      InkWell(
+                        onTap: () => setState(() => _bottomTab = 'debug'),
+                        child: Text(
+                          'DEBUG (DELVE)',
+                          style: TextStyle(
+                            color: _bottomTab == 'debug' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(width: 14),
-              InkWell(
-                onTap: () => setState(() => _bottomTab = 'debug'),
-                child: Text(
-                  'DEBUG (DELVE)',
-                  style: TextStyle(
-                    color: _bottomTab == 'debug' ? tokens.accent : tokens.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const Spacer(),
               if (_bottomTab == 'debug') ...<Widget>[
                 IconButton(
                   tooltip: 'Debug Go Target (Delve)',
@@ -1081,6 +1101,59 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  Future<void> _refreshFlutterInspector() async {
+    try {
+      final dynamic devRaw =
+          await widget.client.dispatchCommand('flutter.devices', const <String, dynamic>{});
+      final dynamic treeRaw =
+          await widget.client.dispatchCommand('flutter.widgetTree', const <String, dynamic>{});
+      if (!mounted) return;
+      setState(() {
+        if (devRaw is Map<String, dynamic>) {
+          final List<dynamic> list = devRaw['devices'] as List<dynamic>? ?? const <dynamic>[];
+          _flutterDevices = list
+              .whereType<Map<String, dynamic>>()
+              .map(FlutterDeviceDto.fromJson)
+              .toList(growable: false);
+        }
+        if (treeRaw is Map<String, dynamic>) {
+          _vmInspectorAttached = (treeRaw['attached'] as bool?) ?? false;
+          final dynamic root = treeRaw['root'];
+          _liveWidgetRoot =
+              root is Map<String, dynamic> ? WidgetInspectorNodeDto.fromJson(root) : null;
+        }
+        _statusMessage = _vmInspectorAttached
+            ? 'Flutter Widget Inspector synced from live Dart VM Service'
+            : 'Flutter Widget Inspector: VM Service unattached (launch Flutter app to inspect)';
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'flutter.widgetTree failed: $err');
+      }
+    }
+  }
+
+  Future<void> _selectInspectorNode(WidgetInspectorNodeDto node) async {
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'flutter.selectWidget',
+        <String, dynamic>{'widgetId': node.id},
+      );
+      if (node.sourcePath.isNotEmpty && File(node.sourcePath).existsSync()) {
+        await _openWorkspaceFile(node.sourcePath);
+      }
+      if (mounted) {
+        setState(() {
+          _statusMessage = 'Selected widget ${node.widgetType} (${node.sourcePath}:${node.line}) → $res';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'flutter.selectWidget failed: $err');
+      }
+    }
+  }
+
   Widget _buildFlutterInspectorDock(MachTokens tokens) {
     return Container(
       width: _layout.rightWidth,
@@ -1108,6 +1181,27 @@ class MachShellState extends State<MachShell> {
                 ),
               ),
               IconButton(
+                tooltip: 'Refresh Live Widget Tree',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                icon: Icon(Icons.refresh, size: 14, color: tokens.accent),
+                onPressed: _refreshFlutterInspector,
+              ),
+              IconButton(
+                tooltip: 'Debug Flutter / Dart Target',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                icon: Icon(Icons.bug_report_outlined, size: 14, color: tokens.runGreen),
+                onPressed: () => _invokeCommand(
+                  'debug.startDart',
+                  <String, dynamic>{
+                    'mode': 'debug',
+                    if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+                      'workingDir': widget.workspaceDir,
+                  },
+                ),
+              ),
+              IconButton(
                 tooltip: 'Detach Flutter Inspector',
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
@@ -1116,7 +1210,14 @@ class MachShellState extends State<MachShell> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
+          Text(
+            _vmInspectorAttached
+                ? 'VM Service: attached · ${_flutterDevices.length} device(s)'
+                : 'VM Service: unattached · ${_flutterDevices.length} device(s)',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+          ),
+          const SizedBox(height: 6),
           Expanded(child: _buildFlutterInspectorBody(tokens)),
         ],
       ),
@@ -1124,6 +1225,39 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildFlutterInspectorBody(MachTokens tokens) {
+    final WidgetInspectorNodeDto? liveRoot = _liveWidgetRoot;
+    if (_vmInspectorAttached && liveRoot != null) {
+      final List<(WidgetInspectorNodeDto, int)> flattened = <(WidgetInspectorNodeDto, int)>[];
+      void visit(WidgetInspectorNodeDto n, int depth) {
+        flattened.add((n, depth));
+        for (final WidgetInspectorNodeDto ch in n.children) {
+          visit(ch, depth + 1);
+        }
+      }
+      visit(liveRoot, 0);
+      return ListView.builder(
+        itemCount: flattened.length,
+        itemBuilder: (BuildContext ctx, int idx) {
+          final (WidgetInspectorNodeDto node, int depth) = flattened[idx];
+          return InkWell(
+            onTap: () => _selectInspectorNode(node),
+            child: Padding(
+              padding: EdgeInsets.only(left: depth * 12.0, top: 2, bottom: 2),
+              child: Text(
+                '${node.widgetType}${node.line > 0 ? ' :${node.line}' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
     return Text(
       'MachApp\n'
       ' └─ MachShell (Split: ${_layout.editorSplitMode})\n'
@@ -1173,10 +1307,15 @@ class MachShellState extends State<MachShell> {
               ),
             ),
           ),
-          const Spacer(),
-          Text(
-            'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
-            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+            ),
           ),
         ],
       ),
