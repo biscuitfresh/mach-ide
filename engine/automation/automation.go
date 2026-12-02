@@ -198,7 +198,13 @@ func (d *DaemonServer) authorizeCommandPaths(cmdID string, raw json.RawMessage) 
 				return err
 			}
 		}
-	case "doc.open", "vcs.localHistory", "go.discoverTargets":
+	case "workspace.recoverUnsaved":
+		if fields.DocID != "" {
+			if _, err := d.AuthWS.CheckRead(fields.DocID); err != nil {
+				return err
+			}
+		}
+	case "doc.open", "vcs.localHistory", "vcs.localHistoryDiff", "go.discoverTargets":
 		if fields.Path != "" {
 			if _, err := d.AuthWS.CheckRead(fields.Path); err != nil {
 				return err
@@ -206,6 +212,10 @@ func (d *DaemonServer) authorizeCommandPaths(cmdID string, raw json.RawMessage) 
 		}
 	case "doc.save":
 		if _, err := d.AuthWS.CheckWrite(fields.DocID); err != nil {
+			return err
+		}
+	case "vcs.restoreHistory":
+		if _, err := d.AuthWS.CheckWrite(fields.Path); err != nil {
 			return err
 		}
 	}

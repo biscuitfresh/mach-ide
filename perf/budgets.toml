@@ -34,7 +34,7 @@ id = "P5"
 scenario = "Open a 100 MB log file into Rope without syntax thrashing"
 target = "<= 40.0 ms p95"
 max_p95_ms = 40.0
-enforced = false
+enforced = true
 
 [[budget]]
 id = "P6"

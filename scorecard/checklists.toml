@@ -11,13 +11,19 @@ status = "done"
 id = "CORE-002"
 area = "Foundation & VFS"
 title = "Atomic save + content-addressed Local History store (.mach/history)"
-status = "partial"
+status = "done"
 
 [[item]]
 id = "CORE-003"
 area = "Foundation & VFS"
 title = "Disk-spilling persistent Stub Index (SQLite / Pebble)"
 status = "missing"
+
+[[item]]
+id = "CORE-004"
+area = "Foundation & VFS"
+title = "fsnotify workspace watcher with .gitignore filtering & crash-recovery journal"
+status = "done"
 
 [[item]]
 id = "PROJ-001"

@@ -34,6 +34,7 @@ func Items() []Item {
 		{ID: "doc.newScratch", Menu: "File", MenuPath: []string{"File", "New Scratch Buffer"}, Label: "New Scratch Buffer", DefaultShortcut: "Ctrl+Alt+Shift+Insert", ExpectedReach: ReachEngine},
 		{ID: "doc.open", Menu: "File", MenuPath: []string{"File", "Open File…"}, Label: "Open File…", ExpectedReach: ReachEngine},
 		{ID: "doc.save", Menu: "File", MenuPath: []string{"File", "Save File"}, Label: "Save File", DefaultShortcut: "Ctrl+S", ExpectedReach: ReachEngine},
+		{ID: "workspace.recoverUnsaved", Menu: "File", MenuPath: []string{"File", "Recover Unsaved Buffers…"}, Label: "Recover Unsaved Buffers…", ExpectedReach: ReachEngine},
 		{ID: "prefs.get", Menu: "File", MenuPath: []string{"File", "Inspect Settings"}, Label: "Inspect Settings", ExpectedReach: ReachEngine},
 		{ID: "prefs.set", Menu: "File", MenuPath: []string{"File", "Settings…"}, Label: "Settings…", DefaultShortcut: "Ctrl+Alt+S", ExpectedReach: ReachEngine},
 		{ID: "window.exit", Menu: "File", MenuPath: []string{"File", "Exit"}, Label: "Exit", DefaultShortcut: "Ctrl+Q", ExpectedReach: ReachWindow},
@@ -74,6 +75,8 @@ func Items() []Item {
 
 		// VCS & Tools & Help
 		{ID: "vcs.localHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Show History…"}, Label: "Show Local History…", ExpectedReach: ReachEngine},
+		{ID: "vcs.localHistoryDiff", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Compare with Snapshot…"}, Label: "Compare with Snapshot…", ExpectedReach: ReachEngine},
+		{ID: "vcs.restoreHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Restore Snapshot…"}, Label: "Restore Snapshot…", ExpectedReach: ReachEngine},
 		{ID: "vcs.threeWayMerge", Menu: "VCS", MenuPath: []string{"VCS", "Resolve Conflicts…"}, Label: "Resolve Conflicts…", ExpectedReach: ReachEngineGap},
 		{ID: "plugin.validateManifest", Menu: "Tools", MenuPath: []string{"Tools", "Plug-ins", "Validate WebAssembly Plug-in…"}, Label: "Validate WebAssembly Plug-in…", ExpectedReach: ReachEngine},
 		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Polyglot Workspace"}, Label: "Inspect Polyglot Workspace", ExpectedReach: ReachEngine},

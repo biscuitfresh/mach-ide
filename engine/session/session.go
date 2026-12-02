@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/editorview"
@@ -25,6 +26,7 @@ import (
 	"mach.dev/engine/project"
 	"mach.dev/engine/runengine"
 	"mach.dev/engine/text"
+	"mach.dev/engine/vcs"
 	"mach.dev/engine/vfs"
 )
 
@@ -190,6 +192,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				"workspace":         ws,
 				"indexedSymbols":    len(stubs),
 				"runConfigurations": configs,
+				"recoverableDocs":   recoverySummaries(s.fsys),
 			}, nil
 		},
 	})
@@ -218,6 +221,60 @@ func NewDefaultRegistry() *CommandRegistry {
 				"workspace":         ws,
 				"indexedSymbols":    s.stubIndex.Count(),
 				"runConfigurations": cfgs,
+				"recoverableDocs":   recoverySummaries(s.fsys),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.recoverUnsaved",
+		Summary:     "Restore unsaved dirty buffers from Mach's crash-recovery journal into open session documents",
+		ParamSchema: `{"docId": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			entries, err := s.fsys.ListRecovery()
+			if err != nil {
+				return nil, err
+			}
+			filterID := strings.TrimSpace(p.DocID)
+			var recovered []string
+			for _, entry := range entries {
+				if filterID != "" && entry.DocID != filterID && entry.DocID != filepath.Clean(filterID) {
+					continue
+				}
+				rp, err := text.NewRope(entry.Content)
+				if err != nil {
+					return nil, fmt.Errorf("%w: corrupt recovery buffer for %q", ErrInvalidParams, entry.DocID)
+				}
+				rev := entry.Revision
+				if rev == 0 {
+					rev = 1
+				}
+				snap := doc.BufferSnapshot{
+					ID:         doc.DocID(entry.DocID),
+					Path:       entry.Path,
+					Language:   doc.DetectLanguage(entry.Path),
+					Revision:   rev,
+					Dirty:      true,
+					Rope:       rp,
+					Selections: []doc.Selection{{AnchorOffset: 0, HeadOffset: 0}},
+				}
+				s.mu.Lock()
+				s.docs[snap.ID] = snap
+				s.mu.Unlock()
+				recovered = append(recovered, entry.DocID)
+			}
+			if filterID != "" && len(recovered) == 0 {
+				return nil, ErrUnknownDoc
+			}
+			return map[string]any{
+				"recoveredDocIds": recovered,
+				"count":           len(recovered),
 			}, nil
 		},
 	})
@@ -281,7 +338,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, err
 			}
-			rp, err := text.NewRope(string(data))
+			rp, err := text.NewRopeFromBytes(data)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
@@ -315,13 +372,14 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, err
 			}
 			s.mu.Lock()
-			defer s.mu.Unlock()
 			before, ok := s.docs[doc.DocID(p.DocID)]
 			if !ok {
+				s.mu.Unlock()
 				return nil, ErrUnknownDoc
 			}
 			nextRope, err := before.Rope.Insert(p.Offset, p.Text)
 			if err != nil {
+				s.mu.Unlock()
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
@@ -329,6 +387,15 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.history.Push(ops.Transaction{
 				Label: "Insert Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			s.mu.Unlock()
+
+			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
+				DocID:    string(after.ID),
+				Path:     after.Path,
+				Revision: after.Revision,
+				SavedAt:  time.Now().UTC(),
+				Content:  after.Rope.String(),
 			})
 			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
 		},
@@ -348,13 +415,14 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, err
 			}
 			s.mu.Lock()
-			defer s.mu.Unlock()
 			before, ok := s.docs[doc.DocID(p.DocID)]
 			if !ok {
+				s.mu.Unlock()
 				return nil, ErrUnknownDoc
 			}
 			nextRope, err := before.Rope.Delete(p.Start, p.End)
 			if err != nil {
+				s.mu.Unlock()
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
 			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
@@ -362,6 +430,15 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.history.Push(ops.Transaction{
 				Label: "Delete Text",
 				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			s.mu.Unlock()
+
+			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
+				DocID:    string(after.ID),
+				Path:     after.Path,
+				Revision: after.Revision,
+				SavedAt:  time.Now().UTC(),
+				Content:  after.Rope.String(),
 			})
 			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
 		},
@@ -391,6 +468,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, err
 			}
+			_ = s.fsys.ClearRecovery(string(snap.ID))
 
 			s.mu.Lock()
 			if cur, exists := s.docs[snap.ID]; exists && cur.Revision == snap.Revision {
@@ -426,6 +504,101 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, fmt.Errorf("%w: path is required", ErrInvalidParams)
 			}
 			return s.fsys.LocalHistory(p.Path), nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.localHistoryDiff",
+		Summary:     "Compute line diff hunks between a Local History snapshot and current file/buffer text",
+		ParamSchema: `{"path": "string", "sha256": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Path) == "" || strings.TrimSpace(p.SHA256) == "" {
+				return nil, fmt.Errorf("%w: path and sha256 are required", ErrInvalidParams)
+			}
+			cleanPath := filepath.Clean(p.Path)
+			histBytes, err := s.fsys.ReadHistoryBlob(p.SHA256)
+			if err != nil {
+				return nil, err
+			}
+
+			var currentText string
+			s.mu.RLock()
+			openSnap, isOpen := s.docs[doc.DocID(cleanPath)]
+			s.mu.RUnlock()
+			if isOpen {
+				currentText = openSnap.Rope.String()
+			} else {
+				curBytes, readErr := s.fsys.ReadFile(cleanPath, 32<<20)
+				if readErr != nil {
+					return nil, readErr
+				}
+				currentText = string(curBytes)
+			}
+
+			return map[string]any{
+				"path":   cleanPath,
+				"sha256": p.SHA256,
+				"hunks":  vcs.DiffLines(string(histBytes), currentText),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.restoreHistory",
+		Summary:     "Atomically restore a Local History snapshot to disk and rebase any matching open buffer",
+		ParamSchema: `{"path": "string", "sha256": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Path) == "" || strings.TrimSpace(p.SHA256) == "" {
+				return nil, fmt.Errorf("%w: path and sha256 are required", ErrInvalidParams)
+			}
+			cleanPath := filepath.Clean(p.Path)
+			blob, err := s.fsys.ReadHistoryBlob(p.SHA256)
+			if err != nil {
+				return nil, err
+			}
+			nextRope, err := text.NewRopeFromBytes(blob)
+			if err != nil {
+				return nil, fmt.Errorf("%w: history blob is not valid UTF-8: %v", ErrInvalidParams, err)
+			}
+			rec, err := s.fsys.WriteFileAtomic(cleanPath, blob, "vcs.restoreHistory")
+			if err != nil {
+				return nil, err
+			}
+			_ = s.fsys.ClearRecovery(cleanPath)
+
+			reloadedOpenDoc := false
+			s.mu.Lock()
+			if before, ok := s.docs[doc.DocID(cleanPath)]; ok {
+				after := before.RebaseAfterEdit(nextRope, 0, before.Rope.ByteLen(), nextRope.ByteLen())
+				after.Dirty = false
+				s.docs[before.ID] = after
+				s.history.Push(ops.Transaction{
+					Label: "Restore Local History",
+					Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+				})
+				reloadedOpenDoc = true
+			}
+			s.mu.Unlock()
+
+			return map[string]any{
+				"path":            cleanPath,
+				"historyRecord":   rec,
+				"reloadedOpenDoc": reloadedOpenDoc,
+			}, nil
 		},
 	})
 
@@ -699,4 +872,28 @@ func indexWorkspaceSymbols(fsys vfs.FS, rootDir string) []index.SymbolStub {
 		}
 	}
 	return stubs
+}
+
+type recoverySummary struct {
+	DocID    string `json:"docId"`
+	Path     string `json:"path"`
+	Revision uint64 `json:"revision"`
+	SavedAt  string `json:"savedAt"`
+}
+
+func recoverySummaries(fsys vfs.FS) []recoverySummary {
+	entries, err := fsys.ListRecovery()
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	out := make([]recoverySummary, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, recoverySummary{
+			DocID:    e.DocID,
+			Path:     e.Path,
+			Revision: e.Revision,
+			SavedAt:  e.SavedAt.Format(time.RFC3339),
+		})
+	}
+	return out
 }

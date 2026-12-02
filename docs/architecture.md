@@ -1,14 +1,15 @@
 # Mach architecture
 
-> **Last reviewed:** 2026-12-02 · **Last updated:** 2026-12-02 · **Change:** major (`M0` design plan and initial `L0–L7` workspace established) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
+> **Last reviewed:** 2026-12-02 · **Last updated:** 2026-12-02 · **Change:** minor (`M1` completed: height-balanced B-tree `Rope`, `.gitignore`-filtered `fsnotify` watcher, persistent `.mach/history` diff/restore, and `.mach/recovery` crash journal) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
 
 ## Current state (2026-12-02)
 
-What exists on `main` today (`M0`):
+What exists on `main` today (`M1`):
 
 - **Go workspace (`mach.dev`):** 24 packages across `L0–L7` (`engine/*`, `cmd/mach-cli`, `cmd/xtask`), verified `CGO_ENABLED=0` and acyclic by `go run ./cmd/xtask layers`.
+- **Foundation (`engine/text`, `engine/vfs`, `engine/vcs`):** Height-balanced immutable B-tree `Rope` with `O(log N)` indexing (`100 MiB` open in `32.61 ms` p95), hierarchical `.gitignore`-filtered `fsnotify` workspace watcher, atomic writes capturing baseline + persistent `.mach/history` blobs (`manifest.jsonl`), Myers line diff (`DiffLines`), and atomic `.mach/recovery` crash-recovery journal.
 - **Flutter Desktop app (`apps/mach_desktop`):** Tokenized shell (`Islands Dark`, `Darcula Classic`, `Islands Light`, `High Contrast`, all verified `≥ 4.5:1` WCAG text contrast), virtualized `CodeCanvasRenderBox` (`LeafRenderObjectWidget` + `ui.ParagraphBuilder`, zero `TextField`), and Unix-socket JSON-RPC 2.0 client (`UnixSocketEngineClient`).
-- **Engine (`engine/session`):** 16 live commands in `CommandRegistry` swept by `TestPanicHuntSweepsEveryRegisteredCommand`; `0` dead preferences verified by `go run ./cmd/xtask scorecard --check`.
+- **Engine (`engine/session`):** 22 live commands in `CommandRegistry` (including `vcs.localHistoryDiff`, `vcs.restoreHistory`, `workspace.recoverUnsaved`) swept by `TestPanicHuntSweepsEveryRegisteredCommand`; `0` dead preferences verified by `go run ./cmd/xtask scorecard --check`.
 - **Polyglot discovery & intelligence:** `engine/project` discovers `go.work`, `go.mod`, `pubspec.yaml`, and `.proto` modules and synthesizes Go, Flutter, and Compound Run Configurations (`engine/runengine`); `engine/langgo` uses `go/ast` in-process to discover `main()`, `TestX`, `BenchmarkX`, and `t.Run` subtest gutter targets; `engine/langflutter` extracts Dart Widget and test stubs.
 - **Automation (`engine/automation`):** Unix-socket `DaemonServer` (`mach-cli serve`) with constant-time bearer token auth, plus stdio `MCPServer` (`mach-cli mcp`) gated by `AuthorizedWorkspace` (`--automation-read-root` & `--automation-write-root`).
 - **Not built yet:** `gotreesitter` incremental CSTs (`M2`), persistent SQLite/Pebble `StubIndex` (`M2`), interactive keyboard/IME buffer editing on `CodeCanvas` (`M3`), live `gopls` & Delve `dlv dap` supervisors (`M5`), live `flutter daemon` & Dart VM Service Widget Inspector (`M6`), `wazero` `.wasm` execution (`M11`).

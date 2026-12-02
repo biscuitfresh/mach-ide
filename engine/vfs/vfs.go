@@ -1,13 +1,16 @@
 // Package vfs provides Mach's L0 Virtual File System abstraction, atomic file
-// replacement preserving permissions, workspace walking, and content-addressed
-// Local History snapshots (.mach/history).
+// replacement preserving permissions, .gitignore-filtered workspace walking and
+// watching, content-addressed Local History snapshots (.mach/history), and a
+// crash-recovery journal.
 //
 // Layer: L0 (zero workspace dependencies, CGO_ENABLED=0).
 package vfs
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,21 +19,35 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 var (
-	ErrNotFound = errors.New("vfs: file not found")
-	ErrTooLarge = errors.New("vfs: file exceeds size limit")
+	ErrNotFound      = errors.New("vfs: file not found")
+	ErrTooLarge      = errors.New("vfs: file exceeds size limit")
+	ErrInvalidDigest = errors.New("vfs: invalid sha256 digest")
 )
+
+var historySeq atomic.Uint64
 
 // HistoryRecord describes a content-addressed Local History snapshot of a file.
 type HistoryRecord struct {
+	ID        string    `json:"id"`
 	Path      string    `json:"path"`
 	SHA256    string    `json:"sha256"`
 	SizeBytes int       `json:"sizeBytes"`
 	Label     string    `json:"label"`
 	SavedAt   time.Time `json:"savedAt"`
+}
+
+// RecoveryEntry stores unsaved buffer content in Mach's crash-recovery journal.
+type RecoveryEntry struct {
+	DocID    string    `json:"docId"`
+	Path     string    `json:"path"`
+	Revision uint64    `json:"revision"`
+	SavedAt  time.Time `json:"savedAt"`
+	Content  string    `json:"content"`
 }
 
 // FS is the engine's filesystem seam, enabling headless deterministic testing
@@ -40,7 +57,12 @@ type FS interface {
 	WriteFileAtomic(path string, data []byte, label string) (HistoryRecord, error)
 	Stat(path string) (fs.FileInfo, error)
 	WalkFiles(root string, maxFiles int) ([]string, error)
+	WatchWorkspace(root string) (Watcher, error)
 	LocalHistory(path string) []HistoryRecord
+	ReadHistoryBlob(sha256Hex string) ([]byte, error)
+	SaveRecovery(entry RecoveryEntry) error
+	ClearRecovery(docID string) error
+	ListRecovery() ([]RecoveryEntry, error)
 }
 
 var ignoredDirNames = map[string]bool{
@@ -55,19 +77,50 @@ var ignoredDirNames = map[string]bool{
 }
 
 // OSFS implements FS over the host operating system with atomic temp-and-rename
-// writes and an in-memory + optional .mach/history blob log.
+// writes, persistent .mach/history manifest + blobs, and crash recovery.
 type OSFS struct {
 	mu          sync.RWMutex
 	historyRoot string
 	history     map[string][]HistoryRecord
+	memBlobs    map[string][]byte // fallback when historyRoot == ""
 }
 
 // NewOSFS constructs a durable OS-backed VFS. If historyRoot is non-empty,
-// content-addressed blobs are persisted under <historyRoot>/blobs/.
+// content-addressed blobs and manifest.jsonl are persisted under historyRoot,
+// and existing history records are reloaded across restarts.
 func NewOSFS(historyRoot string) *OSFS {
-	return &OSFS{
+	o := &OSFS{
 		historyRoot: historyRoot,
 		history:     make(map[string][]HistoryRecord),
+		memBlobs:    make(map[string][]byte),
+	}
+	if historyRoot != "" {
+		o.loadManifest()
+	}
+	return o
+}
+
+func (o *OSFS) loadManifest() {
+	manifestPath := filepath.Join(o.historyRoot, "manifest.jsonl")
+	f, err := os.Open(manifestPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var rec HistoryRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			continue
+		}
+		rec.Path = filepath.Clean(rec.Path)
+		o.history[rec.Path] = append(o.history[rec.Path], rec)
 	}
 }
 
@@ -90,8 +143,8 @@ func (o *OSFS) Stat(path string) (fs.FileInfo, error) {
 }
 
 // WriteFileAtomic writes data to a sibling temporary file, syncs it, preserves
-// the replaced file's permissions if present, renames atomically, and records
-// a content-addressed Local History entry.
+// the replaced file's permissions if present, renames atomically, captures a
+// "baseline" record on first touch of an existing file, and persists Local History.
 func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryRecord, error) {
 	cleanPath := filepath.Clean(path)
 	dir := filepath.Dir(cleanPath)
@@ -100,8 +153,24 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 	}
 
 	perm := fs.FileMode(0o644)
+	var preExistingData []byte
+	var preExistingTime time.Time
+	hasPreExisting := false
+
 	if existing, err := os.Stat(cleanPath); err == nil {
 		perm = existing.Mode().Perm()
+		if existing.Mode().IsRegular() && existing.Size() <= (64<<20) {
+			o.mu.RLock()
+			alreadyTracked := len(o.history[cleanPath]) > 0
+			o.mu.RUnlock()
+			if !alreadyTracked {
+				if raw, readErr := os.ReadFile(cleanPath); readErr == nil {
+					preExistingData = raw
+					preExistingTime = existing.ModTime().UTC()
+					hasPreExisting = true
+				}
+			}
+		}
 	}
 
 	tmp, err := os.CreateTemp(dir, ".mach-atomic-*")
@@ -136,42 +205,230 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 	}
 	cleanup = false
 
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if hasPreExisting && len(o.history[cleanPath]) == 0 {
+		baseRec := makeHistoryRecord(cleanPath, preExistingData, "baseline", preExistingTime)
+		o.persistBlobLocked(baseRec.SHA256, preExistingData)
+		o.appendHistoryLocked(baseRec)
+	}
+
+	rec := makeHistoryRecord(cleanPath, data, label, time.Now().UTC())
+	o.persistBlobLocked(rec.SHA256, data)
+	o.appendHistoryLocked(rec)
+	return rec, nil
+}
+
+func makeHistoryRecord(cleanPath string, data []byte, label string, at time.Time) HistoryRecord {
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
-	rec := HistoryRecord{
+	seq := historySeq.Add(1)
+	return HistoryRecord{
+		ID:        fmt.Sprintf("%d-%d-%s", at.UnixNano(), seq, digest[:12]),
 		Path:      cleanPath,
 		SHA256:    digest,
 		SizeBytes: len(data),
 		Label:     label,
-		SavedAt:   time.Now().UTC(),
+		SavedAt:   at,
 	}
+}
 
-	if o.historyRoot != "" {
-		blobDir := filepath.Join(o.historyRoot, "blobs")
-		if mkErr := os.MkdirAll(blobDir, 0o700); mkErr == nil {
-			blobPath := filepath.Join(blobDir, digest)
-			if _, statErr := os.Stat(blobPath); errors.Is(statErr, os.ErrNotExist) {
-				_ = os.WriteFile(blobPath, data, 0o600)
-			}
+func (o *OSFS) persistBlobLocked(digest string, data []byte) {
+	if o.historyRoot == "" {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		o.memBlobs[digest] = cp
+		return
+	}
+	blobDir := filepath.Join(o.historyRoot, "blobs")
+	if mkErr := os.MkdirAll(blobDir, 0o700); mkErr == nil {
+		blobPath := filepath.Join(blobDir, digest)
+		if _, statErr := os.Stat(blobPath); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.WriteFile(blobPath, data, 0o600)
 		}
 	}
+}
 
-	o.mu.Lock()
-	o.history[cleanPath] = append(o.history[cleanPath], rec)
-	o.mu.Unlock()
-	return rec, nil
+func (o *OSFS) appendHistoryLocked(rec HistoryRecord) {
+	o.history[rec.Path] = append(o.history[rec.Path], rec)
+	if o.historyRoot == "" {
+		return
+	}
+	if err := os.MkdirAll(o.historyRoot, 0o700); err != nil {
+		return
+	}
+	manifestPath := filepath.Join(o.historyRoot, "manifest.jsonl")
+	f, err := os.OpenFile(manifestPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if raw, mErr := json.Marshal(rec); mErr == nil {
+		_, _ = f.Write(append(raw, '\n'))
+	}
+}
+
+func (o *OSFS) ReadHistoryBlob(sha256Hex string) ([]byte, error) {
+	norm, err := normalizeSHA256(sha256Hex)
+	if err != nil {
+		return nil, err
+	}
+	if o.historyRoot == "" {
+		o.mu.RLock()
+		raw, ok := o.memBlobs[norm]
+		o.mu.RUnlock()
+		if !ok {
+			return nil, ErrNotFound
+		}
+		cp := make([]byte, len(raw))
+		copy(cp, raw)
+		return cp, nil
+	}
+	blobPath := filepath.Join(o.historyRoot, "blobs", norm)
+	data, err := os.ReadFile(blobPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != norm {
+		return nil, ErrInvalidDigest
+	}
+	return data, nil
+}
+
+func normalizeSHA256(s string) (string, error) {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if len(lower) != 64 {
+		return "", ErrInvalidDigest
+	}
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", ErrInvalidDigest
+		}
+	}
+	return lower, nil
+}
+
+func (o *OSFS) recoveryDir() string {
+	if o.historyRoot == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(o.historyRoot), "recovery")
+}
+
+func recoveryFileName(docID string) string {
+	sum := sha256.Sum256([]byte(docID))
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+func (o *OSFS) SaveRecovery(entry RecoveryEntry) error {
+	dir := o.recoveryDir()
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(dir, recoveryFileName(entry.DocID))
+	tmp, err := os.CreateTemp(dir, ".recovery-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func (o *OSFS) ClearRecovery(docID string) error {
+	dir := o.recoveryDir()
+	if dir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(dir, recoveryFileName(docID)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (o *OSFS) ListRecovery() ([]RecoveryEntry, error) {
+	dir := o.recoveryDir()
+	if dir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []RecoveryEntry
+	for _, de := range entries {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, de.Name()))
+		if err != nil {
+			continue
+		}
+		var item RecoveryEntry
+		if err := json.Unmarshal(raw, &item); err != nil {
+			continue
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DocID < out[j].DocID })
+	return out, nil
 }
 
 func (o *OSFS) WalkFiles(root string, maxFiles int) ([]string, error) {
+	cleanRoot := filepath.Clean(root)
+	matcher := NewGitIgnoreMatcher(cleanRoot)
 	var files []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if p != root && ignoredDirNames[d.Name()] {
+			if p != cleanRoot && (ignoredDirNames[d.Name()] || matcher.IsIgnored(p, true)) {
 				return filepath.SkipDir
 			}
+			if raw, err := os.ReadFile(filepath.Join(p, ".gitignore")); err == nil {
+				matcher.AddGitIgnore(p, string(raw))
+			}
+			return nil
+		}
+		if matcher.IsIgnored(p, false) {
 			return nil
 		}
 		if maxFiles > 0 && len(files) >= maxFiles {
@@ -217,15 +474,20 @@ func (m memFileInfo) Sys() any           { return nil }
 
 // MemFS is an in-memory, thread-safe FS implementation for deterministic unit tests.
 type MemFS struct {
-	mu      sync.RWMutex
-	files   map[string]memFile
-	history map[string][]HistoryRecord
+	mu       sync.RWMutex
+	files    map[string]memFile
+	history  map[string][]HistoryRecord
+	blobs    map[string][]byte
+	recovery map[string]RecoveryEntry
+	watchers []*memWatcher
 }
 
 func NewMemFS() *MemFS {
 	return &MemFS{
-		files:   make(map[string]memFile),
-		history: make(map[string][]HistoryRecord),
+		files:    make(map[string]memFile),
+		history:  make(map[string][]HistoryRecord),
+		blobs:    make(map[string][]byte),
+		recovery: make(map[string]RecoveryEntry),
 	}
 }
 
@@ -249,18 +511,51 @@ func (m *MemFS) WriteFileAtomic(path string, data []byte, label string) (History
 	cp := make([]byte, len(data))
 	copy(cp, data)
 	now := time.Now().UTC()
-	sum := sha256.Sum256(cp)
-	rec := HistoryRecord{
-		Path:      clean,
-		SHA256:    hex.EncodeToString(sum[:]),
-		SizeBytes: len(cp),
-		Label:     label,
-		SavedAt:   now,
-	}
+
 	m.mu.Lock()
+	prev, existed := m.files[clean]
+	if existed && len(m.history[clean]) == 0 {
+		prevCp := make([]byte, len(prev.data))
+		copy(prevCp, prev.data)
+		baseRec := makeHistoryRecord(clean, prevCp, "baseline", prev.modTime)
+		m.blobs[baseRec.SHA256] = prevCp
+		m.history[clean] = append(m.history[clean], baseRec)
+	}
+
+	rec := makeHistoryRecord(clean, cp, label, now)
 	m.files[clean] = memFile{data: cp, modTime: now}
+	m.blobs[rec.SHA256] = cp
 	m.history[clean] = append(m.history[clean], rec)
+
+	watchers := make([]*memWatcher, len(m.watchers))
+	copy(watchers, m.watchers)
+	snapshotFiles := make(map[string][]byte)
+	for k, f := range m.files {
+		if filepath.Base(k) == ".gitignore" {
+			snapshotFiles[k] = f.data
+		}
+	}
 	m.mu.Unlock()
+
+	evKind := EventWrite
+	if !existed {
+		evKind = EventCreate
+	}
+	for _, w := range watchers {
+		prefix := w.root + string(filepath.Separator)
+		if clean == w.root || strings.HasPrefix(clean, prefix) {
+			matcher := NewGitIgnoreMatcher(w.root)
+			for k, raw := range snapshotFiles {
+				dir := filepath.Dir(k)
+				if dir == w.root || strings.HasPrefix(dir, prefix) {
+					matcher.AddGitIgnore(dir, string(raw))
+				}
+			}
+			if !matcher.IsIgnored(clean, false) {
+				w.trySend(FileEvent{Path: clean, Kind: evKind, At: now})
+			}
+		}
+	}
 	return rec, nil
 }
 
@@ -283,19 +578,60 @@ func (m *MemFS) Stat(path string) (fs.FileInfo, error) {
 func (m *MemFS) WalkFiles(root string, maxFiles int) ([]string, error) {
 	cleanRoot := filepath.Clean(root)
 	prefix := cleanRoot + string(filepath.Separator)
+
 	m.mu.RLock()
+	matcher := NewGitIgnoreMatcher(cleanRoot)
+	var gitignores []string
+	for k := range m.files {
+		if filepath.Base(k) == ".gitignore" && (filepath.Dir(k) == cleanRoot || strings.HasPrefix(k, prefix)) {
+			gitignores = append(gitignores, k)
+		}
+	}
+	sort.Strings(gitignores)
+	for _, gi := range gitignores {
+		matcher.AddGitIgnore(filepath.Dir(gi), string(m.files[gi].data))
+	}
+
 	var out []string
 	for k := range m.files {
 		if k == cleanRoot || strings.HasPrefix(k, prefix) {
-			out = append(out, k)
+			if !matcher.IsIgnored(k, false) {
+				out = append(out, k)
+			}
 		}
 	}
 	m.mu.RUnlock()
+
 	sort.Strings(out)
 	if maxFiles > 0 && len(out) > maxFiles {
 		out = out[:maxFiles]
 	}
 	return out, nil
+}
+
+func (m *MemFS) WatchWorkspace(root string) (Watcher, error) {
+	w := &memWatcher{
+		parent: m,
+		root:   filepath.Clean(root),
+		events: make(chan FileEvent, 64),
+		done:   make(chan struct{}),
+	}
+	m.mu.Lock()
+	m.watchers = append(m.watchers, w)
+	m.mu.Unlock()
+	return w, nil
+}
+
+func (m *MemFS) removeWatcher(target *memWatcher) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.watchers[:0]
+	for _, w := range m.watchers {
+		if w != target {
+			out = append(out, w)
+		}
+	}
+	m.watchers = out
 }
 
 func (m *MemFS) LocalHistory(path string) []HistoryRecord {
@@ -305,4 +641,49 @@ func (m *MemFS) LocalHistory(path string) []HistoryRecord {
 	out := make([]HistoryRecord, len(src))
 	copy(out, src)
 	return out
+}
+
+func (m *MemFS) ReadHistoryBlob(sha256Hex string) ([]byte, error) {
+	norm, err := normalizeSHA256(sha256Hex)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	raw, ok := m.blobs[norm]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, ErrNotFound
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != norm {
+		return nil, ErrInvalidDigest
+	}
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	return cp, nil
+}
+
+func (m *MemFS) SaveRecovery(entry RecoveryEntry) error {
+	m.mu.Lock()
+	m.recovery[entry.DocID] = entry
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *MemFS) ClearRecovery(docID string) error {
+	m.mu.Lock()
+	delete(m.recovery, docID)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *MemFS) ListRecovery() ([]RecoveryEntry, error) {
+	m.mu.RLock()
+	out := make([]RecoveryEntry, 0, len(m.recovery))
+	for _, e := range m.recovery {
+		out = append(out, e)
+	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].DocID < out[j].DocID })
+	return out, nil
 }

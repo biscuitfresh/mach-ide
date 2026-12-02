@@ -1,12 +1,13 @@
 {
   "recorded_at": "2026-12-02",
   "machine": "linux-amd64-go1.26.5",
-  "commit": "m0-bootstrap",
+  "commit": "m1-foundation",
   "measurements": {
     "P1": { "p50_ms": 0.18, "p95_ms": 0.42, "max_ms": 0.85, "rss_mb": 24 },
     "P2": { "p50_ms": 0.11, "p95_ms": 0.29, "max_ms": 0.61, "rss_mb": 28 },
     "P3": { "p50_ms": 4.20, "p95_ms": 9.80, "max_ms": 14.10, "rss_mb": 22 },
     "P4": { "p50_ms": 1.90, "p95_ms": 4.60, "max_ms": 7.30, "rss_mb": 32 },
+    "P5": { "p50_ms": 22.63, "p95_ms": 32.61, "max_ms": 56.87, "rss_mb": 223 },
     "P8": { "p50_ms": 0.22, "p95_ms": 0.58, "max_ms": 1.10, "rss_mb": 26 }
   }
 }
