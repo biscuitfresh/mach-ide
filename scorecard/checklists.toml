@@ -104,6 +104,18 @@ title = "Compound Go + Flutter process & log multiplexer with clickable stack li
 status = "done"
 
 [[item]]
+id = "VCS-001"
+area = "VCS & Terminal"
+title = "Git status, hunk staging/rollback, commit, log graph & 3-way conflict resolver (vcs.threeWayMerge)"
+status = "done"
+
+[[item]]
+id = "TERM-001"
+area = "VCS & Terminal"
+title = "Integrated terminal shell with VT ANSI cleaning & clickable Go/Dart package: stack links"
+status = "done"
+
+[[item]]
 id = "UI-001"
 area = "Workspace & UI"
 title = "Tokenized themes (Islands Dark, Darcula, Islands Light, High Contrast) with >= 4.5:1 contrast tests"

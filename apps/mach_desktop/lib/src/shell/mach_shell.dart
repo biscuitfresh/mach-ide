@@ -9,6 +9,7 @@ import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
 import 'keymap_dialog.dart';
+import 'three_way_merge_dialog.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
 ///
@@ -36,11 +37,21 @@ class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
-  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot'
+  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal'
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
   String _polyglotSummary = 'Polyglot Bridge: click POLYGLOT to inspect Go <-> Flutter links';
   List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
+  String _gitBranch = '';
+  int _gitConflicts = 0;
+  List<Map<String, dynamic>> _gitFiles = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _gitCommits = const <Map<String, dynamic>>[];
+  String _gitSummary = 'Git: click GIT to inspect branch, changed files, and 3-way conflicts';
+  String _terminalSessionId = '';
+  List<Map<String, dynamic>> _terminalLines = const <Map<String, dynamic>>[];
+  Timer? _terminalPollTimer;
+  final TextEditingController _terminalInputController = TextEditingController();
+  final FocusNode _terminalInputFocus = FocusNode();
   bool _compoundRunning = false;
   Timer? _logPollTimer;
   bool _vmInspectorAttached = false;
@@ -83,6 +94,9 @@ class MachShellState extends State<MachShell> {
   @override
   void dispose() {
     _logPollTimer?.cancel();
+    _terminalPollTimer?.cancel();
+    _terminalInputController.dispose();
+    _terminalInputFocus.dispose();
     super.dispose();
   }
 
@@ -448,6 +462,12 @@ class MachShellState extends State<MachShell> {
       case 'window.toggleRunDock':
         await _updateLayout(_layout.copyWith(showBottom: !_layout.showBottom));
         return;
+      case 'window.toggleTerminalDock':
+        if (!_layout.showBottom) {
+          await _updateLayout(_layout.copyWith(showBottom: true));
+        }
+        await _openOrRefreshTerminal();
+        return;
       case 'window.toggleFlutterInspector':
         await _updateLayout(
           _layout.copyWith(showFlutterInspector: !_layout.showFlutterInspector),
@@ -573,6 +593,8 @@ class MachShellState extends State<MachShell> {
             _invokeCommand('window.toggleProjectDock'),
         const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
             _invokeCommand('window.toggleRunDock'),
+        const SingleActivator(LogicalKeyboardKey.f12, alt: true): () =>
+            _invokeCommand('window.toggleTerminalDock'),
         const SingleActivator(LogicalKeyboardKey.backslash, control: true, shift: true): () =>
             _invokeCommand('window.splitEditorVertical'),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
@@ -1150,6 +1172,264 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _refreshGit() async {
+    setState(() => _bottomTab = 'git');
+    try {
+      final dynamic stRaw =
+          await widget.client.dispatchCommand('vcs.status', const <String, dynamic>{});
+      final dynamic logRaw =
+          await widget.client.dispatchCommand('vcs.log', const <String, dynamic>{'limit': 8});
+      if (!mounted) return;
+      setState(() {
+        if (stRaw is Map<String, dynamic>) {
+          _gitBranch = (stRaw['branch'] as String?) ?? '';
+          _gitConflicts = (stRaw['conflicts'] as num?)?.toInt() ?? 0;
+          final List<dynamic> list = stRaw['files'] as List<dynamic>? ?? const <dynamic>[];
+          _gitFiles = list.whereType<Map<String, dynamic>>().toList(growable: false);
+          final bool isRepo = (stRaw['isRepo'] as bool?) ?? false;
+          _gitSummary = isRepo
+              ? 'Git branch: $_gitBranch · ${_gitFiles.length} change(s) · $_gitConflicts conflict(s)'
+              : 'Git: ${(stRaw['error'] as String?) ?? 'not a Git repository'}';
+        }
+        if (logRaw is Map<String, dynamic>) {
+          final List<dynamic> commits = logRaw['commits'] as List<dynamic>? ?? const <dynamic>[];
+          _gitCommits = commits.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _gitSummary = 'vcs.status failed: $err');
+      }
+    }
+  }
+
+  Future<void> _toggleStageFile(String path, bool currentlyStaged) async {
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.stage',
+        <String, dynamic>{'path': path, 'unstage': currentlyStaged},
+      );
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _gitSummary = 'vcs.stage failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openThreeWayMergeDialog() async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.threeWayMerge',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      final List<dynamic> list = raw is Map<String, dynamic>
+          ? (raw['conflicts'] as List<dynamic>? ?? const <dynamic>[])
+          : const <dynamic>[];
+      final List<Map<String, dynamic>> conflicts =
+          list.whereType<Map<String, dynamic>>().toList(growable: false);
+      if (conflicts.isEmpty) {
+        setState(() => _statusMessage = '3-Way Merge: no active merge conflicts in workspace');
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext ctx) => ThreeWayMergeDialog(
+          client: widget.client,
+          conflictDoc: conflicts.first,
+          onResolved: (String resolvedPath) {
+            if (mounted) {
+              setState(() => _statusMessage = 'Resolved 3-way merge conflicts in $resolvedPath');
+            }
+          },
+        ),
+      );
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.threeWayMerge failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openCommitDialog() async {
+    final MachTokens tokens = MachTokens.of(context);
+    final TextEditingController msgCtrl = TextEditingController();
+    final FocusNode msgFocus = FocusNode();
+    final String? message = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return Dialog(
+          backgroundColor: tokens.panelBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.cornerRadius),
+            side: BorderSide(color: tokens.borderSubtle),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    'Commit Staged Changes (Ctrl+K)',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: tokens.canvasBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      border: Border.all(color: tokens.borderSubtle),
+                    ),
+                    child: EditableText(
+                      controller: msgCtrl,
+                      focusNode: msgFocus,
+                      autofocus: true,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                      cursorColor: tokens.accent,
+                      backgroundCursorColor: tokens.selectionBg,
+                      onSubmitted: (String v) => Navigator.of(dialogCtx).pop(v),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.of(dialogCtx).pop(),
+                        child: Text('Cancel', style: TextStyle(color: tokens.textSecondary)),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: tokens.accent,
+                          foregroundColor: tokens.canvasBg,
+                        ),
+                        onPressed: () => Navigator.of(dialogCtx).pop(msgCtrl.text),
+                        child: const Text('Commit'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    msgCtrl.dispose();
+    msgFocus.dispose();
+
+    if (message != null && message.trim().isNotEmpty && mounted) {
+      await _invokeCommand('vcs.commit', <String, dynamic>{'message': message.trim()});
+      await _refreshGit();
+    }
+  }
+
+  Future<void> _openOrRefreshTerminal() async {
+    setState(() => _bottomTab = 'terminal');
+    try {
+      if (_terminalSessionId.isEmpty) {
+        final dynamic opened = await widget.client.dispatchCommand(
+          'terminal.open',
+          <String, dynamic>{
+            if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+              'workingDir': widget.workspaceDir,
+            'cols': 120,
+            'rows': 24,
+          },
+        );
+        if (!mounted) return;
+        if (opened is Map<String, dynamic>) {
+          _terminalSessionId = (opened['sessionId'] as String?) ?? '';
+        }
+      }
+      await _pollTerminalOutput();
+      _terminalPollTimer?.cancel();
+      if (_terminalSessionId.isNotEmpty && widget.client.isConnectedToDaemon) {
+        _terminalPollTimer = Timer.periodic(
+          const Duration(milliseconds: 500),
+          (_) => _pollTerminalOutput(),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'terminal.open failed: $err');
+      }
+    }
+  }
+
+  Future<void> _pollTerminalOutput() async {
+    if (_terminalSessionId.isEmpty) return;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'terminal.read',
+        <String, dynamic>{'sessionId': _terminalSessionId, 'since': 0},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final List<dynamic> lines = raw['lines'] as List<dynamic>? ?? const <dynamic>[];
+      setState(() {
+        _terminalLines = lines.whereType<Map<String, dynamic>>().toList(growable: false);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _submitTerminalCommand() async {
+    final String cmd = _terminalInputController.text.trim();
+    if (cmd.isEmpty || _terminalSessionId.isEmpty) return;
+    _terminalInputController.clear();
+    try {
+      await widget.client.dispatchCommand(
+        'terminal.write',
+        <String, dynamic>{'sessionId': _terminalSessionId, 'input': '$cmd\n'},
+      );
+      await _pollTerminalOutput();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'terminal.write failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openTerminalStackLink(Map<String, dynamic> link) async {
+    final String path = (link['path'] as String?) ?? '';
+    final int line = (link['line'] as num?)?.toInt() ?? 1;
+    final int col = (link['col'] as num?)?.toInt() ?? 1;
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'terminal.resolveLink',
+        <String, dynamic>{'path': path, 'line': line, 'col': col, 'open': true},
+      );
+      if (!mounted) return;
+      if (res is Map<String, dynamic>) {
+        final String resolved = (res['resolvedPath'] as String?) ?? path;
+        if (resolved.isNotEmpty && File(resolved).existsSync()) {
+          await _openWorkspaceFile(resolved);
+        }
+        if (mounted) {
+          setState(() => _statusMessage = 'Jumped to stack link $resolved:$line:$col');
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'terminal.resolveLink failed: $err');
+      }
+    }
+  }
+
   Future<void> _refreshProblems() async {
     setState(() => _bottomTab = 'problems');
     try {
@@ -1355,10 +1635,52 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
+                      const SizedBox(width: 14),
+                      InkWell(
+                        onTap: _refreshGit,
+                        child: Text(
+                          _gitConflicts > 0 ? 'GIT ($_gitConflicts!)' : 'GIT',
+                          style: TextStyle(
+                            color: _bottomTab == 'git'
+                                ? tokens.accent
+                                : (_gitConflicts > 0 ? tokens.errorRed : tokens.textSecondary),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      InkWell(
+                        onTap: _openOrRefreshTerminal,
+                        child: Text(
+                          'TERMINAL',
+                          style: TextStyle(
+                            color: _bottomTab == 'terminal' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
+              if (_bottomTab == 'git') ...<Widget>[
+                IconButton(
+                  tooltip: 'Resolve Conflicts (3-Way)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  icon: Icon(Icons.merge_type, size: 15, color: tokens.accent),
+                  onPressed: _openThreeWayMergeDialog,
+                ),
+                IconButton(
+                  tooltip: 'Commit Staged Changes (Ctrl+K)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  icon: Icon(Icons.check_circle_outline, size: 15, color: tokens.runGreen),
+                  onPressed: _openCommitDialog,
+                ),
+              ],
               if (_bottomTab == 'debug') ...<Widget>[
                 IconButton(
                   tooltip: 'Debug Go Target (Delve)',
@@ -1395,6 +1717,205 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildBottomRunBody(MachTokens tokens) {
+    if (_bottomTab == 'git') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            _gitSummary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          ),
+          const SizedBox(height: 4),
+          Expanded(
+            child: ListView(
+              children: <Widget>[
+                for (final Map<String, dynamic> f in _gitFiles)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 1.5),
+                    child: Row(
+                      children: <Widget>[
+                        Text(
+                          '[${f['status']}${f['staged'] == true ? ':staged' : ''}] ',
+                          style: TextStyle(
+                            color: f['status'] == 'conflict'
+                                ? tokens.errorRed
+                                : (f['staged'] == true ? tokens.runGreen : tokens.accent),
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            (f['path'] as String?) ?? '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ),
+                        if (f['status'] == 'conflict')
+                          InkWell(
+                            onTap: _openThreeWayMergeDialog,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                'Resolve 3-Way',
+                                style: TextStyle(
+                                  color: tokens.accent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          InkWell(
+                            onTap: () => _toggleStageFile(
+                              (f['path'] as String?) ?? '',
+                              f['staged'] == true,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                f['staged'] == true ? 'Unstage' : 'Stage',
+                                style: TextStyle(color: tokens.accent, fontSize: 11),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (_gitCommits.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 4),
+                  for (final Map<String, dynamic> c in _gitCommits.take(4))
+                    Text(
+                      '* ${c['shortHash']}  ${c['subject']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    if (_bottomTab == 'terminal') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: ListView.builder(
+              reverse: true,
+              itemCount: _terminalLines.length,
+              itemBuilder: (BuildContext ctx, int idx) {
+                final Map<String, dynamic> ln =
+                    _terminalLines[_terminalLines.length - 1 - idx];
+                final String txt = (ln['text'] as String?) ?? '';
+                final List<Map<String, dynamic>> links =
+                    (ln['stackLinks'] as List<dynamic>? ?? const <dynamic>[])
+                        .whereType<Map<String, dynamic>>()
+                        .toList(growable: false);
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 1),
+                  child: Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          txt,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ln['stream'] == 'stderr' ? tokens.errorRed : tokens.textPrimary,
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                      for (final Map<String, dynamic> lk in links) ...<Widget>[
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => _openTerminalStackLink(lk),
+                          child: Text(
+                            '↗ ${lk['path']}:${lk['line']}',
+                            style: TextStyle(
+                              color: tokens.accent,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: tokens.canvasBg,
+              borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+              border: Border.all(color: tokens.borderSubtle),
+            ),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  '\$ ',
+                  style: TextStyle(
+                    color: tokens.runGreen,
+                    fontFamily: 'monospace',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Expanded(
+                  child: EditableText(
+                    controller: _terminalInputController,
+                    focusNode: _terminalInputFocus,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontFamily: 'monospace',
+                      fontSize: 11.5,
+                    ),
+                    cursorColor: tokens.accent,
+                    backgroundCursorColor: tokens.selectionBg,
+                    onSubmitted: (_) => _submitTerminalCommand(),
+                  ),
+                ),
+                InkWell(
+                  onTap: _submitTerminalCommand,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      'Run',
+                      style: TextStyle(
+                        color: tokens.accent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     if (_bottomTab == 'polyglot') {
       if (_polyglotEdges.isEmpty) {
         return SingleChildScrollView(

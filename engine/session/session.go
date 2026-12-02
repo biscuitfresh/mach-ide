@@ -31,6 +31,7 @@ import (
 	"mach.dev/engine/protocol"
 	"mach.dev/engine/runengine"
 	"mach.dev/engine/syntax"
+	"mach.dev/engine/terminal"
 	"mach.dev/engine/text"
 	"mach.dev/engine/vcs"
 	"mach.dev/engine/vfs"
@@ -101,6 +102,7 @@ type Session struct {
 	polyglotGraph     polyglot.Graph
 	runConfigs        []runengine.Configuration
 	multiplexer       *runengine.Multiplexer
+	terminals         *terminal.Manager
 	dockLayout        DockLayout
 	keymap            persistedKeymap
 	jobPool           *protocol.JobPool
@@ -140,6 +142,7 @@ func New(fsys vfs.FS) *Session {
 		history:        ops.NewHistory(prefs.HistoryMaxDepth),
 		stubIndex:      index.NewStubIndex(),
 		multiplexer:    runengine.NewMultiplexer(),
+		terminals:      terminal.NewManager(),
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
@@ -194,6 +197,9 @@ func (s *Session) Close() {
 	}
 	if s.multiplexer != nil {
 		s.multiplexer.Stop()
+	}
+	if s.terminals != nil {
+		s.terminals.CloseAll()
 	}
 }
 
@@ -1198,6 +1204,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM6FlutterCommands(reg)
 	registerM7RefactorCommands(reg)
 	registerM8PolyglotAndCompoundCommands(reg)
+	registerM9VCSAndTerminalCommands(reg)
 
 	return reg
 }

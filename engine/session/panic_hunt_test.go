@@ -59,6 +59,12 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"configId": "missing-config"}`),
 		json.RawMessage(`{"specs": [{"binary": "", "workingDir": "\u0000"}]}`),
 		json.RawMessage(`{"since": -42}`),
+		json.RawMessage(`{"path": "../../etc/passwd", "hunkIndex": -1}`),
+		json.RawMessage(`{"message": ""}`),
+		json.RawMessage(`{"path": "../../etc/passwd", "resolutions": {"bad": {"choice": "explode"}}, "apply": true}`),
+		json.RawMessage(`{"sessionId": "missing-term", "cols": -5, "rows": 9999}`),
+		json.RawMessage(`{"sessionId": "missing-term", "input": "echo hi\n"}`),
+		json.RawMessage(`{"path": "package:evil/../../etc/passwd", "line": -3}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

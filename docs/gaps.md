@@ -14,7 +14,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | **done (`M3`)** | 0 h |
 | G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | **done (`M7`)** | 0 h |
 | G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, JSON-RPC, OpenAPI, Dart FFI) & Compound multiplexer | polyglot | **done (`M8`)** | 0 h |
-| G7 | Git staging, 3-way conflict merge dialog & integrated PTY terminal | VCS / tools | blocks beta | 100–160 h |
+| G7 | Git staging, 3-way conflict merge dialog & integrated terminal with stack links | VCS / tools | **done (`M9`)** | 0 h |
 | G8 | Go `pprof` flamegraphs, Dart timeline & inline test coverage gutters | profiling | medium | 80–130 h |
 | G9 | Pure-Go `wazero` WebAssembly plug-in execution host | ecosystem | medium | 50–90 h |
 | G10 | Cross-OS signed packaging (`.deb`, Flatpak, AppImage, `.dmg`, MSIX) | distribution | blocks beta | 40–70 h |
@@ -41,5 +41,5 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 ### G6. Polyglot Go ↔ Flutter symbol bridge (`POLY-001`) — **DONE (`M8`)**
 - **Done 2026-12-02 (`M8`):** `engine/polyglot.BuildGraph` discovers Go ↔ Flutter/Dart cross-language links across Protobuf/gRPC, JSON-RPC (including Mach's own Go `CommandRegistry` ↔ Flutter `dispatchCommand`), OpenAPI/HTTP routes, and `dart:ffi` ↔ Go `//export` (`polyglot.graph`/`polyglot.navigate`), wired into `navigate.goToImplementation` (`Ctrl+Alt+B`) so Dart client calls jump directly to Go handlers; `engine/runengine.Multiplexer` concurrently runs Compound Go + Flutter process groups with tagged stdout/stderr logs and parsed clickable Go/Dart stack links (`run.startCompound`/`run.logs`/`run.stopCompound`), surfaced in Flutter Desktop's `POLYGLOT` tab and header Run/Stop controls.
 
-### G7. Git, 3-way merge, and integrated PTY terminal (`vcs.threeWayMerge`)
-- **Missing:** Native Git status/diff/stage commands, 3-way conflict resolution UI, and interactive PTY backing `engine/terminal`.
+### G7. Git, 3-way merge, and integrated PTY terminal (`vcs.threeWayMerge`) — **DONE (`M9`)**
+- **Done 2026-12-02 (`M9`):** `engine/vcs` + `engine/session` implement Git status (`vcs.status`), inline diff & gutter markers (`vcs.diff`), file & single-hunk staging (`vcs.stage`), inline hunk rollback (`vcs.rollbackHunk`), commit (`vcs.commit`), commit log graph (`vcs.log`), and IntelliJ-style 3-way conflict resolution (`vcs.threeWayMerge` + `ThreeWayMergeDialog`, bringing catalog parity to 100.0% / 105 of 105 actions); `engine/terminal` + `engine/session` implement live interactive shell sessions (`terminal.open`/`write`/`read`/`resize`/`close`/`resolveLink`) with VT ANSI cleaning and clickable Go panic & Dart `package:` stack links surfaced in Flutter Desktop's `GIT` and `TERMINAL` (`Alt+F12`) docks.

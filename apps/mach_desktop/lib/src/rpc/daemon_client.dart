@@ -573,6 +573,20 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _compoundActive = false;
   String _compoundConfigName = 'Full Stack: Go Engine + Flutter Desktop';
   List<Map<String, dynamic>> _compoundLogs = <Map<String, dynamic>>[];
+  bool _previewConflictResolved = false;
+  bool _previewFileStaged = false;
+  final List<Map<String, dynamic>> _previewCommits = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'hash': '7581ddcaaf876842b2f0878e0f956344113cb568',
+      'shortHash': '7581ddc',
+      'author': 'Mach Contributor',
+      'date': '2026-12-02',
+      'subject': 'M8: Polyglot Go <-> Flutter symbol bridge and Compound process multiplexer',
+      'lane': 0,
+    },
+  ];
+  String _previewTermSessionId = '';
+  final List<Map<String, dynamic>> _previewTermLines = <Map<String, dynamic>>[];
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -791,6 +805,172 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'active': false,
           'processes': const <dynamic>[],
           'logCount': _compoundLogs.length,
+        };
+      case 'vcs.status':
+        final List<Map<String, dynamic>> files = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'path': 'engine/session/session.go',
+            'status': 'modified',
+            'staged': _previewFileStaged,
+          },
+          if (!_previewConflictResolved)
+            <String, dynamic>{
+              'path': 'config.go',
+              'status': 'conflict',
+              'staged': false,
+            },
+        ];
+        return <String, dynamic>{
+          'gitAvailable': true,
+          'isRepo': true,
+          'branch': 'main',
+          'files': files,
+          'conflicts': _previewConflictResolved ? 0 : 1,
+        };
+      case 'vcs.diff':
+        return <String, dynamic>{
+          'path': params['path'] ?? 'engine/session/session.go',
+          'staged': params['staged'] ?? false,
+          'hunks': const <dynamic>[],
+          'gutter': const <dynamic>[],
+        };
+      case 'vcs.stage':
+        _previewFileStaged = !((params['unstage'] as bool?) ?? false);
+        return dispatchCommand('vcs.status', const <String, dynamic>{});
+      case 'vcs.rollbackHunk':
+        return <String, dynamic>{'rolledBack': true, 'path': params['path'] ?? ''};
+      case 'vcs.commit':
+        final String msg = ((params['message'] as String?) ?? 'commit').trim();
+        final Map<String, dynamic> entry = <String, dynamic>{
+          'hash': '9999aaaa0000',
+          'shortHash': '9999aaa',
+          'author': 'Mach Preview',
+          'date': '2026-12-02',
+          'subject': msg,
+          'lane': 0,
+        };
+        _previewCommits.insert(0, entry);
+        _previewFileStaged = false;
+        return entry;
+      case 'vcs.log':
+        return <String, dynamic>{
+          'commits': List<Map<String, dynamic>>.from(_previewCommits),
+          'count': _previewCommits.length,
+        };
+      case 'vcs.threeWayMerge':
+        final bool apply = (params['apply'] as bool?) ?? false;
+        final Map<String, dynamic> doc = <String, dynamic>{
+          'path': params['path'] ?? 'config.go',
+          'hasConflicts': !_previewConflictResolved,
+          'conflictCount': _previewConflictResolved ? 0 : 1,
+          'oursLabel': 'HEAD',
+          'theirsLabel': 'feature',
+          'regions': _previewConflictResolved
+              ? const <dynamic>[]
+              : <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'oursText': 'const Port = 7070',
+                    'baseText': 'const Port = 8080',
+                    'theirsText': 'const Port = 9090',
+                    'resolved': false,
+                  },
+                ],
+        };
+        if ((params['path'] as String?) == null && (params['docId'] as String?) == null) {
+          return <String, dynamic>{
+            'conflicts': _previewConflictResolved ? const <dynamic>[] : <Map<String, dynamic>>[doc],
+            'count': _previewConflictResolved ? 0 : 1,
+          };
+        }
+        if (apply) {
+          _previewConflictResolved = true;
+          return <String, dynamic>{
+            'document': doc,
+            'mergedText': 'package cfg\nconst Port = 9090\n',
+            'resolvedCount': 1,
+            'unresolvedCount': 0,
+            'allResolved': true,
+            'applied': true,
+            'staged': (params['stageAfter'] as bool?) ?? false,
+          };
+        }
+        return <String, dynamic>{'document': doc, 'applied': false};
+      case 'terminal.open':
+        _previewTermSessionId = 'term-1';
+        if (_previewTermLines.isEmpty) {
+          _previewTermLines.addAll(<Map<String, dynamic>>[
+            <String, dynamic>{
+              'index': 0,
+              'stream': 'stdout',
+              'text': 'Mach integrated terminal ready (standalone preview)',
+              'stackLinks': const <dynamic>[],
+            },
+            <String, dynamic>{
+              'index': 1,
+              'stream': 'stderr',
+              'text': 'panic: sample trace at engine/session/session.go:278:1',
+              'stackLinks': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'startCol': 23,
+                  'endCol': 54,
+                  'path': 'engine/session/session.go',
+                  'line': 278,
+                  'col': 1,
+                },
+              ],
+            },
+          ]);
+        }
+        return <String, dynamic>{
+          'sessionId': _previewTermSessionId,
+          'shell': 'sh',
+          'cols': params['cols'] ?? 120,
+          'rows': params['rows'] ?? 30,
+          'running': true,
+          'lineCount': _previewTermLines.length,
+        };
+      case 'terminal.write':
+        final String input = ((params['input'] as String?) ?? '').trimRight();
+        _previewTermLines.add(<String, dynamic>{
+          'index': _previewTermLines.length,
+          'stream': 'stdout',
+          'text': '\$ $input',
+          'stackLinks': const <dynamic>[],
+        });
+        return <String, dynamic>{
+          'sessionId': params['sessionId'] ?? _previewTermSessionId,
+          'writtenBytes': input.length,
+        };
+      case 'terminal.read':
+        final int since = (params['since'] as num?)?.toInt() ?? 0;
+        final List<Map<String, dynamic>> outLines = _previewTermLines
+            .where((Map<String, dynamic> e) => ((e['index'] as num?)?.toInt() ?? 0) >= since)
+            .toList(growable: false);
+        return <String, dynamic>{
+          'info': <String, dynamic>{
+            'sessionId': params['sessionId'] ?? _previewTermSessionId,
+            'shell': 'sh',
+            'running': true,
+            'lineCount': _previewTermLines.length,
+          },
+          'lines': outLines,
+        };
+      case 'terminal.resize':
+        return <String, dynamic>{
+          'sessionId': params['sessionId'] ?? _previewTermSessionId,
+          'cols': params['cols'] ?? 120,
+          'rows': params['rows'] ?? 30,
+          'running': true,
+        };
+      case 'terminal.close':
+        return <String, dynamic>{'sessionId': params['sessionId'] ?? _previewTermSessionId, 'closed': true};
+      case 'terminal.resolveLink':
+        return <String, dynamic>{
+          'resolvedPath': params['path'] ?? '',
+          'line': params['line'] ?? 1,
+          'col': params['col'] ?? 1,
+          'exists': true,
+          'opened': true,
         };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();
