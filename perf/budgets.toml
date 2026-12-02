@@ -1,0 +1,72 @@
+# Mach Performance Budgets
+# Read by `go run ./cmd/xtask scorecard` to generate docs/scorecard.md.
+
+[[budget]]
+id = "P1"
+scenario = "Keystroke to display snapshot update in a 10,000-line .go or .dart buffer"
+target = "<= 2.0 ms p95 (leaves >= 6 ms for 120 Hz Flutter Impeller raster)"
+max_p95_ms = 2.0
+enforced = true
+
+[[budget]]
+id = "P2"
+scenario = "Build 80-line EditorDisplaySnapshot (virtualized viewport) from 50,000-line Rope"
+target = "<= 1.0 ms p95"
+max_p95_ms = 1.0
+enforced = true
+
+[[budget]]
+id = "P3"
+scenario = "Cold workspace discovery (Go modules + Flutter packages) on 1,000-file tree"
+target = "<= 50.0 ms p95"
+max_p95_ms = 50.0
+enforced = true
+
+[[budget]]
+id = "P4"
+scenario = "Double-Shift Search Everywhere fuzzy query across 50,000 symbol stubs"
+target = "<= 15.0 ms p95"
+max_p95_ms = 15.0
+enforced = true
+
+[[budget]]
+id = "P5"
+scenario = "Open a 100 MB log file into Rope without syntax thrashing"
+target = "<= 40.0 ms p95"
+max_p95_ms = 40.0
+enforced = false
+
+[[budget]]
+id = "P6"
+scenario = "Incremental CST re-parse + structural selection on edit"
+target = "<= 2.0 ms p95"
+max_p95_ms = 2.0
+enforced = false
+
+[[budget]]
+id = "P7"
+scenario = "Save .dart buffer -> flutter daemon Stateful Hot Reload request dispatched"
+target = "<= 50.0 ms p95"
+max_p95_ms = 50.0
+enforced = false
+
+[[budget]]
+id = "P8"
+scenario = "Local Unix-socket JSON-RPC round-trip (`session.ping` / `editor.displaySnapshot`)"
+target = "<= 1.5 ms p95"
+max_p95_ms = 1.5
+enforced = true
+
+[[budget]]
+id = "P9"
+scenario = "Idle Mach Engine daemon RSS on 100k LOC Go + Flutter workspace"
+target = "<= 250 MB RSS"
+max_p95_ms = 250.0
+enforced = false
+
+[[budget]]
+id = "P10"
+scenario = "Cancel background indexing job via CancelToken until worker exits"
+target = "<= 50.0 ms p95"
+max_p95_ms = 50.0
+enforced = false

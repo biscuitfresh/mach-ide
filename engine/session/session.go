@@ -1,0 +1,702 @@
+// Package session is Mach's L5 Engine Facade (`Session` + `CommandRegistry`).
+// Desktop UI (`mach_desktop`), `mach-cli`, the local JSON-RPC daemon, and the
+// MCP server all dispatch operations exclusively through registered commands.
+//
+// Layer: L5 (depends only on L0-L4 + catalog).
+package session
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"mach.dev/engine/doc"
+	"mach.dev/engine/editorview"
+	"mach.dev/engine/index"
+	"mach.dev/engine/langflutter"
+	"mach.dev/engine/langgo"
+	"mach.dev/engine/ops"
+	"mach.dev/engine/plugins"
+	"mach.dev/engine/project"
+	"mach.dev/engine/runengine"
+	"mach.dev/engine/text"
+	"mach.dev/engine/vfs"
+)
+
+var (
+	ErrUnknownCommand = errors.New("session: unknown command id")
+	ErrInvalidParams  = errors.New("session: invalid command parameters")
+	ErrUnknownDoc     = errors.New("session: document is not open")
+)
+
+// CommandHandler executes a validated command against a Session.
+type CommandHandler func(s *Session, rawParams json.RawMessage) (any, error)
+
+// CommandSpec describes one entry in the Engine CommandRegistry.
+type CommandSpec struct {
+	ID          string         `json:"id"`
+	Summary     string         `json:"summary"`
+	ParamSchema string         `json:"paramSchema"`
+	Run         CommandHandler `json:"-"`
+}
+
+// CommandRegistry stores all headless-capable IDE Engine commands.
+type CommandRegistry struct {
+	specs map[string]CommandSpec
+	order []string
+}
+
+func NewCommandRegistry() *CommandRegistry {
+	return &CommandRegistry{specs: make(map[string]CommandSpec)}
+}
+
+func (r *CommandRegistry) Register(spec CommandSpec) {
+	if _, exists := r.specs[spec.ID]; !exists {
+		r.order = append(r.order, spec.ID)
+		sort.Strings(r.order)
+	}
+	r.specs[spec.ID] = spec
+}
+
+func (r *CommandRegistry) Find(id string) (CommandSpec, bool) {
+	sp, ok := r.specs[id]
+	return sp, ok
+}
+
+func (r *CommandRegistry) List() []CommandSpec {
+	out := make([]CommandSpec, 0, len(r.order))
+	for _, id := range r.order {
+		out = append(out, r.specs[id])
+	}
+	return out
+}
+
+// Session owns open workspaces, immutable buffer snapshots, history, the stub
+// index, run configurations, preferences, and command dispatch.
+type Session struct {
+	mu          sync.RWMutex
+	fsys        vfs.FS
+	registry    *CommandRegistry
+	prefs       Preferences
+	workspace   project.Workspace
+	docs        map[doc.DocID]doc.BufferSnapshot
+	history     *ops.History
+	stubIndex   *index.StubIndex
+	runConfigs  []runengine.Configuration
+	reloadCount int
+}
+
+// New creates a Session over fsys with all core M0 commands registered.
+func New(fsys vfs.FS) *Session {
+	if fsys == nil {
+		fsys = vfs.NewMemFS()
+	}
+	prefs := DefaultPreferences()
+	s := &Session{
+		fsys:      fsys,
+		registry:  NewDefaultRegistry(),
+		prefs:     prefs,
+		docs:      make(map[doc.DocID]doc.BufferSnapshot),
+		history:   ops.NewHistory(prefs.HistoryMaxDepth),
+		stubIndex: index.NewStubIndex(),
+	}
+	return s
+}
+
+func (s *Session) Registry() *CommandRegistry { return s.registry }
+
+// Dispatch validates command existence and invokes the command handler safely.
+func (s *Session) Dispatch(id string, rawParams json.RawMessage) (any, error) {
+	spec, ok := s.registry.Find(id)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownCommand, id)
+	}
+	return spec.Run(s, rawParams)
+}
+
+func decodeStrict[T any](raw json.RawMessage, dst *T) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte("{}")
+	}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("%w: params must be a JSON object", ErrInvalidParams)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidParams, err)
+	}
+	return nil
+}
+
+// NewDefaultRegistry registers Mach's built-in engine commands.
+func NewDefaultRegistry() *CommandRegistry {
+	reg := NewCommandRegistry()
+
+	reg.Register(CommandSpec{
+		ID:          "session.ping",
+		Summary:     "Health check returning engine status and appearance tokens",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			return map[string]any{
+				"engine":     "mach",
+				"status":     "ok",
+				"openDocs":   len(s.docs),
+				"Appearance": s.prefs.Appearance(),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.open",
+		Summary:     "Open a directory, discover Go & Flutter facets, synthesize run configs, and populate StubIndex",
+		ParamSchema: `{"rootDir": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				RootDir string `json:"rootDir"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.RootDir) == "" {
+				return nil, fmt.Errorf("%w: rootDir is required", ErrInvalidParams)
+			}
+			ws, err := project.Discover(s.fsys, p.RootDir)
+			if err != nil {
+				return nil, err
+			}
+			stubs := indexWorkspaceSymbols(s.fsys, ws.RootDir)
+			configs := runengine.SynthesizeDefaults(ws)
+
+			s.mu.Lock()
+			s.workspace = ws
+			s.runConfigs = configs
+			s.mu.Unlock()
+			s.stubIndex.ReplaceAll(stubs)
+
+			return map[string]any{
+				"workspace":         ws,
+				"indexedSymbols":    len(stubs),
+				"runConfigurations": configs,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.inspect",
+		Summary:     "Return current polyglot Workspace model, indexed stub count, and Run Configurations",
+		ParamSchema: `{"rootDir": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				RootDir string `json:"rootDir"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.RootDir) != "" {
+				if _, err := s.Dispatch("workspace.open", raw); err != nil {
+					return nil, err
+				}
+			}
+			s.mu.RLock()
+			ws := s.workspace
+			cfgs := s.runConfigs
+			s.mu.RUnlock()
+			return map[string]any{
+				"workspace":         ws,
+				"indexedSymbols":    s.stubIndex.Count(),
+				"runConfigurations": cfgs,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.newScratch",
+		Summary:     "Create an in-memory scratch buffer with optional initial text and language",
+		ParamSchema: `{"id": "string", "language": "string", "text": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				ID       string `json:"id"`
+				Language string `json:"language"`
+				Text     string `json:"text"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.ID) == "" {
+				return nil, fmt.Errorf("%w: id is required", ErrInvalidParams)
+			}
+			rp, err := text.NewRope(p.Text)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			lang := doc.LanguageID(p.Language)
+			if lang == "" {
+				lang = doc.DetectLanguage(p.ID)
+			}
+			snap := doc.BufferSnapshot{
+				ID:         doc.DocID(p.ID),
+				Path:       p.ID,
+				Language:   lang,
+				Revision:   1,
+				Dirty:      false,
+				Rope:       rp,
+				Selections: []doc.Selection{{AnchorOffset: 0, HeadOffset: 0}},
+			}
+			s.mu.Lock()
+			s.docs[snap.ID] = snap
+			s.mu.Unlock()
+			return map[string]any{"docId": snap.ID, "lines": rp.LineCount(), "bytes": rp.ByteLen()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.open",
+		Summary:     "Open a file from VFS into an immutable Rope BufferSnapshot",
+		ParamSchema: `{"path": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Path) == "" {
+				return nil, fmt.Errorf("%w: path is required", ErrInvalidParams)
+			}
+			clean := filepath.Clean(p.Path)
+			data, err := s.fsys.ReadFile(clean, 128<<20) // 128 MiB safety cap
+			if err != nil {
+				return nil, err
+			}
+			rp, err := text.NewRope(string(data))
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			snap := doc.BufferSnapshot{
+				ID:         doc.DocID(clean),
+				Path:       clean,
+				Language:   doc.DetectLanguage(clean),
+				Revision:   1,
+				Dirty:      false,
+				Rope:       rp,
+				Selections: []doc.Selection{{AnchorOffset: 0, HeadOffset: 0}},
+			}
+			s.mu.Lock()
+			s.docs[snap.ID] = snap
+			s.mu.Unlock()
+			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.insert",
+		Summary:     "Insert UTF-8 text at a byte offset in an open document as one undoable Transaction",
+		ParamSchema: `{"docId": "string", "offset": "int", "text": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID  string `json:"docId"`
+				Offset int    `json:"offset"`
+				Text   string `json:"text"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			nextRope, err := before.Rope.Insert(p.Offset, p.Text)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
+			s.docs[before.ID] = after
+			s.history.Push(ops.Transaction{
+				Label: "Insert Text",
+				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.delete",
+		Summary:     "Delete byte range [start, end) in an open document as one undoable Transaction",
+		ParamSchema: `{"docId": "string", "start": "int", "end": "int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+				Start int    `json:"start"`
+				End   int    `json:"end"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			nextRope, err := before.Rope.Delete(p.Start, p.End)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
+			s.docs[before.ID] = after
+			s.history.Push(ops.Transaction{
+				Label: "Delete Text",
+				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.save",
+		Summary:     "Atomically save an open document through VFS, record Local History, and trigger Hot Reload if enabled",
+		ParamSchema: `{"docId": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			snap, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			hotReloadEnabled := s.prefs.HotReloadOnSave
+			s.mu.Unlock()
+
+			rec, err := s.fsys.WriteFileAtomic(snap.Path, []byte(snap.Rope.String()), "doc.save")
+			if err != nil {
+				return nil, err
+			}
+
+			s.mu.Lock()
+			if cur, exists := s.docs[snap.ID]; exists && cur.Revision == snap.Revision {
+				cur.Dirty = false
+				s.docs[snap.ID] = cur
+			}
+			triggeredHotReload := false
+			if hotReloadEnabled && snap.Language == doc.LangDart {
+				s.reloadCount++
+				triggeredHotReload = true
+			}
+			s.mu.Unlock()
+
+			return map[string]any{
+				"historyRecord":      rec,
+				"triggeredHotReload": triggeredHotReload,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.localHistory",
+		Summary:     "List content-addressed Local History snapshots recorded for a path",
+		ParamSchema: `{"path": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Path) == "" {
+				return nil, fmt.Errorf("%w: path is required", ErrInvalidParams)
+			}
+			return s.fsys.LocalHistory(p.Path), nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "edit.undo",
+		Summary:     "Undo the most recent multi-buffer Transaction",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			tx, err := s.history.PopUndo()
+			if err != nil {
+				return nil, err
+			}
+			for i := len(tx.Steps) - 1; i >= 0; i-- {
+				step := tx.Steps[i]
+				s.docs[step.DocID] = step.Before
+			}
+			return map[string]any{"undone": tx.Label, "remainingUndo": s.history.UndoDepth()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "edit.redo",
+		Summary:     "Redo the most recently undone Transaction",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			tx, err := s.history.PopRedo()
+			if err != nil {
+				return nil, err
+			}
+			for _, step := range tx.Steps {
+				s.docs[step.DocID] = step.After
+			}
+			return map[string]any{"redone": tx.Label, "remainingRedo": s.history.RedoDepth()}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.displaySnapshot",
+		Summary:     "Build a virtualized EditorDisplaySnapshot for [startLine, startLine+maxLines)",
+		ParamSchema: `{"docId": "string", "startLine": "int", "maxLines": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID     string `json:"docId"`
+				StartLine int    `json:"startLine"`
+				MaxLines  int    `json:"maxLines"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.StartLine < 0 || p.MaxLines < 0 {
+				return nil, fmt.Errorf("%w: startLine and maxLines must be non-negative", ErrInvalidParams)
+			}
+			s.mu.RLock()
+			snap, ok := s.docs[doc.DocID(p.DocID)]
+			defaultMax := s.prefs.ViewportMaxLines
+			s.mu.RUnlock()
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			maxLines := p.MaxLines
+			if maxLines == 0 {
+				maxLines = defaultMax
+			}
+			return editorview.BuildSnapshot(snap, p.StartLine, maxLines), nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "navigate.searchEverywhere",
+		Summary:     "Query the StubIndex and Action Catalog using CamelHump / fuzzy ranking",
+		ParamSchema: `{"query": "string", "limit": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Query string `json:"query"`
+				Limit int    `json:"limit"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.Limit < 0 || p.Limit > 200 {
+				return nil, fmt.Errorf("%w: limit must be in 0..200", ErrInvalidParams)
+			}
+			limit := p.Limit
+			if limit == 0 {
+				limit = 20
+			}
+			return map[string]any{
+				"symbols": s.stubIndex.Search(p.Query, limit),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "go.discoverTargets",
+		Summary:     "Discover Go main(), TestX, BenchmarkX, and t.Run subtest gutter targets in an open buffer or path",
+		ParamSchema: `{"docId": "optional string", "path": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+				Path  string `json:"path"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			var src, targetPath string
+			if p.DocID != "" {
+				s.mu.RLock()
+				snap, ok := s.docs[doc.DocID(p.DocID)]
+				s.mu.RUnlock()
+				if !ok {
+					return nil, ErrUnknownDoc
+				}
+				src = snap.Rope.String()
+				targetPath = snap.Path
+			} else if strings.TrimSpace(p.Path) != "" {
+				b, err := s.fsys.ReadFile(filepath.Clean(p.Path), 8<<20)
+				if err != nil {
+					return nil, err
+				}
+				src = string(b)
+				targetPath = filepath.Clean(p.Path)
+			} else {
+				return nil, fmt.Errorf("%w: docId or path is required", ErrInvalidParams)
+			}
+			targets, _, err := langgo.InspectSource(targetPath, src)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return targets, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "flutter.hotReload",
+		Summary:     "Request a Stateful Hot Reload or Hot Restart on the supervised Flutter session",
+		ParamSchema: `{"restart": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Restart bool `json:"restart"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			mode := "hot_reload"
+			if p.Restart {
+				mode = "hot_restart"
+			}
+			s.mu.Lock()
+			s.reloadCount++
+			s.mu.Unlock()
+			// Per AGENTS.md Rule #15: never present an unattached daemon as a live VM reload;
+			// report DaemonAttached=false explicitly until M6 attaches `flutter daemon`.
+			return langflutter.HotReloadReport{
+				Mode:           mode,
+				Status:         "no_active_flutter_daemon_session",
+				DaemonAttached: false,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "run.listConfigurations",
+		Summary:     "List synthesized and saved Go, Flutter, and Compound Run/Debug Configurations",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			return s.runConfigs, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "prefs.get",
+		Summary:     "Return current validated Preferences",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			return s.prefs, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "prefs.set",
+		Summary:     "Validate and apply updated Preferences immediately",
+		ParamSchema: `{"preferences": "Preferences"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var next Preferences
+			if err := decodeStrict(raw, &next); err != nil {
+				return nil, err
+			}
+			if err := ValidatePreferences(next); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			s.mu.Lock()
+			s.prefs = next
+			s.history = ops.NewHistory(next.HistoryMaxDepth)
+			s.mu.Unlock()
+			return next, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "plugin.validateManifest",
+		Summary:     "Validate an untrusted WebAssembly plug-in ABI v1 manifest and return sandbox limits",
+		ParamSchema: `{"id": "string", "name": "string", "version": "string", "kind": "string"}`,
+		Run: func(_ *Session, raw json.RawMessage) (any, error) {
+			var m plugins.Manifest
+			if err := decodeStrict(raw, &m); err != nil {
+				return nil, err
+			}
+			if err := plugins.ValidateManifest(m); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return map[string]any{
+				"manifest": m,
+				"limits":   plugins.DefaultLimits(),
+			}, nil
+		},
+	})
+
+	return reg
+}
+
+func indexWorkspaceSymbols(fsys vfs.FS, rootDir string) []index.SymbolStub {
+	files, err := fsys.WalkFiles(rootDir, 5000)
+	if err != nil {
+		return nil
+	}
+	var stubs []index.SymbolStub
+	for _, f := range files {
+		stubs = append(stubs, index.SymbolStub{
+			Name:     filepath.Base(f),
+			Kind:     index.SymbolFile,
+			Language: doc.DetectLanguage(f),
+			Path:     f,
+			Line:     1,
+		})
+		ext := strings.ToLower(filepath.Ext(f))
+		switch ext {
+		case ".go":
+			if data, err := fsys.ReadFile(f, 1<<20); err == nil {
+				_, goStubs, _ := langgo.InspectSource(f, string(data))
+				stubs = append(stubs, goStubs...)
+			}
+		case ".dart":
+			if data, err := fsys.ReadFile(f, 1<<20); err == nil {
+				_, dartStubs := langflutter.InspectDartSource(f, string(data))
+				stubs = append(stubs, dartStubs...)
+			}
+		}
+	}
+	return stubs
+}

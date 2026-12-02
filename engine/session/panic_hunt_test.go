@@ -1,0 +1,81 @@
+package session_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"mach.dev/engine/session"
+	"mach.dev/engine/vfs"
+)
+
+// TestPanicHuntSweepsEveryRegisteredCommand mirrors PhotoCraft's
+// `crates/engine/tests/panic_hunt.rs`: every command in the registry must reject
+// malformed, hostile, out-of-range, or contradictory inputs cleanly without panicking.
+func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
+	adversarialInputs := []json.RawMessage{
+		nil,
+		json.RawMessage(`null`),
+		json.RawMessage(`{}`),
+		json.RawMessage(`[]`),
+		json.RawMessage(`"not-an-object"`),
+		json.RawMessage(`42`),
+		json.RawMessage(`{"unknownField": true}`),
+		json.RawMessage(`{"docId": "../../etc/passwd", "offset": -999999, "text": "x"}`),
+		json.RawMessage(`{"docId": "missing.go", "start": 99999999, "end": -1}`),
+		json.RawMessage(`{"docId": "scratch.go", "startLine": -50, "maxLines": 9999999}`),
+		json.RawMessage(`{"query": "x", "limit": -5}`),
+		json.RawMessage(`{"id": "bad id!", "name": "\u202Eevil", "version": "", "kind": "rootkit"}`),
+		json.RawMessage(`{"theme": "nonexistent", "uiFontSize": -1, "editorFontSize": 9999}`),
+	}
+
+	s := session.New(vfs.NewMemFS())
+	_, err := s.Dispatch("doc.newScratch", json.RawMessage(`{"id":"scratch.go","language":"go","text":"package main\nfunc main() {}\n"}`))
+	if err != nil {
+		t.Fatalf("seed scratch failed: %v", err)
+	}
+
+	specs := s.Registry().List()
+	if len(specs) == 0 {
+		t.Fatalf("expected non-empty CommandRegistry")
+	}
+
+	for _, spec := range specs {
+		for i, payload := range adversarialInputs {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("PANIC in command %q on payload #%d (%s): %v", spec.ID, i, string(payload), r)
+					}
+				}()
+				_, _ = s.Dispatch(spec.ID, payload)
+			}()
+		}
+	}
+}
+
+func TestTransactionalEditUndoRedoAndDisplaySnapshot(t *testing.T) {
+	mem := vfs.NewMemFS()
+	_, _ = mem.WriteFileAtomic("/ws/main.go", []byte("package main\n\nfunc main() {\n}\n"), "seed")
+
+	s := session.New(mem)
+	if _, err := s.Dispatch("doc.open", json.RawMessage(`{"path":"/ws/main.go"}`)); err != nil {
+		t.Fatalf("doc.open: %v", err)
+	}
+	if _, err := s.Dispatch("doc.insert", json.RawMessage(`{"docId":"/ws/main.go","offset":28,"text":"\tprintln(\"hi\")\n"}`)); err != nil {
+		t.Fatalf("doc.insert: %v", err)
+	}
+	if _, err := s.Dispatch("edit.undo", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("edit.undo: %v", err)
+	}
+	if _, err := s.Dispatch("edit.redo", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("edit.redo: %v", err)
+	}
+	res, err := s.Dispatch("editor.displaySnapshot", json.RawMessage(`{"docId":"/ws/main.go","startLine":0,"maxLines":20}`))
+	if err != nil {
+		t.Fatalf("editor.displaySnapshot: %v", err)
+	}
+	raw, _ := json.Marshal(res)
+	if len(raw) == 0 {
+		t.Fatalf("expected serialized EditorDisplaySnapshot")
+	}
+}

@@ -1,0 +1,20 @@
+name: mach_desktop
+description: "Mach Desktop — L6/L7 Flutter Desktop shell and 120 Hz RenderBox code canvas for the Mach IDE Engine."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

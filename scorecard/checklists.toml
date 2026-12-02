@@ -1,0 +1,122 @@
+# Mach Scorecard Feature & Reliability Checklists
+# Read by `go run ./cmd/xtask scorecard` to generate docs/scorecard.md.
+
+[[item]]
+id = "CORE-001"
+area = "Foundation & VFS"
+title = "Immutable Rope with UTF-8, UTF-16 and LineCol coordinates + Anchor rebasing"
+status = "done"
+
+[[item]]
+id = "CORE-002"
+area = "Foundation & VFS"
+title = "Atomic save + content-addressed Local History store (.mach/history)"
+status = "partial"
+
+[[item]]
+id = "CORE-003"
+area = "Foundation & VFS"
+title = "Disk-spilling persistent Stub Index (SQLite / Pebble)"
+status = "missing"
+
+[[item]]
+id = "PROJ-001"
+area = "Polyglot Project Model"
+title = "Multi-module workspace discovery for go.work/go.mod + pubspec.yaml"
+status = "done"
+
+[[item]]
+id = "PROJ-002"
+area = "Polyglot Project Model"
+title = "Explicit Go toolchain & Flutter/Dart SDK version per-module model"
+status = "partial"
+
+[[item]]
+id = "GO-001"
+area = "Go Intelligence"
+title = "Gutter target discovery for main(), TestX, BenchmarkX and t.Run subtests"
+status = "done"
+
+[[item]]
+id = "GO-002"
+area = "Go Intelligence"
+title = "Supervised gopls synced to unsaved VFS snapshots"
+status = "missing"
+
+[[item]]
+id = "GO-003"
+area = "Go Intelligence"
+title = "Integrated Delve (dlv dap) goroutine & subtest debugger"
+status = "missing"
+
+[[item]]
+id = "FLUT-001"
+area = "Flutter & Dart Intelligence"
+title = "Flutter package/app facet detection & Stateful Hot Reload command wiring"
+status = "partial"
+
+[[item]]
+id = "FLUT-002"
+area = "Flutter & Dart Intelligence"
+title = "Supervised dart language-server + flutter daemon device matrix"
+status = "missing"
+
+[[item]]
+id = "FLUT-003"
+area = "Flutter & Dart Intelligence"
+title = "Live Dart VM Service Widget Tree <-> Source bidirectional inspector"
+status = "missing"
+
+[[item]]
+id = "POLY-001"
+area = "Polyglot Bridge"
+title = "Cross-language Go <-> Dart symbol navigation (Protobuf/gRPC, OpenAPI, FFI)"
+status = "missing"
+
+[[item]]
+id = "UI-001"
+area = "Workspace & UI"
+title = "Tokenized themes (Islands Dark, Darcula, Islands Light, High Contrast) with >= 4.5:1 contrast tests"
+status = "done"
+
+[[item]]
+id = "UI-002"
+area = "Workspace & UI"
+title = "Virtualized LeafRenderObjectWidget / RenderBox code canvas (no TextField)"
+status = "done"
+
+[[item]]
+id = "UI-003"
+area = "Workspace & UI"
+title = "Detachable, splittable IntelliJ tool-window docking persistence"
+status = "partial"
+
+[[item]]
+id = "AUTO-001"
+area = "Automation & Agents"
+title = "Unix-socket JSON-RPC 2.0 Engine Daemon with bearer token & byte caps"
+status = "done"
+
+[[item]]
+id = "AUTO-002"
+area = "Automation & Agents"
+title = "MCP stdio server gated by mandatory --automation-read-root / --automation-write-root"
+status = "done"
+
+[[item]]
+id = "AUTO-003"
+area = "Automation & Agents"
+title = "Sandboxed zero-import WebAssembly plugin host (wazero ABI v1)"
+status = "partial"
+
+[[item]]
+id = "REL-001"
+area = "Reliability"
+title = "Enforced acyclic L0-L7 layer check & CGO_ENABLED=0 verification in xtask"
+status = "done"
+
+[[item]]
+id = "REL-002"
+area = "Reliability"
+title = "Adversarial command panic_hunt test sweeping every registered command"
+status = "done"

@@ -1,0 +1,77 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Preferences holds Mach's typed user settings. `go run ./cmd/xtask scorecard`
+// audits every exported field on Preferences to guarantee "settings that do nothing: 0".
+type Preferences struct {
+	Theme            string `json:"theme"`            // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
+	UIFontSize       int    `json:"uiFontSize"`       // 10..24 pt
+	EditorFontSize   int    `json:"editorFontSize"`   // 10..32 pt
+	TabSize          int    `json:"tabSize"`          // 2..8 spaces
+	HotReloadOnSave  bool   `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
+	HistoryMaxDepth  int    `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
+	ViewportMaxLines int    `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
+}
+
+var allowedThemes = map[string]bool{
+	"islands-dark":  true,
+	"darcula":       true,
+	"islands-light": true,
+	"high-contrast": true,
+}
+
+func DefaultPreferences() Preferences {
+	return Preferences{
+		Theme:            "islands-dark",
+		UIFontSize:       13,
+		EditorFontSize:   14,
+		TabSize:          4,
+		HotReloadOnSave:  true,
+		HistoryMaxDepth:  500,
+		ViewportMaxLines: 80,
+	}
+}
+
+func ValidatePreferences(p Preferences) error {
+	if !allowedThemes[p.Theme] {
+		return fmt.Errorf("prefs: unsupported theme %q", p.Theme)
+	}
+	if p.UIFontSize < 10 || p.UIFontSize > 24 {
+		return errors.New("prefs: uiFontSize must be in 10..24")
+	}
+	if p.EditorFontSize < 10 || p.EditorFontSize > 32 {
+		return errors.New("prefs: editorFontSize must be in 10..32")
+	}
+	if p.TabSize < 1 || p.TabSize > 8 {
+		return errors.New("prefs: tabSize must be in 1..8")
+	}
+	if p.HistoryMaxDepth < 10 || p.HistoryMaxDepth > 5000 {
+		return errors.New("prefs: historyMaxDepth must be in 10..5000")
+	}
+	if p.ViewportMaxLines < 20 || p.ViewportMaxLines > 500 {
+		return errors.New("prefs: viewportMaxLines must be in 20..500")
+	}
+	return nil
+}
+
+// AppearanceViewModel exposes theme & typography tokens derived from Preferences
+// to any UI shell (`L6`). Every UI/editor field of Preferences is consumed here.
+type AppearanceViewModel struct {
+	Theme          string `json:"theme"`
+	UIFontSize     int    `json:"uiFontSize"`
+	EditorFontSize int    `json:"editorFontSize"`
+	TabSize        int    `json:"tabSize"`
+}
+
+func (p Preferences) Appearance() AppearanceViewModel {
+	return AppearanceViewModel{
+		Theme:          p.Theme,
+		UIFontSize:     p.UIFontSize,
+		EditorFontSize: p.EditorFontSize,
+		TabSize:        p.TabSize,
+	}
+}

@@ -1,0 +1,82 @@
+// Package catalog defines Mach's canonical IntelliJ/GoLand + Flutter Action
+// Catalog (analogous to PhotoCraft's `menu_catalog.rs` and `menus/parity.rs`).
+// `go run ./cmd/xtask parity` audits this catalog against `session.CommandRegistry`
+// to generate `docs/parity-checklist.md`.
+//
+// Layer: L5.
+package catalog
+
+// Reach classifies headless reachability for actions not yet in the headless Engine.
+type Reach string
+
+const (
+	ReachEngine    Reach = "engine"     // Must be backed by a live Engine command
+	ReachWindow    Reach = "window"     // Pure desktop window/dock/focus action
+	ReachEngineGap Reach = "engine-gap" // Planned semantic action not yet implemented
+)
+
+// Item is one entry in Mach's canonical menu and shortcut catalog.
+type Item struct {
+	ID              string   `json:"id"`
+	Menu            string   `json:"menu"`
+	MenuPath        []string `json:"menuPath"`
+	Label           string   `json:"label"`
+	DefaultShortcut string   `json:"defaultShortcut,omitempty"`
+	ExpectedReach   Reach    `json:"expectedReach"`
+}
+
+// Items returns the canonical Mach IDE menu tree modeled on IntelliJ IDEA /
+// GoLand + Flutter workflows, using clean-room descriptive action names.
+func Items() []Item {
+	return []Item{
+		// File
+		{ID: "workspace.open", Menu: "File", MenuPath: []string{"File", "Open Workspace…"}, Label: "Open Workspace…", DefaultShortcut: "Ctrl+O", ExpectedReach: ReachEngine},
+		{ID: "doc.newScratch", Menu: "File", MenuPath: []string{"File", "New Scratch Buffer"}, Label: "New Scratch Buffer", DefaultShortcut: "Ctrl+Alt+Shift+Insert", ExpectedReach: ReachEngine},
+		{ID: "doc.open", Menu: "File", MenuPath: []string{"File", "Open File…"}, Label: "Open File…", ExpectedReach: ReachEngine},
+		{ID: "doc.save", Menu: "File", MenuPath: []string{"File", "Save File"}, Label: "Save File", DefaultShortcut: "Ctrl+S", ExpectedReach: ReachEngine},
+		{ID: "prefs.get", Menu: "File", MenuPath: []string{"File", "Inspect Settings"}, Label: "Inspect Settings", ExpectedReach: ReachEngine},
+		{ID: "prefs.set", Menu: "File", MenuPath: []string{"File", "Settings…"}, Label: "Settings…", DefaultShortcut: "Ctrl+Alt+S", ExpectedReach: ReachEngine},
+		{ID: "window.exit", Menu: "File", MenuPath: []string{"File", "Exit"}, Label: "Exit", DefaultShortcut: "Ctrl+Q", ExpectedReach: ReachWindow},
+
+		// Edit
+		{ID: "edit.undo", Menu: "Edit", MenuPath: []string{"Edit", "Undo"}, Label: "Undo", DefaultShortcut: "Ctrl+Z", ExpectedReach: ReachEngine},
+		{ID: "edit.redo", Menu: "Edit", MenuPath: []string{"Edit", "Redo"}, Label: "Redo", DefaultShortcut: "Ctrl+Shift+Z", ExpectedReach: ReachEngine},
+		{ID: "doc.insert", Menu: "Edit", MenuPath: []string{"Edit", "Insert Text"}, Label: "Insert Text", ExpectedReach: ReachEngine},
+		{ID: "doc.delete", Menu: "Edit", MenuPath: []string{"Edit", "Delete Range"}, Label: "Delete Range", ExpectedReach: ReachEngine},
+		{ID: "edit.expandSelection", Menu: "Edit", MenuPath: []string{"Edit", "Extend Selection"}, Label: "Extend Selection", DefaultShortcut: "Ctrl+W", ExpectedReach: ReachEngineGap},
+
+		// View
+		{ID: "editor.displaySnapshot", Menu: "View", MenuPath: []string{"View", "Refresh Editor Viewport"}, Label: "Refresh Editor Viewport", ExpectedReach: ReachEngine},
+		{ID: "window.toggleProjectDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Project"}, Label: "Project Tool Window", DefaultShortcut: "Alt+1", ExpectedReach: ReachWindow},
+		{ID: "window.toggleRunDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Run"}, Label: "Run Tool Window", DefaultShortcut: "Alt+4", ExpectedReach: ReachWindow},
+		{ID: "window.toggleProblemsDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Problems"}, Label: "Problems Tool Window", DefaultShortcut: "Alt+6", ExpectedReach: ReachWindow},
+		{ID: "window.toggleTerminalDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Terminal"}, Label: "Terminal Tool Window", DefaultShortcut: "Alt+F12", ExpectedReach: ReachWindow},
+		{ID: "window.toggleFlutterInspector", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Flutter Inspector"}, Label: "Flutter Inspector", ExpectedReach: ReachWindow},
+		{ID: "window.cycleTheme", Menu: "View", MenuPath: []string{"View", "Appearance", "Switch Theme"}, Label: "Switch Theme", DefaultShortcut: "Ctrl+`", ExpectedReach: ReachWindow},
+
+		// Navigate
+		{ID: "navigate.searchEverywhere", Menu: "Navigate", MenuPath: []string{"Navigate", "Search Everywhere…"}, Label: "Search Everywhere…", DefaultShortcut: "Double Shift", ExpectedReach: ReachEngine},
+		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngineGap},
+		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngineGap},
+
+		// Code & Refactor
+		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngineGap},
+		{ID: "refactor.rename", Menu: "Refactor", MenuPath: []string{"Refactor", "Rename…"}, Label: "Rename…", DefaultShortcut: "Shift+F6", ExpectedReach: ReachEngineGap},
+		{ID: "refactor.extractFunction", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Method / Function…"}, Label: "Extract Method / Function…", DefaultShortcut: "Ctrl+Alt+M", ExpectedReach: ReachEngineGap},
+		{ID: "refactor.extractFlutterWidget", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Flutter Widget…"}, Label: "Extract Flutter Widget…", DefaultShortcut: "Ctrl+Alt+W", ExpectedReach: ReachEngineGap},
+		{ID: "refactor.goImplementInterface", Menu: "Refactor", MenuPath: []string{"Refactor", "Implement Go Interface…"}, Label: "Implement Go Interface…", DefaultShortcut: "Ctrl+I", ExpectedReach: ReachEngineGap},
+
+		// Run (Go & Flutter)
+		{ID: "run.listConfigurations", Menu: "Run", MenuPath: []string{"Run", "Run Configurations…"}, Label: "Run Configurations…", ExpectedReach: ReachEngine},
+		{ID: "go.discoverTargets", Menu: "Run", MenuPath: []string{"Run", "Discover Go Tests & Benchmarks"}, Label: "Discover Go Tests & Benchmarks", ExpectedReach: ReachEngine},
+		{ID: "flutter.hotReload", Menu: "Run", MenuPath: []string{"Run", "Flutter Stateful Hot Reload"}, Label: "Flutter Stateful Hot Reload", DefaultShortcut: "Ctrl+\\", ExpectedReach: ReachEngine},
+		{ID: "debug.startDelve", Menu: "Run", MenuPath: []string{"Run", "Debug Go Target (Delve)"}, Label: "Debug Go Target (Delve)", DefaultShortcut: "Shift+F9", ExpectedReach: ReachEngineGap},
+
+		// VCS & Tools & Help
+		{ID: "vcs.localHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Show History…"}, Label: "Show Local History…", ExpectedReach: ReachEngine},
+		{ID: "vcs.threeWayMerge", Menu: "VCS", MenuPath: []string{"VCS", "Resolve Conflicts…"}, Label: "Resolve Conflicts…", ExpectedReach: ReachEngineGap},
+		{ID: "plugin.validateManifest", Menu: "Tools", MenuPath: []string{"Tools", "Plug-ins", "Validate WebAssembly Plug-in…"}, Label: "Validate WebAssembly Plug-in…", ExpectedReach: ReachEngine},
+		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Polyglot Workspace"}, Label: "Inspect Polyglot Workspace", ExpectedReach: ReachEngine},
+		{ID: "session.ping", Menu: "Help", MenuPath: []string{"Help", "Engine Health Ping"}, Label: "Engine Health Ping", ExpectedReach: ReachEngine},
+	}
+}

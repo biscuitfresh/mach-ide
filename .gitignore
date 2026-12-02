@@ -1,0 +1,35 @@
+# Binaries and build artifacts
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Mach local workspace data & runtime sockets
+.mach/
+*.sock
+
+# Local developer logs and scratch plans (per AGENTS.md)
+/log/
+/plan/
+/corpus/
+
+# Flutter / Dart build & tool artifacts
+apps/mach_desktop/.dart_tool/
+apps/mach_desktop/build/
+apps/mach_desktop/.flutter-plugins
+apps/mach_desktop/.flutter-plugins-dependencies
+apps/mach_desktop/linux/flutter/ephemeral/
+apps/mach_desktop/macos/Flutter/ephemeral/
+apps/mach_desktop/windows/flutter/ephemeral/
+
+# Editor / Agent transient directories
+.idea/
+.vscode/
+.claude/
+.cursor/
+.DS_Store
