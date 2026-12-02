@@ -349,7 +349,7 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "navigate.goToImplementation",
-		Summary:     "Find interface implementations using supervised gopls (or honest go/ast method-set matching)",
+		Summary:     "Find Go interface implementations (gopls/go/ast) or cross-language Go <-> Flutter RPC/JSON-RPC/OpenAPI/FFI handlers",
 		ParamSchema: `{"docId": "string", "line": "int", "col": "int"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
@@ -373,6 +373,26 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 				return nil, ErrUnknownDoc
 			}
 
+			lineText := ""
+			if p.Line < snap.Rope.LineCount() {
+				lineText, _ = snap.Rope.LineText(p.Line)
+			}
+
+			// M8 Polyglot Bridge: Go-to-Implementation from a Dart gRPC / JSON-RPC /
+			// OpenAPI / dart:ffi call site jumps directly to the Go server handler.
+			if snap.Language == doc.LangDart {
+				graph := s.ensurePolyglotGraph()
+				edges := graph.ResolveAt(snap.Path, p.Line, lineText)
+				if len(edges) > 0 {
+					return map[string]any{
+						"source":        "polyglot:" + string(edges[0].Kind),
+						"goplsAttached": sup != nil && sup.Status().Attached,
+						"edges":         edges,
+						"locations":     polyglotTargetsForEdges(doc.LangDart, edges),
+					}, nil
+				}
+			}
+
 			if sup != nil && sup.Status().Attached && snap.Language == doc.LangGo {
 				_ = sup.SyncDocument(snap)
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -388,6 +408,18 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			}
 
 			astLocs := langgo.FindImplementations(s.fsys, rootDir, overlays, snap.Path, p.Line, p.Col)
+			if len(astLocs) == 0 && snap.Language == doc.LangGo {
+				graph := s.ensurePolyglotGraph()
+				edges := graph.ResolveAt(snap.Path, p.Line, lineText)
+				if len(edges) > 0 {
+					return map[string]any{
+						"source":        "polyglot:" + string(edges[0].Kind),
+						"goplsAttached": sup != nil && sup.Status().Attached,
+						"edges":         edges,
+						"locations":     polyglotTargetsForEdges(doc.LangGo, edges),
+					}, nil
+				}
+			}
 			return map[string]any{
 				"source":        "go/ast",
 				"goplsAttached": sup != nil && sup.Status().Attached,

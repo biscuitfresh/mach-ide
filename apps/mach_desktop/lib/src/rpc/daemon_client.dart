@@ -570,6 +570,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   int _nextJobSeq = 1;
   final List<JobInfoDto> _jobs = <JobInfoDto>[];
   final Map<int, String> _breakpoints = <int, String>{}; // 1-based line -> condition
+  bool _compoundActive = false;
+  String _compoundConfigName = 'Full Stack: Go Engine + Flutter Desktop';
+  List<Map<String, dynamic>> _compoundLogs = <Map<String, dynamic>>[];
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -673,6 +676,121 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'errors': 0,
           'warnings': 0,
           'problems': const <dynamic>[],
+        };
+      case 'polyglot.graph':
+        final List<Map<String, dynamic>> edges = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'kind': 'jsonrpc.method',
+            'contract': 'session.ping',
+            'goSide': <String, dynamic>{
+              'language': 'go',
+              'symbol': 'session.ping',
+              'path': 'engine/session/session.go',
+              'line': 278,
+            },
+            'dartSide': <String, dynamic>{
+              'language': 'dart',
+              'symbol': 'session.ping',
+              'path': 'apps/mach_desktop/lib/src/shell/mach_shell.dart',
+              'line': 102,
+            },
+          },
+          <String, dynamic>{
+            'kind': 'jsonrpc.method',
+            'contract': 'workspace.open',
+            'goSide': <String, dynamic>{
+              'language': 'go',
+              'symbol': 'workspace.open',
+              'path': 'engine/session/session.go',
+              'line': 298,
+            },
+            'dartSide': <String, dynamic>{
+              'language': 'dart',
+              'symbol': 'workspace.open',
+              'path': 'apps/mach_desktop/lib/src/shell/mach_shell.dart',
+              'line': 106,
+            },
+          },
+        ];
+        return <String, dynamic>{
+          'edges': edges,
+          'byKind': <String, int>{'jsonrpc.method': edges.length},
+          'total': edges.length,
+        };
+      case 'polyglot.navigate':
+        return <String, dynamic>{
+          'docId': params['docId'] ?? _defaultDocId,
+          'line': params['line'] ?? 0,
+          'edges': const <dynamic>[],
+          'targets': const <dynamic>[],
+          'count': 0,
+        };
+      case 'run.startCompound':
+        _compoundActive = true;
+        _compoundConfigName =
+            (params['configName'] as String?) ?? 'Full Stack: Go Engine + Flutter Desktop';
+        _compoundLogs = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'processId': 'go-engine',
+            'name': 'Go Engine',
+            'stream': 'stdout',
+            'line': 'machd ready (standalone preview)',
+            'stackLinks': const <dynamic>[],
+          },
+          <String, dynamic>{
+            'index': 1,
+            'processId': 'flutter-app',
+            'name': 'Flutter Desktop',
+            'stream': 'stdout',
+            'line': 'Flutter desktop shell attached (standalone preview)',
+            'stackLinks': const <dynamic>[],
+          },
+        ];
+        return <String, dynamic>{
+          'runId': 'preview-run-1',
+          'configName': _compoundConfigName,
+          'active': _compoundActive,
+          'processes': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'go-engine',
+              'name': 'Go Engine',
+              'kind': 'go.binary',
+              'running': true,
+            },
+            <String, dynamic>{
+              'id': 'flutter-app',
+              'name': 'Flutter Desktop',
+              'kind': 'flutter.app',
+              'running': true,
+            },
+          ],
+          'logCount': _compoundLogs.length,
+        };
+      case 'run.logs':
+        final int since = (params['since'] as num?)?.toInt() ?? 0;
+        final List<Map<String, dynamic>> filtered = _compoundLogs
+            .where((Map<String, dynamic> e) => ((e['index'] as num?)?.toInt() ?? 0) >= since)
+            .toList(growable: false);
+        return <String, dynamic>{
+          'status': <String, dynamic>{
+            'runId': 'preview-run-1',
+            'configName': _compoundConfigName,
+            'active': _compoundActive,
+            'processes': const <dynamic>[],
+            'logCount': _compoundLogs.length,
+          },
+          'logs': filtered,
+          'count': filtered.length,
+        };
+      case 'run.stopCompound':
+        _compoundActive = false;
+        return <String, dynamic>{
+          'runId': 'preview-run-1',
+          'configName': _compoundConfigName,
+          'active': false,
+          'processes': const <dynamic>[],
+          'logCount': _compoundLogs.length,
         };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();

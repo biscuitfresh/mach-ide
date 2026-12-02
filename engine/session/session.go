@@ -26,6 +26,7 @@ import (
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/plugins"
+	"mach.dev/engine/polyglot"
 	"mach.dev/engine/project"
 	"mach.dev/engine/protocol"
 	"mach.dev/engine/runengine"
@@ -96,8 +97,10 @@ type Session struct {
 	syntaxTrees    map[doc.DocID]*syntax.IncrementalTree
 	selectionStack map[doc.DocID][]doc.Selection
 	history        *ops.History
-	stubIndex      *index.StubIndex
+	stubIndex         *index.StubIndex
+	polyglotGraph     polyglot.Graph
 	runConfigs        []runengine.Configuration
+	multiplexer       *runengine.Multiplexer
 	dockLayout        DockLayout
 	keymap            persistedKeymap
 	jobPool           *protocol.JobPool
@@ -136,6 +139,7 @@ func New(fsys vfs.FS) *Session {
 		selectionStack: make(map[doc.DocID][]doc.Selection),
 		history:        ops.NewHistory(prefs.HistoryMaxDepth),
 		stubIndex:      index.NewStubIndex(),
+		multiplexer:    runengine.NewMultiplexer(),
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
@@ -187,6 +191,9 @@ func (s *Session) Close() {
 	}
 	if dapClient != nil {
 		_ = dapClient.Stop(context.Background())
+	}
+	if s.multiplexer != nil {
+		s.multiplexer.Stop()
 	}
 }
 
@@ -350,6 +357,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Unlock()
 			s.loadDockLayoutFromDisk(ws.RootDir)
 			s.loadKeymapFromDisk(ws.RootDir)
+			polyGraph := s.rebuildPolyglotGraph()
 
 			return map[string]any{
 				"workspace":         ws,
@@ -357,6 +365,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				"indexStats":        stats,
 				"warmIndexLoaded":   warmLoaded,
 				"runConfigurations": configs,
+				"polyglotEdges":     len(polyGraph.Edges),
 				"recoverableDocs":   recoverySummaries(s.fsys),
 			}, nil
 		},
@@ -1188,6 +1197,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM5GoAndDebugCommands(reg)
 	registerM6FlutterCommands(reg)
 	registerM7RefactorCommands(reg)
+	registerM8PolyglotAndCompoundCommands(reg)
 
 	return reg
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -35,9 +36,13 @@ class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
-  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug'
+  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot'
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
+  String _polyglotSummary = 'Polyglot Bridge: click POLYGLOT to inspect Go <-> Flutter links';
+  List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
+  bool _compoundRunning = false;
+  Timer? _logPollTimer;
   bool _vmInspectorAttached = false;
   WidgetInspectorNodeDto? _liveWidgetRoot;
   List<FlutterDeviceDto> _flutterDevices = const <FlutterDeviceDto>[];
@@ -49,7 +54,7 @@ class MachShellState extends State<MachShell> {
   String get activeDocPath => _activeSnapshot.path;
   String get editorSplitMode => _layout.editorSplitMode;
 
-  static const List<String> _runConfigs = <String>[
+  List<String> _runConfigs = <String>[
     'Full Stack: Go Engine + Flutter Desktop',
     'Go Tests (mach.dev) · dlv-dap',
     'Flutter Run (mach_desktop) · dart-dap',
@@ -73,6 +78,12 @@ class MachShellState extends State<MachShell> {
     } else {
       Future<void>.microtask(_loadKeymapAndJobs);
     }
+  }
+
+  @override
+  void dispose() {
+    _logPollTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadKeymapAndJobs() async {
@@ -109,6 +120,21 @@ class MachShellState extends State<MachShell> {
         int symbols = 0;
         if (opened is Map<String, dynamic>) {
           symbols = (opened['indexedSymbols'] as num?)?.toInt() ?? 0;
+          final List<dynamic> rawCfgs =
+              opened['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
+          final List<String> names = rawCfgs
+              .whereType<Map<String, dynamic>>()
+              .map((Map<String, dynamic> c) => (c['name'] as String?) ?? '')
+              .where((String n) => n.isNotEmpty)
+              .toList(growable: false);
+          if (names.isNotEmpty && mounted) {
+            setState(() {
+              _runConfigs = names;
+              if (!_runConfigs.contains(_selectedRunConfig)) {
+                _selectedRunConfig = _runConfigs.last;
+              }
+            });
+          }
         }
         final dynamic layoutRaw = await widget.client.dispatchCommand(
           'workspace.getDockLayout',
@@ -464,6 +490,8 @@ class MachShellState extends State<MachShell> {
     final MachTokens tokens = MachTokens.of(context);
     final List<(String, String, String)> catalogActions = <(String, String, String)>[
       ('workspace.inspect', 'Inspect Polyglot Workspace', 'Engine'),
+      ('polyglot.graph', 'Polyglot Go <-> Flutter Symbol Graph', 'Polyglot'),
+      ('run.startCompound', 'Run Compound Stack (Go + Flutter)', 'Shift+F10'),
       ('go.discoverTargets', 'Discover Go Tests & Subtests', 'Go'),
       ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Flutter'),
       ('window.splitEditorVertical', 'Split Editor Vertically', 'Ctrl+Shift+\\'),
@@ -730,8 +758,14 @@ class MachShellState extends State<MachShell> {
           IconButton(
             tooltip: 'Run Selected Configuration',
             icon: Icon(Icons.play_arrow, size: 18, color: tokens.runGreen),
-            onPressed: () => _invokeCommand('run.listConfigurations'),
+            onPressed: _startSelectedRunConfig,
           ),
+          if (_compoundRunning)
+            IconButton(
+              tooltip: 'Stop Active Compound Run (Ctrl+F2)',
+              icon: Icon(Icons.stop, size: 18, color: tokens.errorRed),
+              onPressed: _stopCompoundRun,
+            ),
           IconButton(
             tooltip: 'Flutter Stateful Hot Reload (Ctrl+\\)',
             icon: Icon(Icons.electric_bolt, size: 17, color: tokens.accent),
@@ -1014,6 +1048,108 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _startSelectedRunConfig() async {
+    setState(() {
+      _bottomTab = 'run';
+      _statusMessage = 'Launching "$_selectedRunConfig"…';
+    });
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'run.startCompound',
+        <String, dynamic>{'configName': _selectedRunConfig},
+      );
+      if (!mounted) return;
+      final bool active = res is Map<String, dynamic> && (res['active'] as bool? ?? false);
+      setState(() {
+        _compoundRunning = active;
+      });
+      await _pollCompoundLogs();
+      _logPollTimer?.cancel();
+      if (active) {
+        _logPollTimer = Timer.periodic(
+          const Duration(milliseconds: 500),
+          (_) => _pollCompoundLogs(),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _compoundRunning = false;
+          _statusMessage = 'run.startCompound failed: $err';
+        });
+      }
+    }
+  }
+
+  Future<void> _pollCompoundLogs() async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'run.logs',
+        const <String, dynamic>{'since': 0},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final Map<String, dynamic>? st = raw['status'] as Map<String, dynamic>?;
+      final bool active = (st?['active'] as bool?) ?? false;
+      final List<dynamic> logs = raw['logs'] as List<dynamic>? ?? const <dynamic>[];
+      final String formatted = logs
+          .whereType<Map<String, dynamic>>()
+          .map((Map<String, dynamic> e) =>
+              '[${e['name'] ?? e['processId'] ?? 'proc'}] ${e['line'] ?? ''}')
+          .join('\n');
+      if (!active) {
+        _logPollTimer?.cancel();
+      }
+      setState(() {
+        _compoundRunning = active;
+        if (formatted.isNotEmpty) {
+          _statusMessage = formatted;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _stopCompoundRun() async {
+    _logPollTimer?.cancel();
+    try {
+      await widget.client.dispatchCommand('run.stopCompound', const <String, dynamic>{});
+      if (!mounted) return;
+      setState(() {
+        _compoundRunning = false;
+        _statusMessage = 'Stopped compound run "$_selectedRunConfig"';
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'run.stopCompound failed: $err');
+      }
+    }
+  }
+
+  Future<void> _refreshPolyglotGraph() async {
+    setState(() => _bottomTab = 'polyglot');
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'polyglot.graph',
+        const <String, dynamic>{'refresh': true},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> list = raw['edges'] as List<dynamic>? ?? const <dynamic>[];
+        final List<Map<String, dynamic>> edges =
+            list.whereType<Map<String, dynamic>>().toList(growable: false);
+        setState(() {
+          _polyglotEdges = edges;
+          _polyglotSummary = edges.isEmpty
+              ? 'Polyglot Bridge: 0 Go <-> Flutter edges found in workspace'
+              : 'Polyglot Bridge: ${edges.length} Go <-> Flutter edges';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _polyglotSummary = 'polyglot.graph failed: $err');
+      }
+    }
+  }
+
   Future<void> _refreshProblems() async {
     setState(() => _bottomTab = 'problems');
     try {
@@ -1207,6 +1343,18 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
+                      const SizedBox(width: 14),
+                      InkWell(
+                        onTap: _refreshPolyglotGraph,
+                        child: Text(
+                          'POLYGLOT',
+                          style: TextStyle(
+                            color: _bottomTab == 'polyglot' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1247,6 +1395,58 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildBottomRunBody(MachTokens tokens) {
+    if (_bottomTab == 'polyglot') {
+      if (_polyglotEdges.isEmpty) {
+        return SingleChildScrollView(
+          child: Text(
+            _polyglotSummary,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontFamily: 'monospace',
+              fontSize: 12,
+            ),
+          ),
+        );
+      }
+      return ListView.builder(
+        itemCount: _polyglotEdges.length,
+        itemBuilder: (BuildContext ctx, int idx) {
+          final Map<String, dynamic> e = _polyglotEdges[idx];
+          final String kind = (e['kind'] as String?) ?? '';
+          final String contract = (e['contract'] as String?) ?? '';
+          final Map<String, dynamic> goSide =
+              e['goSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+          final Map<String, dynamic> dartSide =
+              e['dartSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+          final String goPath = (goSide['path'] as String?) ?? '';
+          final int goLine = (goSide['line'] as num?)?.toInt() ?? 1;
+          final String dartPath = (dartSide['path'] as String?) ?? '';
+          final int dartLine = (dartSide['line'] as num?)?.toInt() ?? 1;
+          return InkWell(
+            onTap: () {
+              if (goPath.isNotEmpty && File(goPath).existsSync()) {
+                _openWorkspaceFile(goPath);
+              } else {
+                setState(() => _statusMessage = 'Polyglot edge [$kind] $contract -> $goPath:$goLine');
+              }
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text(
+                '[$kind] $contract   Go: $goPath:$goLine  ↔  Dart: $dartPath:$dartLine',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
     final String bodyText = _bottomTab == 'debug'
         ? _debugSummary
         : (_bottomTab == 'problems' ? _problemsSummary : _statusMessage);

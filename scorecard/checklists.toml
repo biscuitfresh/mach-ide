@@ -94,8 +94,14 @@ status = "done"
 [[item]]
 id = "POLY-001"
 area = "Polyglot Bridge"
-title = "Cross-language Go <-> Dart symbol navigation (Protobuf/gRPC, OpenAPI, FFI)"
-status = "missing"
+title = "Cross-language Go <-> Dart symbol navigation (Protobuf/gRPC, JSON-RPC, OpenAPI, dart:ffi)"
+status = "done"
+
+[[item]]
+id = "POLY-002"
+area = "Polyglot Bridge"
+title = "Compound Go + Flutter process & log multiplexer with clickable stack links"
+status = "done"
 
 [[item]]
 id = "UI-001"

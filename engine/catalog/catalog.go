@@ -87,6 +87,8 @@ func Items() []Item {
 		{ID: "navigate.findInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Find in Files…"}, Label: "Find in Files…", DefaultShortcut: "Ctrl+Shift+F", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngine},
+		{ID: "polyglot.graph", Menu: "Navigate", MenuPath: []string{"Navigate", "Polyglot Go <-> Flutter Graph"}, Label: "Polyglot Go <-> Flutter Graph", ExpectedReach: ReachEngine},
+		{ID: "polyglot.navigate", Menu: "Navigate", MenuPath: []string{"Navigate", "Jump Across Go <-> Flutter Bridge"}, Label: "Jump Across Go <-> Flutter Bridge", ExpectedReach: ReachEngine},
 
 		// Code & Refactor
 		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngine},
@@ -98,6 +100,9 @@ func Items() []Item {
 
 		// Run (Go & Flutter)
 		{ID: "run.listConfigurations", Menu: "Run", MenuPath: []string{"Run", "Run Configurations…"}, Label: "Run Configurations…", ExpectedReach: ReachEngine},
+		{ID: "run.startCompound", Menu: "Run", MenuPath: []string{"Run", "Run Compound Stack (Go + Flutter)"}, Label: "Run Compound Stack (Go + Flutter)", DefaultShortcut: "Shift+F10", ExpectedReach: ReachEngine},
+		{ID: "run.logs", Menu: "Run", MenuPath: []string{"Run", "Inspect Multiplexed Run Logs"}, Label: "Inspect Multiplexed Run Logs", ExpectedReach: ReachEngine},
+		{ID: "run.stopCompound", Menu: "Run", MenuPath: []string{"Run", "Stop Active Compound Run"}, Label: "Stop Active Compound Run", DefaultShortcut: "Ctrl+F2", ExpectedReach: ReachEngine},
 		{ID: "go.toolchains", Menu: "Run", MenuPath: []string{"Run", "Go", "List Go Toolchains"}, Label: "List Go Toolchains", ExpectedReach: ReachEngine},
 		{ID: "go.setToolchain", Menu: "Run", MenuPath: []string{"Run", "Go", "Switch Go Toolchain…"}, Label: "Switch Go Toolchain…", ExpectedReach: ReachEngine},
 		{ID: "go.lspStatus", Menu: "Run", MenuPath: []string{"Run", "Go", "Inspect gopls Status"}, Label: "Inspect gopls Status", ExpectedReach: ReachEngine},

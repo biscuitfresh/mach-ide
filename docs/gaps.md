@@ -13,7 +13,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G3 | Supervised Dart Analysis, `flutter daemon` Hot Reload & VM Widget Inspector | Flutter | **done (`M6`)** | 0 h |
 | G4 | Interactive `CodeCanvas` input (hardware keys, multi-cursor, IME) & split docking | editor / UI | **done (`M3`)** | 0 h |
 | G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | **done (`M7`)** | 0 h |
-| G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, OpenAPI, Dart FFI) | polyglot | blocks beta | 80–130 h |
+| G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, JSON-RPC, OpenAPI, Dart FFI) & Compound multiplexer | polyglot | **done (`M8`)** | 0 h |
 | G7 | Git staging, 3-way conflict merge dialog & integrated PTY terminal | VCS / tools | blocks beta | 100–160 h |
 | G8 | Go `pprof` flamegraphs, Dart timeline & inline test coverage gutters | profiling | medium | 80–130 h |
 | G9 | Pure-Go `wazero` WebAssembly plug-in execution host | ecosystem | medium | 50–90 h |
@@ -38,8 +38,8 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 ### G5. Transactional refactoring and intentions (`refactor.*`, `code.contextActions`) — **DONE (`M7`)**
 - **Done 2026-12-02 (`M7`):** `engine/refactor` + `engine/session` implement previewable multi-file AST/token Rename (`refactor.rename`), Extract Function (`refactor.extractFunction`), Extract Flutter Widget (`refactor.extractFlutterWidget`), Flutter `Wrap with Padding/Column/Builder/Center`, Go Implement Interface (`refactor.goImplementInterface`), Go JSON struct tags, and `Alt+Enter` Context Actions (`code.contextActions`), all committing as single-step undoable `ops.Transaction`s, paired with `workspace.problems` and Flutter Desktop's lightbulb popup & `PROBLEMS` dock.
 
-### G6. Polyglot Go ↔ Flutter symbol bridge (`POLY-001`)
-- **Missing:** Indexing `.proto` RPCs, OpenAPI operations, and `//export` C symbols so `Go to Implementation` and `Rename` cross the Dart ↔ Go boundary seamlessly.
+### G6. Polyglot Go ↔ Flutter symbol bridge (`POLY-001`) — **DONE (`M8`)**
+- **Done 2026-12-02 (`M8`):** `engine/polyglot.BuildGraph` discovers Go ↔ Flutter/Dart cross-language links across Protobuf/gRPC, JSON-RPC (including Mach's own Go `CommandRegistry` ↔ Flutter `dispatchCommand`), OpenAPI/HTTP routes, and `dart:ffi` ↔ Go `//export` (`polyglot.graph`/`polyglot.navigate`), wired into `navigate.goToImplementation` (`Ctrl+Alt+B`) so Dart client calls jump directly to Go handlers; `engine/runengine.Multiplexer` concurrently runs Compound Go + Flutter process groups with tagged stdout/stderr logs and parsed clickable Go/Dart stack links (`run.startCompound`/`run.logs`/`run.stopCompound`), surfaced in Flutter Desktop's `POLYGLOT` tab and header Run/Stop controls.
 
 ### G7. Git, 3-way merge, and integrated PTY terminal (`vcs.threeWayMerge`)
 - **Missing:** Native Git status/diff/stage commands, 3-way conflict resolution UI, and interactive PTY backing `engine/terminal`.

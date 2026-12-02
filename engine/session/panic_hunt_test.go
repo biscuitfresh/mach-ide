@@ -55,9 +55,14 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "scratch.go", "name": "123bad", "startOffset": 999, "endOffset": 1}`),
 		json.RawMessage(`{"docId": "scratch.go", "structName": "", "interfaceName": "Missing"}`),
 		json.RawMessage(`{"docId": "scratch.go", "applyActionId": "unknown.action"}`),
+		json.RawMessage(`{"refresh": true}`),
+		json.RawMessage(`{"configId": "missing-config"}`),
+		json.RawMessage(`{"specs": [{"binary": "", "workingDir": "\u0000"}]}`),
+		json.RawMessage(`{"since": -42}`),
 	}
 
 	s := session.New(vfs.NewMemFS())
+	defer s.Close()
 	_, err := s.Dispatch("doc.newScratch", json.RawMessage(`{"id":"scratch.go","language":"go","text":"package main\nfunc main() {}\n"}`))
 	if err != nil {
 		t.Fatalf("seed scratch failed: %v", err)
