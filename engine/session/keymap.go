@@ -58,6 +58,7 @@ var canonicalKeymapActions = []keymapActionMeta{
 	{ActionID: "editor.duplicateLine", Label: "Duplicate Line", IntelliJ: "Ctrl+D", VSCode: "Alt+Shift+Down", MacOS: "Meta+D", Eclipse: "Ctrl+Alt+Down"},
 	{ActionID: "editor.moveLine", Label: "Move Line Up / Down", IntelliJ: "Alt+Shift+Up", VSCode: "Alt+Up", MacOS: "Alt+Shift+Up", Eclipse: "Alt+Up"},
 	{ActionID: "editor.toggleComment", Label: "Toggle Line Comment", IntelliJ: "Ctrl+/", VSCode: "Ctrl+/", MacOS: "Meta+/", Eclipse: "Ctrl+/"},
+	{ActionID: "editor.format", Label: "Reformat Code", IntelliJ: "Ctrl+Alt+L", VSCode: "Alt+Shift+F", MacOS: "Meta+Alt+L", Eclipse: "Ctrl+Shift+F"},
 	{ActionID: "edit.expandSelection", Label: "Extend Selection", IntelliJ: "Ctrl+W", VSCode: "Alt+Shift+Right", MacOS: "Alt+Up", Eclipse: "Alt+Shift+Up"},
 	{ActionID: "edit.shrinkSelection", Label: "Shrink Selection", IntelliJ: "Ctrl+Shift+W", VSCode: "Alt+Shift+Left", MacOS: "Alt+Down", Eclipse: "Alt+Shift+Down"},
 	{ActionID: "editor.toggleFold", Label: "Toggle Code Fold", IntelliJ: "Ctrl+.", VSCode: "Ctrl+Shift+[", MacOS: "Meta+.", Eclipse: "Ctrl+Shift+/"},

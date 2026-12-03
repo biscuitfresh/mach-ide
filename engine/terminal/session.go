@@ -265,6 +265,28 @@ func (m *Manager) Write(sessionID, input string) error {
 	if !running || stdin == nil {
 		return errors.New("terminal: session is no longer running")
 	}
+	// Echo submitted command lines into scrollback because piped shells do not
+	// echo stdin (non-TTY). Skip raw control sequences (e.g. Ctrl+C \x03) and
+	// leave StackLinks empty on echoed input so link extraction matches output.
+	if strings.HasSuffix(input, "\n") {
+		trimmed := strings.TrimSpace(input)
+		if trimmed != "" && trimmed[0] >= 0x20 {
+			ls.mu.Lock()
+			line := OutputLine{
+				Index:     ls.nextIdx,
+				Timestamp: time.Now().UTC(),
+				Stream:    "input",
+				Text:      "$ " + trimmed,
+			}
+			ls.nextIdx++
+			ls.info.LineCount = ls.nextIdx
+			ls.lines = append(ls.lines, line)
+			if len(ls.lines) > maxTerminalScrollback {
+				ls.lines = ls.lines[len(ls.lines)-maxTerminalScrollback:]
+			}
+			ls.mu.Unlock()
+		}
+	}
 	_, err := io.WriteString(stdin, input)
 	return err
 }

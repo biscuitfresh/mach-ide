@@ -105,8 +105,8 @@ func TestLocalHistoryDiffAndRestoreAcrossRestarts(t *testing.T) {
 		"docId": target, "startLine": 0, "maxLines": 20,
 	}))
 	undoneSnap := undoneSnapRes.(editorview.EditorDisplaySnapshot)
-	if undoneSnap.TotalLines != 3 { // "package main\n\n" -> 3 lines
-		t.Fatalf("expected undo of restore to revert buffer back to 3 lines, got %d", undoneSnap.TotalLines)
+	if undoneSnap.TotalLines != 2 { // "package main\n" (gofmt normalized on save) -> 2 lines
+		t.Fatalf("expected undo of restore to revert buffer back to 2 lines, got %d", undoneSnap.TotalLines)
 	}
 }
 

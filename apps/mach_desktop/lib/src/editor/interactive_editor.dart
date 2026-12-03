@@ -233,6 +233,113 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
   }
 
+  Future<void> _saveActiveDocument() async {
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'doc.save',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      await _refreshSnapshot(ensureCaretVisible: false);
+      final bool formatted = res is Map<String, dynamic> && res['formatted'] == true;
+      widget.onStatusMessage?.call(
+        formatted ? 'Formatted & saved ${widget.snapshot.path}' : 'Saved ${widget.snapshot.path}',
+      );
+    } catch (err) {
+      widget.onStatusMessage?.call('doc.save failed: $err');
+    }
+  }
+
+  Future<void> _formatActiveDocument() async {
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'editor.format',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      await _refreshSnapshot(ensureCaretVisible: false);
+      final bool changed = res is Map<String, dynamic> && res['changed'] == true;
+      widget.onStatusMessage?.call(
+        changed ? 'Formatted ${widget.snapshot.path}' : '${widget.snapshot.path} already formatted',
+      );
+    } catch (err) {
+      widget.onStatusMessage?.call('Format failed: $err');
+    }
+  }
+
+  String? _charImmediatelyAfterPrimaryCaret() {
+    if (widget.snapshot.selections.length != 1) return null;
+    final SelectionViewDto sel = widget.snapshot.selections.first;
+    if (!sel.isCollapsed) return null;
+    for (final DisplayLineDto row in widget.snapshot.lines) {
+      final int rowStart = row.byteOffsetStart;
+      final int rel = sel.headOffset - rowStart;
+      if (rel >= 0 && rel <= row.text.length && sel.headLine == row.lineNumber - 1) {
+        if (rel >= row.text.length) return '';
+        return row.text[rel];
+      }
+    }
+    return null;
+  }
+
+  Future<void> _handleTypedCharacter(String ch) async {
+    const Map<String, String> openToClose = <String, String>{
+      '(': ')',
+      '{': '}',
+      '[': ']',
+    };
+    const Set<String> closeChars = <String>{')', '}', ']'};
+
+    final String? nextChar = _charImmediatelyAfterPrimaryCaret();
+    if (nextChar != null) {
+      // Skip over an immediately adjacent auto-closed delimiter when typing it.
+      if (closeChars.contains(ch) && nextChar == ch) {
+        await _dispatchAndRefresh(
+          'editor.moveCursor',
+          <String, dynamic>{
+            'docId': widget.snapshot.docId,
+            'direction': 'right',
+            'extend': false,
+          },
+        );
+        return;
+      }
+      // Auto-close `(`, `{`, `[` when followed by EOL, whitespace, or delimiter.
+      final String? closer = openToClose[ch];
+      if (closer != null &&
+          (nextChar.isEmpty ||
+              nextChar == ' ' ||
+              nextChar == '\t' ||
+              nextChar == ')' ||
+              nextChar == '}' ||
+              nextChar == ']' ||
+              nextChar == ',' ||
+              nextChar == ';')) {
+        try {
+          await widget.client.dispatchCommand(
+            'editor.typeText',
+            <String, dynamic>{'docId': widget.snapshot.docId, 'text': '$ch$closer'},
+          );
+          await widget.client.dispatchCommand(
+            'editor.moveCursor',
+            <String, dynamic>{
+              'docId': widget.snapshot.docId,
+              'direction': 'left',
+              'extend': false,
+            },
+          );
+          await _refreshSnapshot(ensureCaretVisible: true);
+        } catch (err) {
+          widget.onStatusMessage?.call('editor.typeText failed: $err');
+        }
+        return;
+      }
+    }
+
+    await _dispatchAndRefresh(
+      'editor.typeText',
+      <String, dynamic>{'docId': widget.snapshot.docId, 'text': ch},
+    );
+  }
+
   Future<void> _copySelection({required bool cut}) async {
     try {
       final dynamic res = await widget.client.dispatchCommand(
@@ -371,10 +478,25 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     final bool shift = HardwareKeyboard.instance.isShiftPressed;
     final bool alt = HardwareKeyboard.instance.isAltPressed;
 
-    // Zero focus traps (AGENTS.md #12): Tab / Shift+Tab always traverse focus,
-    // and Escape dismisses active overlays or exits editor focus cleanly.
+    // Tab / Shift+Tab: indent/unindent code (or accept active completion).
+    // Let Ctrl+Tab bubble up to MachShell's editor-tab switcher.
+    // Escape always dismisses overlays or exits editor focus cleanly (zero focus traps).
     if (key == LogicalKeyboardKey.tab) {
-      return KeyEventResult.ignored;
+      if (ctrl || alt) {
+        return KeyEventResult.ignored;
+      }
+      if (widget.completionOpen && !shift) {
+        widget.onCompletionAccept?.call();
+        return KeyEventResult.handled;
+      }
+      _dispatchAndRefresh(
+        'editor.indent',
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          'direction': shift ? 'unindent' : 'indent',
+        },
+      );
+      return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
       if (widget.completionOpen) {
@@ -434,19 +556,22 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
-    // Undo / Redo / Save / IntelliJ & Eclipse power-editing
+    // Undo / Redo / Save / Format / IntelliJ, VS Code, macOS & Eclipse power-editing
     final bool isEclipse = widget.keymapPreset == 'eclipse';
+    final bool isVSCode = widget.keymapPreset == 'vscode';
     if (ctrl && !alt && key == LogicalKeyboardKey.keyZ) {
       _dispatchAndRefresh(shift ? 'edit.redo' : 'edit.undo', const <String, dynamic>{});
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyS) {
-      _dispatchAndRefresh(
-        'doc.save',
-        <String, dynamic>{'docId': widget.snapshot.docId},
-        ensureCaretVisible: false,
-      );
-      widget.onStatusMessage?.call('Saved ${widget.snapshot.path}');
+      _saveActiveDocument();
+      return KeyEventResult.handled;
+    }
+    // Reformat Code: Ctrl+Alt+L (IntelliJ/macOS), Alt+Shift+F (VS Code), Ctrl+Shift+F (Eclipse)
+    if ((ctrl && alt && !shift && key == LogicalKeyboardKey.keyL) ||
+        (!ctrl && alt && shift && key == LogicalKeyboardKey.keyF) ||
+        (isEclipse && ctrl && shift && !alt && key == LogicalKeyboardKey.keyF)) {
+      _formatActiveDocument();
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyD) {
@@ -457,9 +582,17 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyY) {
+      final bool redoOnCtrlY = isEclipse || isVSCode;
       _dispatchAndRefresh(
-        isEclipse ? 'edit.redo' : 'editor.deleteLine',
-        isEclipse ? const <String, dynamic>{} : <String, dynamic>{'docId': widget.snapshot.docId},
+        redoOnCtrlY ? 'edit.redo' : 'editor.deleteLine',
+        redoOnCtrlY ? const <String, dynamic>{} : <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (isVSCode && ctrl && shift && !alt && key == LogicalKeyboardKey.keyK) {
+      _dispatchAndRefresh(
+        'editor.deleteLine',
+        <String, dynamic>{'docId': widget.snapshot.docId},
       );
       return KeyEventResult.handled;
     }
@@ -474,7 +607,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       widget.onContextActions?.call();
       return KeyEventResult.handled;
     }
-    if (isEclipse && !ctrl && !alt && !shift && key == LogicalKeyboardKey.f3) {
+    if (((isEclipse && key == LogicalKeyboardKey.f3) ||
+            (isVSCode && key == LogicalKeyboardKey.f12)) &&
+        !ctrl &&
+        !alt &&
+        !shift) {
       final int col =
           widget.snapshot.selections.isNotEmpty ? widget.snapshot.selections.first.headCol : 0;
       _dispatchAndRefresh(
@@ -495,7 +632,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       );
       return KeyEventResult.handled;
     }
-    if (isEclipse && alt && !shift && !ctrl && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+    if ((isEclipse || isVSCode) &&
+        alt &&
+        !shift &&
+        !ctrl &&
+        (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
       _dispatchAndRefresh(
         'editor.moveLine',
         <String, dynamic>{
@@ -511,6 +652,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           key == LogicalKeyboardKey.arrowUp ? 'edit.expandSelection' : 'edit.shrinkSelection',
           <String, dynamic>{'docId': widget.snapshot.docId},
         );
+      } else if (isVSCode && key == LogicalKeyboardKey.arrowDown) {
+        _dispatchAndRefresh(
+          'editor.duplicateLine',
+          <String, dynamic>{'docId': widget.snapshot.docId},
+        );
       } else {
         _dispatchAndRefresh(
           'editor.moveLine',
@@ -524,7 +670,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
 
     // Extend / Shrink selection, Fold, Go to Declaration/Implementation, Breakpoint, Multi-cursor
-    if (!isEclipse && ctrl && !alt && key == LogicalKeyboardKey.keyW) {
+    if (!isEclipse && !isVSCode && ctrl && !alt && key == LogicalKeyboardKey.keyW) {
       _dispatchAndRefresh(
         shift ? 'edit.shrinkSelection' : 'edit.expandSelection',
         <String, dynamic>{'docId': widget.snapshot.docId},
@@ -532,11 +678,15 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && key == LogicalKeyboardKey.period) {
-      _dispatchAndRefresh(
-        'editor.toggleFold',
-        <String, dynamic>{'docId': widget.snapshot.docId, 'line': widget.snapshot.activeLine},
-        ensureCaretVisible: false,
-      );
+      if (isVSCode) {
+        widget.onContextActions?.call();
+      } else {
+        _dispatchAndRefresh(
+          'editor.toggleFold',
+          <String, dynamic>{'docId': widget.snapshot.docId, 'line': widget.snapshot.activeLine},
+          ensureCaretVisible: false,
+        );
+      }
       return KeyEventResult.handled;
     }
     if (ctrl && !shift && key == LogicalKeyboardKey.keyB) {
@@ -619,11 +769,21 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
-    // Smart Enter (preserves leading whitespace + block indent)
+    // Smart Enter (preserves leading whitespace + brace splitting; Shift+Enter / Ctrl+Enter
+    // starts new line below; Ctrl+Alt+Enter / Ctrl+Shift+Enter opens new line above).
     if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      String mode = 'inline';
+      if ((ctrl && alt) || (ctrl && shift)) {
+        mode = 'above';
+      } else if (shift || ctrl) {
+        mode = 'below';
+      }
       _dispatchAndRefresh(
         'editor.newlineIndent',
-        <String, dynamic>{'docId': widget.snapshot.docId},
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          if (mode != 'inline') 'mode': mode,
+        },
       );
       return KeyEventResult.handled;
     }
@@ -665,10 +825,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     if (!ctrl && !alt && ch != null && ch.isNotEmpty && _composingText.isEmpty) {
       final int code = ch.codeUnitAt(0);
       if (code >= 0x20 && code != 0x7f) {
-        _dispatchAndRefresh(
-          'editor.typeText',
-          <String, dynamic>{'docId': widget.snapshot.docId, 'text': ch},
-        );
+        _handleTypedCharacter(ch);
         return KeyEventResult.handled;
       }
     }

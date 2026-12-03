@@ -75,6 +75,8 @@ func Items() []Item {
 		{ID: "editor.toggleComment", Menu: "Edit", MenuPath: []string{"Edit", "Comment with Line Comment"}, Label: "Comment with Line Comment", DefaultShortcut: "Ctrl+/", ExpectedReach: ReachEngine},
 		{ID: "editor.moveLine", Menu: "Edit", MenuPath: []string{"Edit", "Move Line Up/Down"}, Label: "Move Line Up/Down", DefaultShortcut: "Alt+Shift+Up", ExpectedReach: ReachEngine},
 		{ID: "editor.newlineIndent", Menu: "Edit", MenuPath: []string{"Edit", "Smart Newline & Auto-Indent"}, Label: "Smart Newline & Auto-Indent", DefaultShortcut: "Enter", ExpectedReach: ReachEngine},
+		{ID: "editor.indent", Menu: "Edit", MenuPath: []string{"Edit", "Indent / Unindent Selection"}, Label: "Indent / Unindent Selection", DefaultShortcut: "Tab", ExpectedReach: ReachEngine},
+		{ID: "editor.format", Menu: "Code", MenuPath: []string{"Code", "Reformat Code"}, Label: "Reformat Code", DefaultShortcut: "Ctrl+Alt+L", ExpectedReach: ReachEngine},
 		{ID: "editor.moveCursor", Menu: "Edit", MenuPath: []string{"Edit", "Move Caret(s)"}, Label: "Move Caret(s)", ExpectedReach: ReachEngine},
 		{ID: "editor.setSelections", Menu: "Edit", MenuPath: []string{"Edit", "Set Selections"}, Label: "Set Selections", ExpectedReach: ReachEngine},
 		{ID: "editor.addCursor", Menu: "Edit", MenuPath: []string{"Edit", "Add Caret"}, Label: "Add Caret", DefaultShortcut: "Alt+Click", ExpectedReach: ReachEngine},

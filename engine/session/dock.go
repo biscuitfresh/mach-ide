@@ -28,7 +28,7 @@ func DefaultDockLayout() DockLayout {
 		ShowFlutterInspector: true,
 		LeftWidth:            250,
 		RightWidth:           240,
-		BottomHeight:         130,
+		BottomHeight:         210,
 		EditorSplitMode:      "single",
 		DetachedPanels:       []string{},
 	}

@@ -1,8 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/format"
 	"sort"
 	"strings"
 	"time"
@@ -433,14 +435,18 @@ func registerEditorPowerEditingCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "editor.newlineIndent",
-		Summary:     "Insert newline with automatic indentation preserving leading whitespace and block indent (Enter)",
-		ParamSchema: `{"docId": "string"}`,
+		Summary:     "Insert newline with automatic indentation, smart brace splitting, or open-line below/above (Enter / Shift+Enter)",
+		ParamSchema: `{"docId": "string", "mode": "optional inline|below|above"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				DocID string `json:"docId"`
+				Mode  string `json:"mode"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
+			}
+			if p.Mode != "" && p.Mode != "inline" && p.Mode != "below" && p.Mode != "above" {
+				return nil, fmt.Errorf("%w: unsupported newline mode %q", ErrInvalidParams, p.Mode)
 			}
 			s.mu.Lock()
 			before, ok := s.docs[doc.DocID(p.DocID)]
@@ -450,6 +456,55 @@ func registerEditorPowerEditingCommands(reg *CommandRegistry) {
 			}
 			sels := activeOrDefaultSelections(before)
 			tabSize := s.prefs.TabSize
+			if tabSize < 1 || tabSize > 8 {
+				tabSize = 4
+			}
+			indentUnitFor := func(baseIndent string) string {
+				if before.Language == doc.LangGo && (baseIndent == "" || strings.HasPrefix(baseIndent, "\t")) {
+					return "\t"
+				}
+				return strings.Repeat(" ", tabSize)
+			}
+
+			// Open a new line below (Shift+Enter) or above (Ctrl+Alt+Enter) without splitting the current line.
+			if p.Mode == "below" || p.Mode == "above" {
+				lc, _ := before.Rope.ByteToLineCol(clampInt(sels[0].HeadOffset, 0, before.Rope.ByteLen()))
+				lt, _ := before.Rope.LineText(lc.Line)
+				baseIndent := lt[:leadingWhitespaceLen(lt)]
+				lStart, lEnd := lineByteBounds(before.Rope, lc.Line, false)
+				var nextRope text.Rope
+				var insertAt, insertedLen, nextCaret int
+				var err error
+				if p.Mode == "below" {
+					indent := baseIndent
+					trimmed := strings.TrimSpace(lt)
+					if strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, "(") || strings.HasSuffix(trimmed, "[") || strings.HasSuffix(trimmed, ":") {
+						indent += indentUnitFor(baseIndent)
+					}
+					ins := "\n" + indent
+					insertAt = lEnd
+					insertedLen = len(ins)
+					nextCaret = lEnd + len(ins)
+					nextRope, err = before.Rope.Insert(insertAt, ins)
+				} else {
+					ins := baseIndent + "\n"
+					insertAt = lStart
+					insertedLen = len(ins)
+					nextCaret = lStart + len(baseIndent)
+					nextRope, err = before.Rope.Insert(insertAt, ins)
+				}
+				if err != nil {
+					s.mu.Unlock()
+					return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+				}
+				after := before.RebaseAfterEdit(nextRope, insertAt, 0, insertedLen)
+				after.Selections = []doc.Selection{{AnchorOffset: nextCaret, HeadOffset: nextCaret}}
+				s.commitEditLocked(before, after, "Newline", insertAt, 0, insertedLen)
+				s.mu.Unlock()
+				s.postEditSync(after)
+				return map[string]any{"docId": after.ID, "revision": after.Revision, "selections": after.Selections}, nil
+			}
+
 			// Compute indent from primary caret's line.
 			primaryLo := min(sels[0].AnchorOffset, sels[0].HeadOffset)
 			lc, _ := before.Rope.ByteToLineCol(primaryLo)
@@ -458,14 +513,39 @@ func registerEditorPowerEditingCommands(reg *CommandRegistry) {
 			if indentLen > lc.Col {
 				indentLen = lc.Col
 			}
-			indent := lt[:indentLen]
-			beforeCaret := strings.TrimSpace(lt[:min(lc.Col, len(lt))])
-			if strings.HasSuffix(beforeCaret, "{") || strings.HasSuffix(beforeCaret, "(") || strings.HasSuffix(beforeCaret, ":") {
-				if before.Language == doc.LangGo && (indent == "" || strings.HasPrefix(indent, "\t")) {
-					indent += "\t"
-				} else {
-					indent += strings.Repeat(" ", tabSize)
+			baseIndent := lt[:indentLen]
+			extraIndent := indentUnitFor(baseIndent)
+
+			// Smart split between adjacent matching pairs: {|}, (|), [|]
+			if len(sels) == 1 && sels[0].AnchorOffset == sels[0].HeadOffset {
+				col := min(lc.Col, len(lt))
+				if col > 0 && col < len(lt) {
+					prevCh := lt[col-1]
+					nextCh := lt[col]
+					if (prevCh == '{' && nextCh == '}') ||
+						(prevCh == '(' && nextCh == ')') ||
+						(prevCh == '[' && nextCh == ']') {
+						ins := "\n" + baseIndent + extraIndent + "\n" + baseIndent
+						nextRope, err := before.Rope.Insert(primaryLo, ins)
+						if err != nil {
+							s.mu.Unlock()
+							return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+						}
+						after := before.RebaseAfterEdit(nextRope, primaryLo, 0, len(ins))
+						caret := primaryLo + 1 + len(baseIndent) + len(extraIndent)
+						after.Selections = []doc.Selection{{AnchorOffset: caret, HeadOffset: caret}}
+						s.commitEditLocked(before, after, "Newline", primaryLo, 0, len(ins))
+						s.mu.Unlock()
+						s.postEditSync(after)
+						return map[string]any{"docId": after.ID, "revision": after.Revision, "selections": after.Selections}, nil
+					}
 				}
+			}
+
+			indent := baseIndent
+			beforeCaret := strings.TrimSpace(lt[:min(lc.Col, len(lt))])
+			if strings.HasSuffix(beforeCaret, "{") || strings.HasSuffix(beforeCaret, "(") || strings.HasSuffix(beforeCaret, "[") || strings.HasSuffix(beforeCaret, ":") {
+				indent += extraIndent
 			}
 
 			insertText := "\n" + indent
@@ -489,6 +569,247 @@ func registerEditorPowerEditingCommands(reg *CommandRegistry) {
 			return map[string]any{"docId": after.ID, "revision": after.Revision, "selections": after.Selections}, nil
 		},
 	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.indent",
+		Summary:     "Indent or unindent the active caret(s) or selected line(s) (Tab / Shift+Tab)",
+		ParamSchema: `{"docId": "string", "direction": "optional indent|unindent"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID     string `json:"docId"`
+				Direction string `json:"direction"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			dir := p.Direction
+			if dir == "" {
+				dir = "indent"
+			}
+			if dir != "indent" && dir != "unindent" {
+				return nil, fmt.Errorf("%w: direction must be \"indent\" or \"unindent\"", ErrInvalidParams)
+			}
+			s.mu.Lock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			sels := activeOrDefaultSelections(before)
+			tabSize := s.prefs.TabSize
+			if tabSize < 1 || tabSize > 8 {
+				tabSize = 4
+			}
+			indentUnit := strings.Repeat(" ", tabSize)
+			if before.Language == doc.LangGo {
+				indentUnit = "\t"
+			}
+
+			// Collapsed caret(s) + Tab: insert indentUnit directly at each caret.
+			allCollapsed := true
+			for _, sel := range sels {
+				if sel.AnchorOffset != sel.HeadOffset {
+					allCollapsed = false
+					break
+				}
+			}
+			if dir == "indent" && allCollapsed {
+				after, singleEdit, err := applyMultiCursorReplace(before, sels, indentUnit)
+				if err != nil {
+					s.mu.Unlock()
+					return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+				}
+				if singleEdit.valid {
+					s.commitEditLocked(before, after, "Indent", singleEdit.start, singleEdit.deleted, singleEdit.inserted)
+				} else {
+					s.docs[before.ID] = after
+					s.rebuildSyntaxTreeLocked(after)
+					s.history.Push(ops.Transaction{
+						Label: "Indent",
+						Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+					})
+				}
+				s.mu.Unlock()
+				s.postEditSync(after)
+				return map[string]any{"docId": after.ID, "revision": after.Revision, "selections": after.Selections}, nil
+			}
+
+			// Line-wise indent (non-empty selection) or unindent (Shift+Tab on current/selected lines).
+			lines := selectedLineSet(before)
+			if len(lines) == 0 {
+				s.mu.Unlock()
+				return map[string]any{"docId": before.ID, "revision": before.Revision, "selections": sels}, nil
+			}
+			// Record original line/col for every selection endpoint before line edits.
+			type selLC struct {
+				aLine, aCol int
+				hLine, hCol int
+			}
+			origSels := make([]selLC, len(sels))
+			for i, sel := range sels {
+				aLC, _ := before.Rope.ByteToLineCol(clampInt(sel.AnchorOffset, 0, before.Rope.ByteLen()))
+				hLC, _ := before.Rope.ByteToLineCol(clampInt(sel.HeadOffset, 0, before.Rope.ByteLen()))
+				origSels[i] = selLC{aLine: aLC.Line, aCol: aLC.Col, hLine: hLC.Line, hCol: hLC.Col}
+			}
+
+			deltas := make(map[int]int, len(lines))
+			curRope := before.Rope
+			changed := false
+			for i := len(lines) - 1; i >= 0; i-- {
+				ln := lines[i]
+				lt, err := curRope.LineText(ln)
+				if err != nil {
+					continue
+				}
+				lStart, _ := curRope.LineColToByte(text.LineCol{Line: ln, Col: 0})
+				if dir == "indent" {
+					if len(lines) > 1 && strings.TrimSpace(lt) == "" {
+						continue
+					}
+					next, iErr := curRope.Insert(lStart, indentUnit)
+					if iErr == nil {
+						curRope = next
+						deltas[ln] = len(indentUnit)
+						changed = true
+					}
+				} else {
+					removeN := 0
+					if strings.HasPrefix(lt, "\t") {
+						removeN = 1
+					} else {
+						for removeN < len(lt) && removeN < tabSize && lt[removeN] == ' ' {
+							removeN++
+						}
+					}
+					if removeN > 0 {
+						next, dErr := curRope.Delete(lStart, lStart+removeN)
+						if dErr == nil {
+							curRope = next
+							deltas[ln] = -removeN
+							changed = true
+						}
+					}
+				}
+			}
+
+			if !changed {
+				s.mu.Unlock()
+				return map[string]any{"docId": before.ID, "revision": before.Revision, "selections": sels}, nil
+			}
+
+			after := before.RebaseAfterEdit(curRope, 0, before.Rope.ByteLen(), curRope.ByteLen())
+			nextSels := make([]doc.Selection, len(origSels))
+			for i, o := range origSels {
+				aCol := max(0, o.aCol+deltas[o.aLine])
+				hCol := max(0, o.hCol+deltas[o.hLine])
+				nextSels[i] = doc.Selection{
+					AnchorOffset: clampLineColToByte(curRope, o.aLine, aCol),
+					HeadOffset:   clampLineColToByte(curRope, o.hLine, hCol),
+				}
+			}
+			after.Selections = nextSels
+			label := "Indent"
+			if dir == "unindent" {
+				label = "Unindent"
+			}
+			s.docs[before.ID] = after
+			s.rebuildSyntaxTreeLocked(after)
+			s.history.Push(ops.Transaction{
+				Label: label,
+				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			s.mu.Unlock()
+			s.postEditSync(after)
+			return map[string]any{"docId": after.ID, "revision": after.Revision, "selections": after.Selections}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.format",
+		Summary:     "Format an open buffer in-process (gofmt for Go, pretty-print for JSON) as one undoable transaction",
+		ParamSchema: `{"docId": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			origSrc := before.Rope.String()
+			lang := before.Language
+			s.mu.Unlock()
+
+			formattedSrc, changed, err := formatSourceForLanguage(lang, origSrc)
+			if err != nil {
+				return nil, fmt.Errorf("%w: format failed: %v", ErrInvalidParams, err)
+			}
+			if !changed {
+				return map[string]any{
+					"docId":      before.ID,
+					"revision":   before.Revision,
+					"changed":    false,
+					"selections": activeOrDefaultSelections(before),
+				}, nil
+			}
+			nextRope, err := text.NewRope(formattedSrc)
+			if err != nil {
+				return nil, err
+			}
+
+			s.mu.Lock()
+			cur, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			sels := activeOrDefaultSelections(cur)
+			origLC, _ := cur.Rope.ByteToLineCol(sels[0].HeadOffset)
+			after := cur.RebaseAfterEdit(nextRope, 0, cur.Rope.ByteLen(), nextRope.ByteLen())
+			caret := clampLineColToByte(nextRope, origLC.Line, origLC.Col)
+			after.Selections = []doc.Selection{{AnchorOffset: caret, HeadOffset: caret}}
+			s.docs[cur.ID] = after
+			s.rebuildSyntaxTreeLocked(after)
+			s.history.Push(ops.Transaction{
+				Label: "Format Document",
+				Steps: []ops.BufferStep{{DocID: cur.ID, Before: cur, After: after}},
+			})
+			s.mu.Unlock()
+			s.postEditSync(after)
+			return map[string]any{
+				"docId":      after.ID,
+				"revision":   after.Revision,
+				"changed":    true,
+				"selections": after.Selections,
+			}, nil
+		},
+	})
+}
+
+func formatSourceForLanguage(lang doc.LanguageID, src string) (string, bool, error) {
+	switch lang {
+	case doc.LangGo:
+		out, err := format.Source([]byte(src))
+		if err != nil {
+			return src, false, err
+		}
+		res := string(out)
+		return res, res != src, nil
+	case doc.LangJSON:
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, []byte(src), "", "  "); err != nil {
+			return src, false, err
+		}
+		res := buf.String() + "\n"
+		return res, res != src, nil
+	default:
+		return src, false, nil
+	}
 }
 
 func runMultiCursorDelete(

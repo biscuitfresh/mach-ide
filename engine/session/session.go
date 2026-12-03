@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/format"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -666,7 +667,40 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, ErrUnknownDoc
 			}
 			hotReloadEnabled := s.prefs.HotReloadOnSave
+			formatOnSave := s.prefs.FormatOnSave
 			s.mu.Unlock()
+
+			formatted := false
+			var formatErrMsg string
+			if formatOnSave && snap.Language == doc.LangGo {
+				origSrc := snap.Rope.String()
+				if fmtBytes, fmtErr := format.Source([]byte(origSrc)); fmtErr != nil {
+					formatErrMsg = fmtErr.Error()
+				} else if fmtStr := string(fmtBytes); fmtStr != origSrc {
+					if nextRope, rErr := text.NewRope(fmtStr); rErr == nil {
+						s.mu.Lock()
+						if cur, exists := s.docs[snap.ID]; exists && cur.Revision == snap.Revision {
+							sels := activeOrDefaultSelections(cur)
+							origLC, _ := cur.Rope.ByteToLineCol(sels[0].HeadOffset)
+							after := cur.RebaseAfterEdit(nextRope, 0, cur.Rope.ByteLen(), nextRope.ByteLen())
+							caret := clampLineColToByte(nextRope, origLC.Line, origLC.Col)
+							after.Selections = []doc.Selection{{AnchorOffset: caret, HeadOffset: caret}}
+							s.docs[cur.ID] = after
+							s.rebuildSyntaxTreeLocked(after)
+							s.history.Push(ops.Transaction{
+								Label: "Format on Save",
+								Steps: []ops.BufferStep{{DocID: cur.ID, Before: cur, After: after}},
+							})
+							snap = after
+							formatted = true
+						}
+						s.mu.Unlock()
+						if formatted {
+							s.syncDocToLSP(snap)
+						}
+					}
+				}
+			}
 
 			rec, err := s.fsys.WriteFileAtomic(snap.Path, []byte(snap.Rope.String()), "doc.save")
 			if err != nil {
@@ -696,11 +730,17 @@ func NewDefaultRegistry() *CommandRegistry {
 				}
 			}
 
-			return map[string]any{
+			res := map[string]any{
 				"historyRecord":      rec,
+				"formatted":          formatted,
+				"revision":           snap.Revision,
 				"triggeredHotReload": triggeredHotReload,
 				"hotReloadReport":    reloadReport,
-			}, nil
+			}
+			if formatErrMsg != "" {
+				res["formatError"] = formatErrMsg
+			}
+			return res, nil
 		},
 	})
 
@@ -1186,7 +1226,7 @@ func NewDefaultRegistry() *CommandRegistry {
 		Summary:     "Validate and apply updated Preferences immediately",
 		ParamSchema: `{"preferences": "Preferences"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
-			var next Preferences
+			next := Preferences{FormatOnSave: true}
 			if err := decodeStrict(raw, &next); err != nil {
 				return nil, err
 			}

@@ -15,6 +15,7 @@ import 'folder_picker_dialog.dart';
 import 'keymap_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
+import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
@@ -62,6 +63,11 @@ class MachShellState extends State<MachShell> {
   List<Map<String, dynamic>> _gitCommits = const <Map<String, dynamic>>[];
   String _gitSummary = 'Git: click GIT to inspect branch, changed files, and 3-way conflicts';
   String _terminalSessionId = '';
+  String _terminalShell = 'sh';
+  String _terminalWorkingDir = '';
+  bool _terminalRunning = true;
+  int _terminalClearSince = 0;
+  final List<String> _terminalHistory = <String>[];
   List<Map<String, dynamic>> _terminalLines = const <Map<String, dynamic>>[];
   Timer? _terminalPollTimer;
   final TextEditingController _terminalInputController = TextEditingController();
@@ -449,6 +455,11 @@ class MachShellState extends State<MachShell> {
     }
     setState(() {
       _activeWorkspaceDir = rootDir;
+      _terminalPollTimer?.cancel();
+      _terminalSessionId = '';
+      _terminalLines = const <Map<String, dynamic>>[];
+      _terminalClearSince = 0;
+      _terminalWorkingDir = rootDir;
       _openTabs.clear();
       _selectedTreePath = '';
       _expandedDirs
@@ -1545,6 +1556,12 @@ class MachShellState extends State<MachShell> {
               _invokeCommand('navigate.searchEverywhere'),
           const SingleActivator(LogicalKeyboardKey.keyL, control: true, shift: true): () =>
               _invokeCommand('window.openKeymap'),
+          const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
+              _closeTab(_activeSnapshot.docId),
+        },
+        if (_keymapProfile?.preset == 'vscode') ...<ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () =>
+              _invokeCommand('navigate.searchEverywhere'),
           const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
               _closeTab(_activeSnapshot.docId),
         },
@@ -2949,16 +2966,26 @@ class MachShellState extends State<MachShell> {
         );
         if (!mounted) return;
         if (opened is Map<String, dynamic>) {
-          _terminalSessionId = (opened['sessionId'] as String?) ?? '';
+          setState(() {
+            _terminalSessionId = (opened['sessionId'] as String?) ?? '';
+            _terminalShell = (opened['shell'] as String?) ?? 'sh';
+            _terminalWorkingDir =
+                (opened['workingDir'] as String?) ?? (_currentWorkspaceDir ?? '');
+            _terminalRunning = (opened['running'] as bool?) ?? true;
+            _terminalClearSince = 0;
+          });
         }
       }
       await _pollTerminalOutput();
       _terminalPollTimer?.cancel();
       if (_terminalSessionId.isNotEmpty && widget.client.isConnectedToDaemon) {
         _terminalPollTimer = Timer.periodic(
-          const Duration(milliseconds: 500),
+          const Duration(milliseconds: 250),
           (_) => _pollTerminalOutput(),
         );
+      }
+      if (mounted) {
+        _terminalInputFocus.requestFocus();
       }
     } catch (err) {
       if (mounted) {
@@ -2967,16 +2994,71 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _restartTerminalSession() async {
+    final String prevId = _terminalSessionId;
+    _terminalPollTimer?.cancel();
+    setState(() {
+      _terminalSessionId = '';
+      _terminalLines = const <Map<String, dynamic>>[];
+      _terminalClearSince = 0;
+    });
+    if (prevId.isNotEmpty) {
+      try {
+        await widget.client.dispatchCommand(
+          'terminal.close',
+          <String, dynamic>{'sessionId': prevId},
+        );
+      } catch (_) {}
+    }
+    await _openOrRefreshTerminal();
+  }
+
+  void _clearTerminalScreen() {
+    int nextSince = _terminalClearSince;
+    for (final Map<String, dynamic> ln in _terminalLines) {
+      final int idx = (ln['index'] as num?)?.toInt() ?? 0;
+      if (idx + 1 > nextSince) {
+        nextSince = idx + 1;
+      }
+    }
+    setState(() {
+      _terminalClearSince = nextSince;
+      _terminalLines = const <Map<String, dynamic>>[];
+    });
+  }
+
+  Future<void> _interruptTerminal() async {
+    _terminalInputController.clear();
+    if (_terminalSessionId.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'terminal.write',
+        <String, dynamic>{'sessionId': _terminalSessionId, 'input': '\x03'},
+      );
+      await _pollTerminalOutput();
+    } catch (_) {}
+  }
+
   Future<void> _pollTerminalOutput() async {
     if (_terminalSessionId.isEmpty) return;
     try {
       final dynamic raw = await widget.client.dispatchCommand(
         'terminal.read',
-        <String, dynamic>{'sessionId': _terminalSessionId, 'since': 0},
+        <String, dynamic>{
+          'sessionId': _terminalSessionId,
+          'since': _terminalClearSince,
+        },
       );
       if (!mounted || raw is! Map<String, dynamic>) return;
+      final Map<String, dynamic>? info = raw['info'] as Map<String, dynamic>?;
       final List<dynamic> lines = raw['lines'] as List<dynamic>? ?? const <dynamic>[];
       setState(() {
+        if (info != null) {
+          _terminalShell = (info['shell'] as String?) ?? _terminalShell;
+          final String wd = (info['workingDir'] as String?) ?? '';
+          if (wd.isNotEmpty) _terminalWorkingDir = wd;
+          _terminalRunning = (info['running'] as bool?) ?? _terminalRunning;
+        }
         _terminalLines = lines.whereType<Map<String, dynamic>>().toList(growable: false);
       });
     } catch (_) {}
@@ -2984,8 +3066,22 @@ class MachShellState extends State<MachShell> {
 
   Future<void> _submitTerminalCommand() async {
     final String cmd = _terminalInputController.text.trim();
-    if (cmd.isEmpty || _terminalSessionId.isEmpty) return;
+    if (cmd.isEmpty) return;
     _terminalInputController.clear();
+    if (_terminalHistory.isEmpty || _terminalHistory.last != cmd) {
+      _terminalHistory.add(cmd);
+      if (_terminalHistory.length > 200) {
+        _terminalHistory.removeAt(0);
+      }
+    }
+    if (cmd == 'clear' || cmd == 'cls') {
+      _clearTerminalScreen();
+      return;
+    }
+    if (_terminalSessionId.isEmpty || !_terminalRunning) {
+      await _restartTerminalSession();
+    }
+    if (_terminalSessionId.isEmpty) return;
     try {
       await widget.client.dispatchCommand(
         'terminal.write',
@@ -3517,6 +3613,45 @@ class MachShellState extends State<MachShell> {
                   onPressed: _openCommitDialog,
                 ),
               ],
+              if (_bottomTab == 'terminal') ...<Widget>[
+                InkWell(
+                  onTap: _submitTerminalCommand,
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(
+                      'Run',
+                      style: TextStyle(
+                        color: tokens.accent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Clear Terminal (Ctrl+L)',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.delete_sweep_outlined, size: 15, color: tokens.textSecondary),
+                  onPressed: _clearTerminalScreen,
+                ),
+                IconButton(
+                  tooltip: 'Restart Shell Session',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
+                  onPressed: _restartTerminalSession,
+                ),
+              ],
               if (_bottomTab == 'debug') ...<Widget>[
                 IconButton(
                   tooltip: 'Debug Go Target (Delve)',
@@ -3782,109 +3917,20 @@ class MachShellState extends State<MachShell> {
       );
     }
     if (_bottomTab == 'terminal') {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Expanded(
-            child: ListView.builder(
-              reverse: true,
-              itemCount: _terminalLines.length,
-              itemBuilder: (BuildContext ctx, int idx) {
-                final Map<String, dynamic> ln =
-                    _terminalLines[_terminalLines.length - 1 - idx];
-                final String txt = (ln['text'] as String?) ?? '';
-                final List<Map<String, dynamic>> links =
-                    (ln['stackLinks'] as List<dynamic>? ?? const <dynamic>[])
-                        .whereType<Map<String, dynamic>>()
-                        .toList(growable: false);
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 1),
-                  child: Row(
-                    children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          txt,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: ln['stream'] == 'stderr' ? tokens.errorRed : tokens.textPrimary,
-                            fontFamily: 'monospace',
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-                      for (final Map<String, dynamic> lk in links) ...<Widget>[
-                        const SizedBox(width: 8),
-                        InkWell(
-                          onTap: () => _openTerminalStackLink(lk),
-                          child: Text(
-                            '↗ ${lk['path']}:${lk['line']}',
-                            style: TextStyle(
-                              color: tokens.accent,
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                              decoration: TextDecoration.underline,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            decoration: BoxDecoration(
-              color: tokens.canvasBg,
-              borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-              border: Border.all(color: tokens.borderSubtle),
-            ),
-            child: Row(
-              children: <Widget>[
-                Text(
-                  '\$ ',
-                  style: TextStyle(
-                    color: tokens.runGreen,
-                    fontFamily: 'monospace',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                Expanded(
-                  child: EditableText(
-                    controller: _terminalInputController,
-                    focusNode: _terminalInputFocus,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                    ),
-                    cursorColor: tokens.accent,
-                    backgroundCursorColor: tokens.selectionBg,
-                    onSubmitted: (_) => _submitTerminalCommand(),
-                  ),
-                ),
-                InkWell(
-                  onTap: _submitTerminalCommand,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Text(
-                      'Run',
-                      style: TextStyle(
-                        color: tokens.accent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+      return MachTerminalPanel(
+        lines: _terminalLines,
+        inputController: _terminalInputController,
+        inputFocusNode: _terminalInputFocus,
+        workingDir: _terminalWorkingDir.isNotEmpty
+            ? _terminalWorkingDir
+            : (_currentWorkspaceDir ?? ''),
+        shellName: _terminalShell,
+        running: _terminalRunning,
+        commandHistory: _terminalHistory,
+        onSubmitCommand: _submitTerminalCommand,
+        onOpenStackLink: _openTerminalStackLink,
+        onClear: _clearTerminalScreen,
+        onInterrupt: _interruptTerminal,
       );
     }
     if (_bottomTab == 'polyglot') {

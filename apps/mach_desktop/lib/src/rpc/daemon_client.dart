@@ -275,7 +275,7 @@ class DockLayoutDto {
     this.showFlutterInspector = true,
     this.leftWidth = 250.0,
     this.rightWidth = 240.0,
-    this.bottomHeight = 130.0,
+    this.bottomHeight = 210.0,
     this.editorSplitMode = 'single',
     this.detachedPanels = const <String>[],
   });
@@ -321,7 +321,7 @@ class DockLayoutDto {
       showFlutterInspector: (json['showFlutterInspector'] as bool?) ?? true,
       leftWidth: ((json['leftWidth'] as num?)?.toDouble() ?? 250.0).clamp(140.0, 640.0),
       rightWidth: ((json['rightWidth'] as num?)?.toDouble() ?? 240.0).clamp(140.0, 640.0),
-      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 130.0).clamp(80.0, 500.0),
+      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 210.0).clamp(80.0, 500.0),
       editorSplitMode: (json['editorSplitMode'] as String?) == 'vertical' ? 'vertical' : 'single',
       detachedPanels: rawDetached.whereType<String>().toList(growable: false),
     );
@@ -2067,6 +2067,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         return <String, dynamic>{'revision': _revision};
       case 'editor.newlineIndent':
+        final String mode = (params['mode'] as String?) ?? 'inline';
         final (int ln, int col) = _offsetToLineCol(_selections.first.$2);
         final List<String> lines = _buffer.split('\n');
         final String curLine = lines[ln];
@@ -2074,12 +2075,84 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         while (ws < curLine.length && (curLine[ws] == ' ' || curLine[ws] == '\t')) {
           ws++;
         }
+        if (mode == 'below') {
+          String indent = curLine.substring(0, ws);
+          if (curLine.trimRight().endsWith('{') || curLine.trimRight().endsWith('(')) {
+            indent += _activePreviewDoc.endsWith('.go') ? '\t' : '    ';
+          }
+          final int lineEnd = _lineColToOffset(ln, curLine.length);
+          _selections = <(int, int)>[(lineEnd, lineEnd)];
+          _applyMultiReplace('\n$indent');
+          return <String, dynamic>{'revision': _revision};
+        }
+        if (mode == 'above') {
+          final String indent = curLine.substring(0, ws);
+          final int lineStart = _lineColToOffset(ln, 0);
+          _selections = <(int, int)>[(lineStart, lineStart)];
+          _applyMultiReplace('$indent\n');
+          final int caret = lineStart + indent.length;
+          _selections = <(int, int)>[(caret, caret)];
+          return <String, dynamic>{'revision': _revision};
+        }
         String indent = curLine.substring(0, math.min(ws, col));
         if (curLine.substring(0, math.min(col, curLine.length)).trimRight().endsWith('{')) {
-          indent += '    ';
+          indent += _activePreviewDoc.endsWith('.go') ? '\t' : '    ';
         }
         _applyMultiReplace('\n$indent');
         return <String, dynamic>{'revision': _revision};
+      case 'editor.indent':
+        final String dir = (params['direction'] as String?) ?? 'indent';
+        final String unit = _activePreviewDoc.endsWith('.go') ? '\t' : '    ';
+        final bool allCollapsed = _selections.every(((int, int) s) => s.$1 == s.$2);
+        if (dir == 'indent' && allCollapsed) {
+          _applyMultiReplace(unit);
+          return <String, dynamic>{'revision': _revision};
+        }
+        _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+        _redoStack.clear();
+        final List<String> lines = _buffer.split('\n');
+        final (int sLn, _) = _offsetToLineCol(math.min(_selections.first.$1, _selections.first.$2));
+        final (int eLn, _) = _offsetToLineCol(math.max(_selections.first.$1, _selections.first.$2));
+        for (int i = sLn; i <= eLn && i < lines.length; i++) {
+          if (dir == 'indent') {
+            lines[i] = '$unit${lines[i]}';
+          } else {
+            if (lines[i].startsWith('\t')) {
+              lines[i] = lines[i].substring(1);
+            } else {
+              int rm = 0;
+              while (rm < 4 && rm < lines[i].length && lines[i][rm] == ' ') {
+                rm++;
+              }
+              lines[i] = lines[i].substring(rm);
+            }
+          }
+        }
+        _buffer = lines.join('\n');
+        _revision++;
+        _dirty = true;
+        final int clampedCaret = _selections.first.$2.clamp(0, _buffer.length);
+        _selections = <(int, int)>[(clampedCaret, clampedCaret)];
+        return <String, dynamic>{'revision': _revision};
+      case 'editor.format':
+        final String before = _buffer;
+        if (_activePreviewDoc.endsWith('.go')) {
+          final List<String> lines = _buffer.split('\n');
+          for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith('    ')) {
+              lines[i] = '\t${lines[i].substring(4)}';
+            }
+          }
+          _buffer = lines.join('\n');
+        }
+        final bool changed = _buffer != before;
+        if (changed) {
+          _undoStack.add((before, List<(int, int)>.from(_selections)));
+          _redoStack.clear();
+          _revision++;
+          _dirty = true;
+        }
+        return <String, dynamic>{'revision': _revision, 'changed': changed};
       case 'editor.moveCursor':
         final String dir = (params['direction'] as String?) ?? 'right';
         final bool extend = (params['extend'] as bool?) ?? false;
@@ -2117,8 +2190,25 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         return <String, dynamic>{'revision': _revision};
       case 'doc.save':
+        bool formatted = false;
+        if (_activePreviewDoc.endsWith('.go')) {
+          final String before = _buffer;
+          final List<String> lines = _buffer.split('\n');
+          for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith('    ')) {
+              lines[i] = '\t${lines[i].substring(4)}';
+            }
+          }
+          final String next = lines.join('\n');
+          if (next != before) {
+            _undoStack.add((before, List<(int, int)>.from(_selections)));
+            _buffer = next;
+            _revision++;
+            formatted = true;
+          }
+        }
         _dirty = false;
-        return <String, dynamic>{'saved': true};
+        return <String, dynamic>{'saved': true, 'formatted': formatted, 'revision': _revision};
       case 'editor.displaySnapshot':
         final String reqDoc = (params['docId'] as String?) ?? '';
         if (reqDoc.isNotEmpty && reqDoc != _activePreviewDoc && _previewFiles.containsKey(reqDoc)) {

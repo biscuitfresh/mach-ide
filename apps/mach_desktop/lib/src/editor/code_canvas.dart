@@ -51,6 +51,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
     required this.snapshot,
     required this.tokens,
     this.fontSize = 13.5,
+    this.tabSize = 4,
     this.composingText = '',
     this.hasFocus = false,
     this.hoveredGutter,
@@ -60,6 +61,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final EditorDisplaySnapshotDto snapshot;
   final MachTokens tokens;
   final double fontSize;
+  final int tabSize;
   final String composingText;
   final bool hasFocus;
   final GutterHoverHit? hoveredGutter;
@@ -71,6 +73,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       snapshot: snapshot,
       tokens: tokens,
       fontSize: fontSize,
+      tabSize: tabSize,
       composingText: composingText,
       hasFocus: hasFocus,
       hoveredGutter: hoveredGutter,
@@ -87,6 +90,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..snapshot = snapshot
       ..tokens = tokens
       ..fontSize = fontSize
+      ..tabSize = tabSize
       ..composingText = composingText
       ..hasFocus = hasFocus
       ..hoveredGutter = hoveredGutter
@@ -99,6 +103,7 @@ class CodeCanvasRenderBox extends RenderBox {
     required EditorDisplaySnapshotDto snapshot,
     required MachTokens tokens,
     required double fontSize,
+    int tabSize = 4,
     String composingText = '',
     bool hasFocus = false,
     GutterHoverHit? hoveredGutter,
@@ -107,6 +112,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _snapshot = snapshot;
     _tokens = tokens;
     _fontSize = fontSize;
+    _tabSize = tabSize.clamp(1, 8);
     _composingText = composingText;
     _hasFocus = hasFocus;
     _hoveredGutter = hoveredGutter;
@@ -117,6 +123,7 @@ class CodeCanvasRenderBox extends RenderBox {
   late EditorDisplaySnapshotDto _snapshot;
   late MachTokens _tokens;
   late double _fontSize;
+  int _tabSize = 4;
   late String _composingText;
   late bool _hasFocus;
   GutterHoverHit? _hoveredGutter;
@@ -227,6 +234,15 @@ class CodeCanvasRenderBox extends RenderBox {
     if (_fontSize == value) return;
     _fontSize = value;
     _rebuildCachedStyles();
+    markNeedsPaint();
+  }
+
+  int get tabSize => _tabSize;
+  set tabSize(int value) {
+    final int clamped = value.clamp(1, 8);
+    if (_tabSize == clamped) return;
+    _tabSize = clamped;
+    _clearParagraphCaches();
     markNeedsPaint();
   }
 
@@ -343,7 +359,10 @@ class CodeCanvasRenderBox extends RenderBox {
         final int rowByteEnd = row.byteOffsetStart + utf8.encode(row.text).length;
         if (sel.headOffset >= row.byteOffsetStart && sel.headOffset <= rowByteEnd) {
           final int charCol = _byteColToUtf16Index(row.text, sel.headOffset - row.byteOffsetStart);
-          return Offset(codeStartX + charCol * glyphW, topPadding + (i + 1) * rowH);
+          final int visCol = row.text.contains('\t')
+              ? _logicalToVisualCol(row.text, charCol, _tabSize)
+              : charCol;
+          return Offset(codeStartX + visCol * glyphW, topPadding + (i + 1) * rowH);
         }
       }
     }
@@ -377,8 +396,11 @@ class CodeCanvasRenderBox extends RenderBox {
     final DisplayLineDto row = _snapshot.lines[rowIdx];
     final double textStartX = gutterWidth + horizontalPadding;
     final double relX = math.max(0.0, localPosition.dx - textStartX);
-    final int visualCol = (relX / math.max(1.0, charWidth)).round().clamp(0, row.text.length);
-    final int byteInRow = _utf16IndexToByteCol(row.text, visualCol);
+    final double targetVisualCol = relX / math.max(1.0, charWidth);
+    final int utf16Col = row.text.contains('\t')
+        ? _visualToLogicalCol(row.text, targetVisualCol, _tabSize)
+        : targetVisualCol.round().clamp(0, row.text.length);
+    final int byteInRow = _utf16IndexToByteCol(row.text, utf16Col);
     return CanvasHitPosition(
       logicalLine: row.lineNumber - 1,
       col: row.colOffsetStart + byteInRow,
@@ -458,6 +480,7 @@ class CodeCanvasRenderBox extends RenderBox {
       final DisplayLineDto row = _snapshot.lines[i];
       final bool isActive = (row.lineNumber - 1) == _snapshot.activeLine;
       final bool isAscii = _isAscii(row.text);
+      final bool hasTabs = row.text.contains('\t');
       final int rowByteLen = isAscii ? row.text.length : utf8.encode(row.text).length;
       final int rowByteEnd = row.byteOffsetStart + rowByteLen;
 
@@ -485,8 +508,10 @@ class CodeCanvasRenderBox extends RenderBox {
           final int eIdx = isAscii
               ? (overlapEnd - row.byteOffsetStart)
               : _byteColToUtf16Index(row.text, overlapEnd - row.byteOffsetStart);
-          final double leftX = codeStartX + sIdx * glyphW;
-          final double width = math.max(glyphW * 0.5, (eIdx - sIdx) * glyphW);
+          final int sVis = hasTabs ? _logicalToVisualCol(row.text, sIdx, _tabSize) : sIdx;
+          final int eVis = hasTabs ? _logicalToVisualCol(row.text, eIdx, _tabSize) : eIdx;
+          final double leftX = codeStartX + sVis * glyphW;
+          final double width = math.max(glyphW * 0.5, (eVis - sVis) * glyphW);
           canvas.drawRect(
             Rect.fromLTWH(leftX, rowTop, width, rowH),
             selectionPaint,
@@ -605,7 +630,8 @@ class CodeCanvasRenderBox extends RenderBox {
       }
 
       // 6. Syntax-highlighted source line via cached ParagraphBuilder
-      final ui.Paragraph codePara = _getTokenizedLineParagraph(row, isAscii, maxCodeWidth);
+      final ui.Paragraph codePara =
+          _getTokenizedLineParagraph(row, isAscii, hasTabs, maxCodeWidth);
       canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
 
       // 6b. Live diagnostic squiggle underlines (error / warning / info)
@@ -617,13 +643,15 @@ class CodeCanvasRenderBox extends RenderBox {
           final int eIdx = isAscii
               ? math.max(sIdx + 1, dg.endCol.clamp(0, row.text.length))
               : math.max(sIdx + 1, _byteColToUtf16Index(row.text, dg.endCol));
+          final int sVis = hasTabs ? _logicalToVisualCol(row.text, sIdx, _tabSize) : sIdx;
+          final int eVis = hasTabs ? _logicalToVisualCol(row.text, eIdx, _tabSize) : eIdx;
           final Color sqColor = dg.severity == 'error'
               ? _tokens.errorRed
               : (dg.severity == 'warning' ? _tokens.syntaxFunction : _tokens.accent);
           _paintDiagnosticSquiggle(
             canvas,
-            codeStartX + sIdx * glyphW,
-            codeStartX + eIdx * glyphW,
+            codeStartX + sVis * glyphW,
+            codeStartX + eVis * glyphW,
             rowTop + rowH - 2.5,
             sqColor,
           );
@@ -673,7 +701,8 @@ class CodeCanvasRenderBox extends RenderBox {
           final int charCol = isAscii
               ? (sel.headOffset - row.byteOffsetStart)
               : _byteColToUtf16Index(row.text, sel.headOffset - row.byteOffsetStart);
-          final double caretX = codeStartX + charCol * glyphW;
+          final int visCol = hasTabs ? _logicalToVisualCol(row.text, charCol, _tabSize) : charCol;
+          final double caretX = codeStartX + visCol * glyphW;
           canvas.drawRect(
             Rect.fromLTWH(caretX, rowTop + 2.0, _hasFocus ? 2.0 : 1.2, rowH - 4.0),
             caretPaint,
@@ -775,6 +804,7 @@ class CodeCanvasRenderBox extends RenderBox {
   ui.Paragraph _getTokenizedLineParagraph(
     DisplayLineDto row,
     bool isAscii,
+    bool hasTabs,
     double maxWidth,
   ) {
     final String cacheKey = row.tokens.isEmpty
@@ -788,9 +818,20 @@ class CodeCanvasRenderBox extends RenderBox {
 
     final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_codeParagraphStyle);
     final String src = row.text;
+    int visCol = 0;
+    void addSpanText(String chunk) {
+      if (!hasTabs) {
+        pb.addText(chunk);
+        return;
+      }
+      final (String expanded, int nextCol) = _expandTabsSegment(chunk, visCol, _tabSize);
+      visCol = nextCol;
+      pb.addText(expanded);
+    }
+
     if (src.isEmpty || row.tokens.isEmpty) {
       pb.pushStyle(_plainStyle);
-      pb.addText(src);
+      addSpanText(src);
     } else {
       int cursor = 0;
       for (final TokenSpanDto tok in row.tokens) {
@@ -800,19 +841,19 @@ class CodeCanvasRenderBox extends RenderBox {
             .clamp(s, src.length);
         if (s > cursor) {
           pb.pushStyle(_plainStyle);
-          pb.addText(src.substring(cursor, s));
+          addSpanText(src.substring(cursor, s));
           pb.pop();
         }
         if (e > s) {
           pb.pushStyle(_tokenStyles[tok.kind] ?? _plainStyle);
-          pb.addText(src.substring(s, e));
+          addSpanText(src.substring(s, e));
           pb.pop();
         }
         cursor = e;
       }
       if (cursor < src.length) {
         pb.pushStyle(_plainStyle);
-        pb.addText(src.substring(cursor));
+        addSpanText(src.substring(cursor));
         pb.pop();
       }
     }
@@ -823,6 +864,51 @@ class CodeCanvasRenderBox extends RenderBox {
       _codeParaCache.remove(oldest)?.dispose();
     }
     return built;
+  }
+
+  static int _logicalToVisualCol(String s, int utf16Index, int tabSize) {
+    final int end = utf16Index.clamp(0, s.length);
+    int col = 0;
+    for (int i = 0; i < end; i++) {
+      if (s.codeUnitAt(i) == 0x09) {
+        col += tabSize - (col % tabSize);
+      } else {
+        col += 1;
+      }
+    }
+    return col;
+  }
+
+  static int _visualToLogicalCol(String s, double targetVisualCol, int tabSize) {
+    int col = 0;
+    for (int i = 0; i < s.length; i++) {
+      final int adv = s.codeUnitAt(i) == 0x09 ? (tabSize - (col % tabSize)) : 1;
+      if (targetVisualCol < col + adv * 0.5) {
+        return i;
+      }
+      col += adv;
+    }
+    return s.length;
+  }
+
+  static (String, int) _expandTabsSegment(String chunk, int startCol, int tabSize) {
+    if (!chunk.contains('\t')) {
+      return (chunk, startCol + chunk.length);
+    }
+    final StringBuffer sb = StringBuffer();
+    int col = startCol;
+    for (int i = 0; i < chunk.length; i++) {
+      final int cu = chunk.codeUnitAt(i);
+      if (cu == 0x09) {
+        final int spaces = tabSize - (col % tabSize);
+        sb.write(' ' * spaces);
+        col += spaces;
+      } else {
+        sb.writeCharCode(cu);
+        col += 1;
+      }
+    }
+    return (sb.toString(), col);
   }
 
   static bool _isAscii(String s) {

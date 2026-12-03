@@ -87,6 +87,9 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"parentDir": "/tmp", "name": "bad/name", "template": "go-cli"}`),
 		json.RawMessage(`{"action": "explode", "path": ""}`),
 		json.RawMessage(`{"dir": "/nonexistent/\u0000/dir", "showHidden": true}`),
+		json.RawMessage(`{"docId": "scratch.go", "direction": "sideways"}`),
+		json.RawMessage(`{"docId": "scratch.go", "mode": "quantum"}`),
+		json.RawMessage(`{"docId": "../../etc/passwd", "direction": "unindent"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

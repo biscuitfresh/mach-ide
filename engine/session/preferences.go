@@ -16,6 +16,7 @@ type Preferences struct {
 	EditorFontSize   int     `json:"editorFontSize"`   // 10..32 pt
 	TabSize          int     `json:"tabSize"`          // 1..8 spaces
 	SoftWrapColumn   int     `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
+	FormatOnSave     bool    `json:"formatOnSave"`     // formats Go buffers with gofmt on doc.save
 	HotReloadOnSave  bool    `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
 	HistoryMaxDepth  int     `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
 	ViewportMaxLines int     `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
@@ -38,6 +39,7 @@ func DefaultPreferences() Preferences {
 		EditorFontSize:   14,
 		TabSize:          4,
 		SoftWrapColumn:   0,
+		FormatOnSave:     true,
 		HotReloadOnSave:  true,
 		HistoryMaxDepth:  500,
 		ViewportMaxLines: 80,
@@ -86,6 +88,7 @@ type AppearanceViewModel struct {
 	EditorFontSize int     `json:"editorFontSize"`
 	TabSize        int     `json:"tabSize"`
 	SoftWrapColumn int     `json:"softWrapColumn"`
+	FormatOnSave   bool    `json:"formatOnSave"`
 	VimMode        bool    `json:"vimMode"`
 	Locale         string  `json:"locale"`
 }
@@ -106,6 +109,7 @@ func (p Preferences) Appearance() AppearanceViewModel {
 		EditorFontSize: p.EditorFontSize,
 		TabSize:        p.TabSize,
 		SoftWrapColumn: p.SoftWrapColumn,
+		FormatOnSave:   p.FormatOnSave,
 		VimMode:        p.VimMode,
 		Locale:         loc,
 	}
