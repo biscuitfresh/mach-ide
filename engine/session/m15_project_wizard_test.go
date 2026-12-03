@@ -99,3 +99,66 @@ func TestProjectWizardTemplatesCreateAndOpen(t *testing.T) {
 		t.Fatalf("expected >=6 polyglot files, got %v", polyFiles)
 	}
 }
+
+func TestRecentProjectsPersistenceAndBrowseDirsBadges(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("MACH_CONFIG_DIR", cfgDir)
+
+	parent := t.TempDir()
+	fsys := vfs.NewOSFS(filepath.Join(parent, ".mach", "history"))
+	s1 := session.New(fsys)
+	defer s1.Close()
+
+	if _, err := s1.Dispatch("workspace.createProject", mustJSON(t, map[string]any{
+		"parentDir": parent,
+		"name":      "alpha_go",
+		"template":  "go-cli",
+	})); err != nil {
+		t.Fatalf("create alpha_go: %v", err)
+	}
+	if _, err := s1.Dispatch("workspace.createProject", mustJSON(t, map[string]any{
+		"parentDir": parent,
+		"name":      "beta_flutter",
+		"template":  "flutter-app",
+	})); err != nil {
+		t.Fatalf("create beta_flutter: %v", err)
+	}
+
+	// Fresh session reads persisted recent projects (most recent first: beta_flutter, alpha_go).
+	s2 := session.New(vfs.NewOSFS(filepath.Join(parent, ".mach", "history")))
+	defer s2.Close()
+	rawRec, err := s2.Dispatch("workspace.recentProjects", mustJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatalf("workspace.recentProjects: %v", err)
+	}
+	recList := rawRec.(map[string]any)["projects"].([]session.RecentProject)
+	if len(recList) != 2 || recList[0].Name != "beta_flutter" || recList[1].Name != "alpha_go" {
+		t.Fatalf("expected [beta_flutter, alpha_go], got %+v", recList)
+	}
+
+	// Remove alpha_go from recent projects.
+	rawAfterRem, err := s2.Dispatch("workspace.recentProjects", mustJSON(t, map[string]any{
+		"action": "remove",
+		"path":   filepath.Join(parent, "alpha_go"),
+	}))
+	if err != nil {
+		t.Fatalf("remove recent project: %v", err)
+	}
+	if rawAfterRem.(map[string]any)["count"].(int) != 1 {
+		t.Fatalf("expected 1 recent project after remove, got %+v", rawAfterRem)
+	}
+
+	// Browse parent directory -> detects Go and Flutter project badges!
+	rawBrowse, err := s2.Dispatch("workspace.browseDirs", mustJSON(t, map[string]any{"dir": parent}))
+	if err != nil {
+		t.Fatalf("workspace.browseDirs: %v", err)
+	}
+	dirs := rawBrowse.(map[string]any)["dirs"].([]session.BrowseDirEntry)
+	badges := map[string]string{}
+	for _, d := range dirs {
+		badges[d.Name] = d.ProjectBadge
+	}
+	if badges["alpha_go"] != "Go" || badges["beta_flutter"] != "Flutter" {
+		t.Fatalf("expected Go & Flutter badges from workspace.browseDirs, got %+v", badges)
+	}
+}

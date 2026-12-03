@@ -3,10 +3,33 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 	"unicode"
+
+	"mach.dev/engine/project"
+	"mach.dev/engine/vfs"
 )
+
+// RecentProject stores metadata for one recently opened workspace in Mach's
+// IntelliJ-style Project Switcher dropdown.
+type RecentProject struct {
+	Path         string   `json:"path"`
+	Name         string   `json:"name"`
+	LastOpenedAt string   `json:"lastOpenedAt"`
+	Facets       []string `json:"facets,omitempty"`
+}
+
+// BrowseDirEntry describes one subdirectory inside the visual Folder Picker.
+type BrowseDirEntry struct {
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	IsProject    bool   `json:"isProject,omitempty"`
+	ProjectBadge string `json:"projectBadge,omitempty"`
+}
 
 // ProjectTemplate describes a built-in clean-room starter project template.
 type ProjectTemplate struct {
@@ -478,4 +501,321 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 			}, nil
 		},
 	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.recentProjects",
+		Summary:     "List, remove, or clear recently opened Mach workspaces for the Project Switcher dropdown",
+		ParamSchema: `{"action": "optional list|remove|clear", "path": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Action string `json:"action"`
+				Path   string `json:"path"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			action := strings.TrimSpace(p.Action)
+			if action == "" {
+				action = "list"
+			}
+			switch action {
+			case "list":
+				projects := s.loadRecentProjects()
+				return map[string]any{
+					"projects": projects,
+					"count":    len(projects),
+				}, nil
+			case "remove":
+				if strings.TrimSpace(p.Path) == "" {
+					return nil, fmt.Errorf("%w: path is required for remove", ErrInvalidParams)
+				}
+				projects := s.removeRecentProject(filepath.Clean(p.Path))
+				return map[string]any{
+					"projects": projects,
+					"count":    len(projects),
+				}, nil
+			case "clear":
+				s.clearRecentProjects()
+				return map[string]any{
+					"projects": []RecentProject{},
+					"count":    0,
+				}, nil
+			default:
+				return nil, fmt.Errorf("%w: unsupported action %q (expected list|remove|clear)", ErrInvalidParams, action)
+			}
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.browseDirs",
+		Summary:     "List subdirectories, parent path, and Go/Flutter project badges for the visual Folder Picker",
+		ParamSchema: `{"dir": "optional string", "showHidden": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Dir        string `json:"dir"`
+				ShowHidden bool   `json:"showHidden"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			target := strings.TrimSpace(p.Dir)
+			if strings.ContainsRune(target, '\x00') {
+				return nil, fmt.Errorf("%w: invalid dir", ErrInvalidParams)
+			}
+			if target == "" {
+				s.mu.RLock()
+				wsRoot := s.workspace.RootDir
+				s.mu.RUnlock()
+				if wsRoot != "" {
+					target = filepath.Dir(wsRoot)
+				} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+					target = home
+				} else {
+					target = "/"
+				}
+			}
+			cleanDir := filepath.Clean(target)
+			info, err := os.Stat(cleanDir)
+			if err != nil {
+				return nil, fmt.Errorf("%w: cannot open %q: %v", ErrInvalidParams, cleanDir, err)
+			}
+			if !info.IsDir() {
+				cleanDir = filepath.Dir(cleanDir)
+			}
+
+			entries, err := os.ReadDir(cleanDir)
+			if err != nil {
+				return nil, fmt.Errorf("%w: cannot list %q: %v", ErrInvalidParams, cleanDir, err)
+			}
+			dirs := make([]BrowseDirEntry, 0, len(entries))
+			for _, de := range entries {
+				if !de.IsDir() {
+					continue
+				}
+				name := de.Name()
+				if !p.ShowHidden && strings.HasPrefix(name, ".") {
+					continue
+				}
+				full := filepath.Join(cleanDir, name)
+				badge := detectQuickProjectBadge(full)
+				dirs = append(dirs, BrowseDirEntry{
+					Name:         name,
+					Path:         full,
+					IsProject:    badge != "",
+					ProjectBadge: badge,
+				})
+			}
+			sort.Slice(dirs, func(i, j int) bool {
+				return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name)
+			})
+
+			quickRoots := buildQuickBrowseRoots(s)
+			return map[string]any{
+				"currentDir": cleanDir,
+				"parentDir":  filepath.Dir(cleanDir),
+				"quickRoots": quickRoots,
+				"dirs":       dirs,
+				"count":      len(dirs),
+			}, nil
+		},
+	})
+}
+
+func detectQuickProjectBadge(dir string) string {
+	hasGo := fileExists(filepath.Join(dir, "go.mod")) || fileExists(filepath.Join(dir, "go.work"))
+	hasFlutter := fileExists(filepath.Join(dir, "pubspec.yaml"))
+	switch {
+	case hasGo && hasFlutter:
+		return "Go + Flutter"
+	case hasGo:
+		return "Go"
+	case hasFlutter:
+		return "Flutter"
+	case fileExists(filepath.Join(dir, ".git")):
+		return "Git"
+	default:
+		return ""
+	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func buildQuickBrowseRoots(s *Session) []map[string]string {
+	var roots []map[string]string
+	seen := make(map[string]bool)
+	add := func(label, p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
+		}
+		if st, err := os.Stat(clean); err == nil && st.IsDir() {
+			seen[clean] = true
+			roots = append(roots, map[string]string{"label": label, "path": clean})
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add("Home", home)
+		add("dev", filepath.Join(home, "dev"))
+		add("projects", filepath.Join(home, "projects"))
+	}
+	s.mu.RLock()
+	wsRoot := s.workspace.RootDir
+	s.mu.RUnlock()
+	if wsRoot != "" {
+		add("Current", wsRoot)
+	}
+	add("Root", "/")
+	return roots
+}
+
+func recentProjectsFilePath() (string, bool) {
+	if explicit := strings.TrimSpace(os.Getenv("MACH_CONFIG_DIR")); explicit != "" {
+		return filepath.Join(explicit, "recent_projects.json"), true
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || cfgDir == "" {
+		return "", false
+	}
+	return filepath.Join(cfgDir, "mach", "recent_projects.json"), false
+}
+
+func isTempWorkspacePath(cleanPath string) bool {
+	tmp := filepath.Clean(os.TempDir())
+	return cleanPath == tmp || strings.HasPrefix(cleanPath, tmp+string(filepath.Separator))
+}
+
+func (s *Session) loadRecentProjects() []RecentProject {
+	s.mu.RLock()
+	mem := make([]RecentProject, len(s.recentProjects))
+	copy(mem, s.recentProjects)
+	s.mu.RUnlock()
+
+	if _, isOS := s.fsys.(*vfs.OSFS); !isOS && strings.TrimSpace(os.Getenv("MACH_CONFIG_DIR")) == "" {
+		return mem
+	}
+	cfgPath, _ := recentProjectsFilePath()
+	if cfgPath == "" {
+		return mem
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return mem
+	}
+	var disk []RecentProject
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return mem
+	}
+	// Merge in-memory items ahead of disk items without duplicates.
+	seen := make(map[string]bool, len(mem)+len(disk))
+	merged := make([]RecentProject, 0, len(mem)+len(disk))
+	for _, it := range mem {
+		clean := filepath.Clean(it.Path)
+		if !seen[clean] {
+			seen[clean] = true
+			merged = append(merged, it)
+		}
+	}
+	for _, it := range disk {
+		clean := filepath.Clean(it.Path)
+		if !seen[clean] {
+			seen[clean] = true
+			merged = append(merged, it)
+		}
+	}
+	if len(merged) > 15 {
+		merged = merged[:15]
+	}
+	return merged
+}
+
+func (s *Session) saveRecentProjectsToDisk(list []RecentProject) {
+	if _, isOS := s.fsys.(*vfs.OSFS); !isOS && strings.TrimSpace(os.Getenv("MACH_CONFIG_DIR")) == "" {
+		return
+	}
+	cfgPath, explicit := recentProjectsFilePath()
+	if cfgPath == "" {
+		return
+	}
+	filtered := make([]RecentProject, 0, len(list))
+	for _, it := range list {
+		if !explicit && isTempWorkspacePath(filepath.Clean(it.Path)) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	if !explicit && len(filtered) == 0 && len(list) > 0 {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(cfgPath), 0o700)
+	if raw, err := json.MarshalIndent(filtered, "", "  "); err == nil {
+		_ = os.WriteFile(cfgPath, raw, 0o600)
+	}
+}
+
+func (s *Session) recordRecentProject(ws project.Workspace) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(ws.RootDir))
+	if cleanRoot == "" || cleanRoot == "." {
+		return
+	}
+	facetSet := make(map[string]bool)
+	var facets []string
+	for _, mod := range ws.Modules {
+		for _, fc := range mod.Facets {
+			k := string(fc.Kind)
+			if !facetSet[k] {
+				facetSet[k] = true
+				facets = append(facets, k)
+			}
+		}
+	}
+	entry := RecentProject{
+		Path:         cleanRoot,
+		Name:         filepath.Base(cleanRoot),
+		LastOpenedAt: time.Now().UTC().Format(time.RFC3339),
+		Facets:       facets,
+	}
+
+	existing := s.loadRecentProjects()
+	next := make([]RecentProject, 0, len(existing)+1)
+	next = append(next, entry)
+	for _, it := range existing {
+		if filepath.Clean(it.Path) != cleanRoot {
+			next = append(next, it)
+		}
+	}
+	if len(next) > 15 {
+		next = next[:15]
+	}
+	s.mu.Lock()
+	s.recentProjects = next
+	s.mu.Unlock()
+	s.saveRecentProjectsToDisk(next)
+}
+
+func (s *Session) removeRecentProject(cleanPath string) []RecentProject {
+	existing := s.loadRecentProjects()
+	next := make([]RecentProject, 0, len(existing))
+	for _, it := range existing {
+		if filepath.Clean(it.Path) != cleanPath {
+			next = append(next, it)
+		}
+	}
+	s.mu.Lock()
+	s.recentProjects = next
+	s.mu.Unlock()
+	s.saveRecentProjectsToDisk(next)
+	return next
+}
+
+func (s *Session) clearRecentProjects() {
+	s.mu.Lock()
+	s.recentProjects = nil
+	s.mu.Unlock()
+	s.saveRecentProjectsToDisk(nil)
 }

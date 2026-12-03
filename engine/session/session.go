@@ -128,6 +128,7 @@ type Session struct {
 	dartDAPArgs       []string
 	dartDAPEnv        []string
 	reloadCount       int
+	recentProjects    []RecentProject
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -375,6 +376,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.loadDockLayoutFromDisk(ws.RootDir)
 			s.loadKeymapFromDisk(ws.RootDir)
 			s.loadPrefsFromDisk(ws.RootDir)
+			s.recordRecentProject(ws)
 			polyGraph := s.rebuildPolyglotGraph()
 
 			return map[string]any{

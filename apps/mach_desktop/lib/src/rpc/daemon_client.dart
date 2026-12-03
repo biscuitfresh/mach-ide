@@ -662,6 +662,20 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   final List<String> _previewOpenDocs = <String>['engine/session/session.go'];
   String _activePreviewDoc = 'engine/session/session.go';
   final List<Map<String, dynamic>> previewProblems = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> _previewRecentProjects = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'path': '/projects/ide',
+      'name': 'ide',
+      'lastOpenedAt': '2026-12-04T08:00:00Z',
+      'facets': <String>['go.module', 'flutter.app'],
+    },
+    <String, dynamic>{
+      'path': '/projects/orders_api',
+      'name': 'orders_api',
+      'lastOpenedAt': '2026-12-03T18:00:00Z',
+      'facets': <String>['go.module'],
+    },
+  ];
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -1593,6 +1607,60 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'closedDocId': docId,
           'remainingIds': List<String>.from(_previewOpenDocs),
           'openCount': _previewOpenDocs.length,
+        };
+      case 'workspace.open':
+        final String rootDir = ((params['rootDir'] as String?) ?? '').trim();
+        if (rootDir.isNotEmpty) {
+          final String projName = rootDir.split('/').where((String s) => s.isNotEmpty).last;
+          _previewRecentProjects.removeWhere((Map<String, dynamic> p) => p['path'] == rootDir);
+          _previewRecentProjects.insert(0, <String, dynamic>{
+            'path': rootDir,
+            'name': projName,
+            'lastOpenedAt': DateTime.now().toUtc().toIso8601String(),
+            'facets': const <String>['go.module'],
+          });
+        }
+        return <String, dynamic>{
+          'indexedSymbols': 12,
+          'runConfigurations': <Map<String, dynamic>>[
+            <String, dynamic>{'name': 'Run ${rootDir.split('/').last}'},
+          ],
+        };
+      case 'workspace.recentProjects':
+        final String action = ((params['action'] as String?) ?? 'list').trim();
+        if (action == 'remove') {
+          final String p = ((params['path'] as String?) ?? '').trim();
+          _previewRecentProjects.removeWhere((Map<String, dynamic> it) => it['path'] == p);
+        } else if (action == 'clear') {
+          _previewRecentProjects.clear();
+        }
+        return <String, dynamic>{
+          'projects': List<Map<String, dynamic>>.from(_previewRecentProjects),
+          'count': _previewRecentProjects.length,
+        };
+      case 'workspace.browseDirs':
+        final String reqDir = ((params['dir'] as String?) ?? '/projects').trim();
+        final String cur = reqDir.isEmpty ? '/projects' : reqDir;
+        final List<String> parts = cur.split('/').where((String s) => s.isNotEmpty).toList();
+        final String parent = parts.length <= 1 ? '/' : '/${parts.sublist(0, parts.length - 1).join('/')}';
+        final List<Map<String, dynamic>> dirs = cur == '/projects'
+            ? <Map<String, dynamic>>[
+                <String, dynamic>{'name': 'ide', 'path': '/projects/ide', 'isProject': true, 'projectBadge': 'Go + Flutter'},
+                <String, dynamic>{'name': 'orders_api', 'path': '/projects/orders_api', 'isProject': true, 'projectBadge': 'Go'},
+                <String, dynamic>{'name': 'mobile_app', 'path': '/projects/mobile_app', 'isProject': true, 'projectBadge': 'Flutter'},
+              ]
+            : <Map<String, dynamic>>[
+                <String, dynamic>{'name': 'src', 'path': '$cur/src', 'isProject': false, 'projectBadge': ''},
+              ];
+        return <String, dynamic>{
+          'currentDir': cur,
+          'parentDir': parent,
+          'quickRoots': <Map<String, String>>[
+            <String, String>{'label': 'Home', 'path': '/projects'},
+            <String, String>{'label': 'Root', 'path': '/'},
+          ],
+          'dirs': dirs,
+          'count': dirs.length,
         };
       case 'workspace.listTemplates':
         return <String, dynamic>{

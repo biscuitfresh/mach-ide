@@ -84,13 +84,31 @@ void main() {
     expect(client.lastCommandParams['go.runTarget']?['kind'], equals('go.main'));
     expect(client.lastCommandParams['go.runTarget']?['workingDir'], equals('/projects/billing_api'));
 
-    // 3. Open Workspace Folder dialog dispatches workspace.open.
+    // 3. Open Workspace Folder button launches visual FolderPickerDialog with Go/Flutter badges.
     await tester.tap(find.byTooltip('Open Workspace Folder… (Ctrl+O)'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('mach_open_workspace_input')), findsOneWidget);
-    await tester.enterText(find.byKey(const Key('mach_open_workspace_input')), '/projects/other');
-    await tester.tap(find.text('Open'));
+    expect(client.dispatchedCommands, contains('workspace.browseDirs'));
+    expect(find.byKey(const Key('mach_folder_picker_path')), findsOneWidget);
+    expect(find.text('orders_api'), findsOneWidget);
+    expect(find.text('mobile_app'), findsOneWidget);
+
+    await tester.tap(find.text('orders_api'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_folder_confirm_btn')));
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('workspace.open'));
+    expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/orders_api'));
+
+    // 4. IntelliJ-style Project Switcher dropdown lists Recent Projects with Switch + Open in New Window!
+    await tester.tap(find.byKey(const Key('mach_project_switcher_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('workspace.recentProjects'));
+    expect(find.byKey(const Key('mach_project_switcher_menu')), findsOneWidget);
+    expect(find.byTooltip('Open orders_api in New Window'), findsOneWidget);
+
+    // Click 'ide' in Recent Projects to switch back.
+    await tester.tap(find.text('/projects/ide'));
+    await tester.pumpAndSettle();
+    expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/ide'));
   });
 }

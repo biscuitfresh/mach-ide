@@ -11,6 +11,7 @@ import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
+import 'folder_picker_dialog.dart';
 import 'keymap_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
@@ -30,6 +31,7 @@ class MachShell extends StatefulWidget {
     this.zoom = 1.0,
     this.defaultZoom = 1.0,
     this.onZoomChanged,
+    this.onOpenInNewWindow,
   });
 
   final MachEngineClient client;
@@ -39,6 +41,7 @@ class MachShell extends StatefulWidget {
   final double zoom;
   final double defaultZoom;
   final ValueChanged<double>? onZoomChanged;
+  final Future<bool> Function(String targetDir)? onOpenInNewWindow;
 
   @override
   State<MachShell> createState() => MachShellState();
@@ -119,6 +122,7 @@ class MachShellState extends State<MachShell> {
   Offset _hoverAnchor = const Offset(96, 32);
 
   List<Map<String, dynamic>> _problemItems = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _recentProjects = const <Map<String, dynamic>>[];
 
   String get activeDocPath => _activeSnapshot.path;
   String get editorSplitMode => _layout.editorSplitMode;
@@ -499,30 +503,365 @@ class MachShellState extends State<MachShell> {
     }
   }
 
-  Future<void> _openWorkspaceFolderDialog() async {
-    final String? entered = await showDialog<String>(
-      context: context,
-      builder: (BuildContext ctx) => _NamePromptDialog(
-        title: 'Open Workspace Folder',
-        confirmLabel: 'Open',
-        fieldKey: const Key('mach_open_workspace_input'),
-        initialText: _activeWorkspaceDir ?? widget.workspaceDir ?? '',
-        hintText: '/path/to/project',
-      ),
-    );
-    if (entered == null || entered.isEmpty || !mounted) return;
+  Future<void> _refreshRecentProjects() async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.recentProjects',
+        const <String, dynamic>{'action': 'list'},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        setState(() {
+          _recentProjects = (raw['projects'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _switchToWorkspace(String targetDir) async {
+    if (targetDir.trim().isEmpty) return;
     try {
       final dynamic opened = await widget.client.dispatchCommand(
         'workspace.open',
-        <String, dynamic>{'rootDir': entered},
+        <String, dynamic>{'rootDir': targetDir.trim()},
       );
       if (!mounted) return;
-      await _applyOpenedWorkspaceResult(entered, opened);
+      await _applyOpenedWorkspaceResult(targetDir.trim(), opened);
+      await _refreshRecentProjects();
     } catch (err) {
       if (mounted) {
         setState(() => _statusMessage = 'workspace.open failed: $err');
       }
     }
+  }
+
+  Future<void> _openProjectInNewWindow(String targetDir) async {
+    final String clean = targetDir.trim();
+    if (clean.isEmpty) return;
+    if (widget.onOpenInNewWindow != null) {
+      final bool ok = await widget.onOpenInNewWindow!(clean);
+      if (mounted) {
+        setState(() => _statusMessage = ok
+            ? 'Opened $clean in a new Mach window'
+            : 'Failed to open $clean in a new window');
+      }
+      return;
+    }
+
+    try {
+      final String desktopExe = Platform.resolvedExecutable;
+      final String exeBase = desktopExe.split(Platform.pathSeparator).last;
+      if (exeBase == 'dart' || exeBase == 'flutter_tester') {
+        setState(() => _statusMessage = 'Open in New Window requires desktop executable ($clean)');
+        return;
+      }
+
+      String? machCli = Platform.environment['MACH_CLI_BIN'];
+      if (machCli == null || machCli.isEmpty || !File(machCli).existsSync()) {
+        final String sibling = '${File(desktopExe).parent.path}${Platform.pathSeparator}mach-cli';
+        if (File(sibling).existsSync()) {
+          machCli = sibling;
+        } else {
+          final ProcessResult which = await Process.run('which', const <String>['mach-cli']);
+          if (which.exitCode == 0) {
+            machCli = which.stdout.toString().trim();
+          }
+        }
+      }
+
+      final Map<String, String> env = Map<String, String>.from(Platform.environment)
+        ..['MACH_WORKSPACE'] = clean
+        ..['MACH_ZOOM'] = widget.zoom.toStringAsFixed(2);
+
+      if (machCli != null && machCli.isNotEmpty && File(machCli).existsSync()) {
+        final String runtimeBase =
+            '${Platform.environment['XDG_RUNTIME_DIR'] ?? Directory.systemTemp.path}/mach';
+        Directory(runtimeBase).createSync(recursive: true);
+        final int stamp = DateTime.now().microsecondsSinceEpoch;
+        final String sockPath = '$runtimeBase/machd-win-$stamp.sock';
+        final String token = 'mach-win-$stamp';
+        await Process.start(
+          machCli,
+          <String>['serve', '--socket', sockPath, '--token', token],
+          mode: ProcessStartMode.detached,
+        );
+        for (int i = 0; i < 30; i++) {
+          if (FileSystemEntity.typeSync(sockPath) != FileSystemEntityType.notFound) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        env['MACH_SOCKET'] = sockPath;
+        env['MACH_TOKEN'] = token;
+        env['MACH_CLI_BIN'] = machCli;
+      }
+
+      await Process.start(
+        desktopExe,
+        const <String>[],
+        environment: env,
+        mode: ProcessStartMode.detached,
+      );
+      if (mounted) {
+        setState(() => _statusMessage = 'Opened $clean in a new Mach window');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Open in new window failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openWorkspaceFolderDialog() async {
+    final FolderPickerResult? picked = await showDialog<FolderPickerResult>(
+      context: context,
+      builder: (BuildContext ctx) => FolderPickerDialog(
+        client: widget.client,
+        initialDir: _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
+            ? Directory(_currentWorkspaceDir!).parent.path
+            : null,
+        title: 'Open Project Folder',
+        confirmLabel: 'Open Project',
+        allowNewWindow: true,
+      ),
+    );
+    if (picked == null || picked.path.isEmpty || !mounted) return;
+    if (picked.openInNewWindow) {
+      await _openProjectInNewWindow(picked.path);
+    } else {
+      await _switchToWorkspace(picked.path);
+    }
+  }
+
+  String _projectMonogram(String name) {
+    final List<String> parts = name
+        .split(RegExp(r'[-_\s.]+'))
+        .where((String p) => p.isNotEmpty)
+        .toList(growable: false);
+    if (parts.length >= 2) {
+      return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+    }
+    if (name.length >= 2) {
+      return name.substring(0, 2).toUpperCase();
+    }
+    return name.isEmpty ? 'MA' : name.toUpperCase();
+  }
+
+  Future<void> _openProjectSwitcherMenu() async {
+    await _refreshRecentProjects();
+    if (!mounted) return;
+    final MachTokens tokens = MachTokens.of(context);
+    final String activePath = _currentWorkspaceDir ?? '';
+
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (BuildContext dialogCtx) {
+        List<Map<String, dynamic>> items = List<Map<String, dynamic>>.from(_recentProjects);
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setMenuState) {
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 44, left: 68),
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    key: const Key('mach_project_switcher_menu'),
+                    width: 390,
+                    constraints: const BoxConstraints(maxHeight: 420),
+                    decoration: BoxDecoration(
+                      color: tokens.panelBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                      border: Border.all(color: tokens.borderSubtle),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                          child: Text(
+                            'RECENT PROJECTS',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (items.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            child: Text(
+                              'No recent projects yet — create or open a folder below.',
+                              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                            ),
+                          )
+                        else
+                          Flexible(
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              itemCount: items.length,
+                              itemBuilder: (BuildContext _, int idx) {
+                                final Map<String, dynamic> proj = items[idx];
+                                final String pPath = (proj['path'] as String?) ?? '';
+                                final String pName = (proj['name'] as String?) ?? pPath.split('/').last;
+                                final bool isCurrent = pPath.isNotEmpty && pPath == activePath;
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: () {
+                                    Navigator.of(dialogCtx).pop();
+                                    _switchToWorkspace(pPath);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                                    decoration: BoxDecoration(
+                                      color: isCurrent ? tokens.activeLineBg : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        Container(
+                                          width: 24,
+                                          height: 24,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: isCurrent ? tokens.accent : tokens.foldBadgeBg,
+                                            borderRadius: BorderRadius.circular(5),
+                                            border: Border.all(color: tokens.borderSubtle),
+                                          ),
+                                          child: Text(
+                                            _projectMonogram(pName),
+                                            style: TextStyle(
+                                              color: isCurrent ? tokens.canvasBg : tokens.textPrimary,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              Text(
+                                                pName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: tokens.textPrimary,
+                                                  fontSize: 12,
+                                                  fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w500,
+                                                ),
+                                              ),
+                                              Text(
+                                                pPath,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: tokens.textSecondary,
+                                                  fontSize: 10,
+                                                  fontFamily: 'monospace',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        IconButton(
+                                          style: IconButton.styleFrom(
+                                            minimumSize: const Size(24, 24),
+                                            padding: EdgeInsets.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          tooltip: 'Open $pName in New Window',
+                                          icon: Icon(Icons.open_in_new, size: 14, color: tokens.accent),
+                                          onPressed: () {
+                                            Navigator.of(dialogCtx).pop();
+                                            _openProjectInNewWindow(pPath);
+                                          },
+                                        ),
+                                        IconButton(
+                                          style: IconButton.styleFrom(
+                                            minimumSize: const Size(24, 24),
+                                            padding: EdgeInsets.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          tooltip: 'Remove $pName from Recent',
+                                          icon: Icon(Icons.close, size: 13, color: tokens.textSecondary),
+                                          onPressed: () async {
+                                            await widget.client.dispatchCommand(
+                                              'workspace.recentProjects',
+                                              <String, dynamic>{'action': 'remove', 'path': pPath},
+                                            );
+                                            setMenuState(() {
+                                              items.removeWhere((Map<String, dynamic> it) => it['path'] == pPath);
+                                            });
+                                            await _refreshRecentProjects();
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        const SizedBox(height: 4),
+                        Divider(color: tokens.borderSubtle, height: 1),
+                        Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: TextButton.icon(
+                                  onPressed: () {
+                                    Navigator.of(dialogCtx).pop();
+                                    _openNewProjectDialog();
+                                  },
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: tokens.accent,
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(Icons.add_box_outlined, size: 15),
+                                  label: const Text('New Project…', style: TextStyle(fontSize: 12)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: TextButton.icon(
+                                  onPressed: () {
+                                    Navigator.of(dialogCtx).pop();
+                                    _openWorkspaceFolderDialog();
+                                  },
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: tokens.textPrimary,
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(Icons.folder_open_outlined, size: 15),
+                                  label: const Text('Open Folder…', style: TextStyle(fontSize: 12)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _switchToTab(String docId) async {
@@ -1717,13 +2056,67 @@ class MachShellState extends State<MachShell> {
           ),
           const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              _activeWorkspaceDir != null && _activeWorkspaceDir!.isNotEmpty
-                  ? '${_activeWorkspaceDir!.split('/').last}  [${_activeWorkspaceDir!}]'
-                  : 'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Tooltip(
+                message: 'Switch Project · Recent Projects',
+                child: InkWell(
+                  key: const Key('mach_project_switcher_btn'),
+                  onTap: _openProjectSwitcherMenu,
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: tokens.panelBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                      border: Border.all(color: tokens.borderSubtle),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 18,
+                          height: 18,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: tokens.accent,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            _projectMonogram(
+                              _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
+                                  ? _currentWorkspaceDir!.split('/').last
+                                  : 'ide',
+                            ),
+                            style: TextStyle(
+                              color: tokens.canvasBg,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
+                                ? _currentWorkspaceDir!.split('/').last
+                                : 'ide  [mach.dev]',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(width: 6),

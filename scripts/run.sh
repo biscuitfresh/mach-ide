@@ -226,6 +226,7 @@ export MACH_SOCKET
 export MACH_TOKEN
 export MACH_WORKSPACE="$WORKSPACE_DIR"
 export MACH_ZOOM="${MACH_ZOOM:-1.35}"
+export MACH_CLI_BIN
 
 cd "$REPO_ROOT/apps/mach_desktop"
 if [[ "$RUN_MODE" == "release" && "$DEVICE" == "linux" ]]; then

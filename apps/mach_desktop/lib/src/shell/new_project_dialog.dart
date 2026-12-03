@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
+import 'folder_picker_dialog.dart';
 
 /// IntelliJ/GoLand-inspired New Project Wizard dispatching `workspace.listTemplates`
 /// and `workspace.createProject`.
@@ -320,21 +321,55 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            TextField(
-                              key: const Key('mach_new_project_location'),
-                              controller: _parentDirController,
-                              onChanged: (_) => setState(() {}),
-                              style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                filled: true,
-                                fillColor: tokens.canvasBg,
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
-                                  borderSide: BorderSide(color: tokens.borderSubtle),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: TextField(
+                                    key: const Key('mach_new_project_location'),
+                                    controller: _parentDirController,
+                                    onChanged: (_) => setState(() {}),
+                                    style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                      filled: true,
+                                      fillColor: tokens.canvasBg,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(4),
+                                        borderSide: BorderSide(color: tokens.borderSubtle),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(width: 6),
+                                OutlinedButton(
+                                  key: const Key('mach_new_project_browse_btn'),
+                                  onPressed: () async {
+                                    final FolderPickerResult? picked =
+                                        await showDialog<FolderPickerResult>(
+                                      context: context,
+                                      builder: (BuildContext ctx) => FolderPickerDialog(
+                                        client: widget.client,
+                                        initialDir: _parentDirController.text.trim(),
+                                        title: 'Choose Parent Folder',
+                                        confirmLabel: 'Select Folder',
+                                        allowNewWindow: false,
+                                      ),
+                                    );
+                                    if (picked != null && mounted) {
+                                      setState(() => _parentDirController.text = picked.path);
+                                    }
+                                  },
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: tokens.textPrimary,
+                                    side: BorderSide(color: tokens.borderSubtle),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: const Text('Browse…', style: TextStyle(fontSize: 11.5)),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 4),
                             Text(

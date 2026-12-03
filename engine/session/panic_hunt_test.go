@@ -85,6 +85,8 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "missing.go", "line": 0, "col": 0}`),
 		json.RawMessage(`{"parentDir": "", "name": "../escape", "template": "rootkit"}`),
 		json.RawMessage(`{"parentDir": "/tmp", "name": "bad/name", "template": "go-cli"}`),
+		json.RawMessage(`{"action": "explode", "path": ""}`),
+		json.RawMessage(`{"dir": "/nonexistent/\u0000/dir", "showHidden": true}`),
 	}
 
 	s := session.New(vfs.NewMemFS())
