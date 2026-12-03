@@ -10,6 +10,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SMOKE_ONLY=0
+RUN_MODE="debug" # debug | release
+RENDERER_MODE="${MACH_RENDERER:-auto}" # auto | software | opengl
 WORKSPACE_ARG=""
 
 for arg in "$@"; do
@@ -24,6 +26,11 @@ Flutter Desktop shell connected to it. When the desktop window exits (or on
 Ctrl+C), `machd` and its socket are cleaned up automatically.
 
 Options:
+  --release     Build and run the AOT release desktop binary (much faster
+                frame times and resize responsiveness than debug mode).
+  --software    Force Flutter Linux software compositor (FLUTTER_LINUX_RENDERER=software),
+                avoiding OpenGL FBO resize timeouts on tiling WMs (i3/sway).
+  --opengl      Force Flutter Linux OpenGL compositor (overrides tiling WM auto-fallback).
   --smoke       Build mach-cli, start machd, verify authenticated Unix-socket
                 RPC (`session.ping`), check Flutter toolchain, then exit.
   -h, --help    Show this help message.
@@ -33,6 +40,7 @@ Environment overrides:
   FLUTTER_ROOT          Flutter SDK root directory
   MACH_FLUTTER_DEVICE   Flutter device id (default: auto-detected linux/macos/windows)
   MACH_ZOOM             UI zoom scale factor (default: 1.35; override e.g. 1.5 or 1.25)
+  MACH_RENDERER         Linux renderer: auto (default), software, or opengl
   MACH_SOCKET           Explicit Unix domain socket path
   MACH_TOKEN            Explicit bearer token (default: random per-session token)
 EOF
@@ -40,6 +48,15 @@ EOF
       ;;
     --smoke)
       SMOKE_ONLY=1
+      ;;
+    --release)
+      RUN_MODE="release"
+      ;;
+    --software)
+      RENDERER_MODE="software"
+      ;;
+    --opengl)
+      RENDERER_MODE="opengl"
       ;;
     -*)
       echo "mach run: unknown option: $arg (try --help)" >&2
@@ -178,11 +195,42 @@ PY
   exit 0
 fi
 
-echo "==> Launching Mach Desktop ($DEVICE) for workspace: $WORKSPACE_DIR (zoom=${MACH_ZOOM:-1.35})"
+is_linux_tiling_wm() {
+  [[ -n "${I3SOCK:-}" || -n "${SWAYSOCK:-}" || -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && return 0
+  local wm_hint
+  wm_hint="$(printf '%s %s' "${XDG_CURRENT_DESKTOP:-}" "${DESKTOP_SESSION:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$wm_hint" in
+    *i3*|*sway*|*hyprland*|*bspwm*|*dwm*|*xmonad*|*awesome*|*qtile*) return 0 ;;
+  esac
+  return 1
+}
+
+EFFECTIVE_RENDERER="$RENDERER_MODE"
+if [[ "$DEVICE" == "linux" ]]; then
+  if [[ "$RENDERER_MODE" == "auto" ]]; then
+    if is_linux_tiling_wm; then
+      EFFECTIVE_RENDERER="software"
+    else
+      EFFECTIVE_RENDERER="opengl"
+    fi
+  fi
+  if [[ "$EFFECTIVE_RENDERER" == "software" ]]; then
+    export FLUTTER_LINUX_RENDERER="software"
+  else
+    unset FLUTTER_LINUX_RENDERER 2>/dev/null || true
+  fi
+fi
+
+echo "==> Launching Mach Desktop ($DEVICE, mode=$RUN_MODE, renderer=$EFFECTIVE_RENDERER) for workspace: $WORKSPACE_DIR (zoom=${MACH_ZOOM:-1.35})"
 export MACH_SOCKET
 export MACH_TOKEN
 export MACH_WORKSPACE="$WORKSPACE_DIR"
 export MACH_ZOOM="${MACH_ZOOM:-1.35}"
 
 cd "$REPO_ROOT/apps/mach_desktop"
-"$FLUTTER" run -d "$DEVICE"
+if [[ "$RUN_MODE" == "release" && "$DEVICE" == "linux" ]]; then
+  "$FLUTTER" build linux --release
+  ./build/linux/x64/release/bundle/mach_desktop
+else
+  "$FLUTTER" run -d "$DEVICE"
+fi
