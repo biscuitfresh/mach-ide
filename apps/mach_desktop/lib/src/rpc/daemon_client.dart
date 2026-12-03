@@ -73,6 +73,41 @@ class SelectionViewDto {
       };
 }
 
+/// Inline diagnostic span projected onto a single [DisplayLineDto] for squiggles & hover.
+class DiagnosticSpanDto {
+  const DiagnosticSpanDto({
+    required this.startCol,
+    required this.endCol,
+    required this.severity,
+    this.source = '',
+    required this.message,
+  });
+
+  final int startCol;
+  final int endCol;
+  final String severity; // 'error' | 'warning' | 'info'
+  final String source;
+  final String message;
+
+  factory DiagnosticSpanDto.fromJson(Map<String, dynamic> json) {
+    return DiagnosticSpanDto(
+      startCol: (json['startCol'] as num?)?.toInt() ?? 0,
+      endCol: (json['endCol'] as num?)?.toInt() ?? 1,
+      severity: (json['severity'] as String?) ?? 'error',
+      source: (json['source'] as String?) ?? '',
+      message: (json['message'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'startCol': startCol,
+        'endCol': endCol,
+        'severity': severity,
+        'source': source,
+        'message': message,
+      };
+}
+
 /// One visual row of a virtualized [EditorDisplaySnapshotDto].
 class DisplayLineDto {
   const DisplayLineDto({
@@ -82,6 +117,7 @@ class DisplayLineDto {
     this.byteOffsetStart = 0,
     this.colOffsetStart = 0,
     this.tokens = const <TokenSpanDto>[],
+    this.diagnostics = const <DiagnosticSpanDto>[],
     this.gutterIcon = '',
     this.gutterTarget = '',
     this.hasError = false,
@@ -100,6 +136,7 @@ class DisplayLineDto {
   final int byteOffsetStart;
   final int colOffsetStart;
   final List<TokenSpanDto> tokens;
+  final List<DiagnosticSpanDto> diagnostics;
   final String gutterIcon;
   final String gutterTarget;
   final bool hasError;
@@ -113,6 +150,7 @@ class DisplayLineDto {
 
   factory DisplayLineDto.fromJson(Map<String, dynamic> json) {
     final rawTokens = json['tokens'] as List<dynamic>? ?? const <dynamic>[];
+    final rawDiags = json['diagnostics'] as List<dynamic>? ?? const <dynamic>[];
     return DisplayLineDto(
       lineNumber: (json['lineNumber'] as num?)?.toInt() ?? 1,
       wrapSegment: (json['wrapSegment'] as num?)?.toInt() ?? 0,
@@ -122,6 +160,10 @@ class DisplayLineDto {
       tokens: rawTokens
           .whereType<Map<String, dynamic>>()
           .map(TokenSpanDto.fromJson)
+          .toList(growable: false),
+      diagnostics: rawDiags
+          .whereType<Map<String, dynamic>>()
+          .map(DiagnosticSpanDto.fromJson)
           .toList(growable: false),
       gutterIcon: (json['gutterIcon'] as String?) ?? '',
       gutterTarget: (json['gutterTarget'] as String?) ?? '',
@@ -143,6 +185,7 @@ class DisplayLineDto {
         'colOffsetStart': colOffsetStart,
         'text': text,
         'tokens': tokens.map((TokenSpanDto t) => t.toJson()).toList(growable: false),
+        'diagnostics': diagnostics.map((DiagnosticSpanDto d) => d.toJson()).toList(growable: false),
         'gutterIcon': gutterIcon,
         'gutterTarget': gutterTarget,
         'hasError': hasError,
@@ -617,6 +660,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   };
   final List<String> _previewOpenDocs = <String>['engine/session/session.go'];
   String _activePreviewDoc = 'engine/session/session.go';
+  final List<Map<String, dynamic>> previewProblems = <Map<String, dynamic>>[];
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -714,12 +758,89 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'applied': true,
           'fileCount': 1,
         };
-      case 'workspace.problems':
+      case 'code.complete':
+        final int caret = _selections.isNotEmpty ? _selections.first.$2 : 0;
+        final (int ln, int col) = _offsetToLineCol(caret);
+        final int reqLine = (params['line'] as num?)?.toInt() ?? ln;
+        final int reqCol = (params['col'] as num?)?.toInt() ?? col;
+        final List<String> bufLines = _buffer.split('\n');
+        final String lineText = reqLine < bufLines.length ? bufLines[reqLine] : '';
+        final int safeCol = reqCol.clamp(0, lineText.length);
+        int startCol = safeCol;
+        while (startCol > 0 && _isWordChar(lineText.codeUnitAt(startCol - 1))) {
+          startCol--;
+        }
+        final String prefix = lineText.substring(startCol, safeCol);
+        final int reqOff = _lineColToOffset(reqLine, safeCol);
+        final int repStart = math.max(0, reqOff - (safeCol - startCol));
+        final List<Map<String, dynamic>> pool = <Map<String, dynamic>>[
+          <String, dynamic>{'label': 'CommandRegistry', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'CommandRegistry'},
+          <String, dynamic>{'label': 'Session', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'Session'},
+          <String, dynamic>{'label': 'StubIndex', 'kind': 'struct', 'detail': 'index.go', 'insertText': 'StubIndex'},
+          <String, dynamic>{'label': 'TestPanicHuntSweepsEveryRegisteredCommand', 'kind': 'test', 'detail': 'session.go', 'insertText': 'TestPanicHuntSweepsEveryRegisteredCommand'},
+          <String, dynamic>{'label': 'context.Context', 'kind': 'interface', 'detail': 'stdlib context', 'insertText': 'context.Context'},
+          <String, dynamic>{'label': 'fmt.Errorf', 'kind': 'function', 'detail': 'stdlib fmt', 'insertText': 'fmt.Errorf'},
+        ];
+        final String lp = prefix.toLowerCase();
+        final List<Map<String, dynamic>> items = pool
+            .where((Map<String, dynamic> it) =>
+                lp.isEmpty || (it['label'] as String).toLowerCase().contains(lp))
+            .toList(growable: false);
         return <String, dynamic>{
-          'total': 0,
-          'errors': 0,
-          'warnings': 0,
-          'problems': const <dynamic>[],
+          'docId': _activePreviewDoc,
+          'prefix': prefix,
+          'replaceStartOffset': repStart,
+          'replaceEndOffset': reqOff,
+          'source': 'stub-index',
+          'lspAttached': false,
+          'items': items,
+          'count': items.length,
+        };
+      case 'code.hover':
+        final int caret = _selections.isNotEmpty ? _selections.first.$2 : 0;
+        final (int ln, int col) = _offsetToLineCol(caret);
+        final int reqLine = (params['line'] as num?)?.toInt() ?? ln;
+        final int reqCol = (params['col'] as num?)?.toInt() ?? col;
+        final List<String> bufLines = _buffer.split('\n');
+        final String lineText = reqLine < bufLines.length ? bufLines[reqLine] : '';
+        final int safeCol = reqCol.clamp(0, lineText.length);
+        int sCol = safeCol;
+        while (sCol > 0 && _isWordChar(lineText.codeUnitAt(sCol - 1))) {
+          sCol--;
+        }
+        int eCol = safeCol;
+        while (eCol < lineText.length && _isWordChar(lineText.codeUnitAt(eCol))) {
+          eCol++;
+        }
+        final String sym = lineText.substring(sCol, eCol);
+        final List<Map<String, dynamic>> diags = previewProblems
+            .where((Map<String, dynamic> p) => ((p['line'] as num?)?.toInt() ?? 0) == reqLine + 1)
+            .toList(growable: false);
+        return <String, dynamic>{
+          'docId': _activePreviewDoc,
+          'symbol': sym.isEmpty ? 'Session' : sym,
+          'signature': sym == 'CommandRegistry'
+              ? 'type CommandRegistry struct'
+              : 'type ${sym.isEmpty ? 'Session' : sym} struct',
+          'documentation': 'Mach L5 Session symbol ($_activePreviewDoc:${reqLine + 1})',
+          'path': _activePreviewDoc,
+          'line': reqLine + 1,
+          'source': 'stub-index',
+          'lspAttached': false,
+          'diagnostics': diags,
+        };
+      case 'workspace.problems':
+        final int errs = previewProblems
+            .where((Map<String, dynamic> p) => p['severity'] == 'error')
+            .length;
+        final int warns = previewProblems
+            .where((Map<String, dynamic> p) => p['severity'] == 'warning')
+            .length;
+        return <String, dynamic>{
+          'total': previewProblems.length,
+          'errors': errs,
+          'warnings': warns,
+          'problems': List<Map<String, dynamic>>.from(previewProblems),
         };
       case 'polyglot.graph':
         final List<Map<String, dynamic>> edges = <Map<String, dynamic>>[
@@ -2075,6 +2196,21 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       final String bpCond = _breakpoints[ln + 1] ?? '';
       final String covState = _previewCoverage[ln + 1] ?? '';
       final String profHint = _previewProfileHints[ln + 1] ?? '';
+      final List<DiagnosticSpanDto> rowDiags = previewProblems
+          .where((Map<String, dynamic> p) =>
+              ((p['line'] as num?)?.toInt() ?? 0) == ln + 1 &&
+              ((p['path'] as String? ?? _activePreviewDoc) == _activePreviewDoc))
+          .map((Map<String, dynamic> p) {
+            final int c = math.max(0, ((p['col'] as num?)?.toInt() ?? 1) - 1);
+            return DiagnosticSpanDto(
+              startCol: c,
+              endCol: math.max(c + 1, math.min(txt.length, c + 8)),
+              severity: (p['severity'] as String?) ?? 'error',
+              source: (p['source'] as String?) ?? 'go/parser',
+              message: (p['message'] as String?) ?? '',
+            );
+          })
+          .toList(growable: false);
 
       if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
         out.add(DisplayLineDto(
@@ -2082,6 +2218,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           byteOffsetStart: rowByteStart,
           text: txt,
           tokens: _quickTokens(txt),
+          diagnostics: rowDiags,
+          hasError: rowDiags.any((DiagnosticSpanDto d) => d.severity == 'error'),
           gutterIcon: gutterIcon,
           gutterTarget: gutterTarget,
           hasBreakpoint: hasBP,

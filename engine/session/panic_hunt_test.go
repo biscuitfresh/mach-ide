@@ -81,6 +81,8 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"oldPath": "../../etc/passwd", "newPath": "/tmp/pwn"}`),
 		json.RawMessage(`{"docId": "scratch.go", "query": "[unclosed-regex", "regex": true}`),
 		json.RawMessage(`{"docId": "scratch.go", "query": ".*", "replacement": "x", "regex": true, "replaceAll": true}`),
+		json.RawMessage(`{"docId": "scratch.go", "line": -1, "col": 99999, "limit": -10}`),
+		json.RawMessage(`{"docId": "missing.go", "line": 0, "col": 0}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../editor/completion_popup.dart';
 import '../editor/find_replace_bar.dart';
 import '../editor/interactive_editor.dart';
 import '../i18n/mach_l10n.dart';
@@ -95,6 +96,27 @@ class MachShellState extends State<MachShell> {
   final TextEditingController _findController = TextEditingController();
   final TextEditingController _replaceController = TextEditingController();
   final FocusNode _findFocusNode = FocusNode(debugLabel: 'MachFindInputFocus');
+
+  // M14: Inline Completion Popup, Quick Docs / Hover Card, and clickable PROBLEMS rows.
+  bool _completionOpen = false;
+  List<Map<String, dynamic>> _completionItems = const <Map<String, dynamic>>[];
+  int _completionSelectedIndex = 0;
+  String _completionSource = 'stub-index';
+  bool _completionLspAttached = false;
+  int _completionReplaceStart = 0;
+  int _completionReplaceEnd = 0;
+  Offset _completionAnchor = const Offset(96, 32);
+
+  bool _hoverOpen = false;
+  String _hoverSymbol = '';
+  String _hoverSignature = '';
+  String _hoverDoc = '';
+  String _hoverSource = 'stub-index';
+  bool _hoverLspAttached = false;
+  List<Map<String, dynamic>> _hoverDiagnostics = const <Map<String, dynamic>>[];
+  Offset _hoverAnchor = const Offset(96, 32);
+
+  List<Map<String, dynamic>> _problemItems = const <Map<String, dynamic>>[];
 
   String get activeDocPath => _activeSnapshot.path;
   String get editorSplitMode => _layout.editorSplitMode;
@@ -1077,6 +1099,12 @@ class MachShellState extends State<MachShell> {
         const SingleActivator(LogicalKeyboardKey.f4, control: true): () =>
             _closeTab(_activeSnapshot.docId),
         const SingleActivator(LogicalKeyboardKey.tab, control: true): _cycleNextTab,
+        const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
+            _triggerCompletion(const Offset(110, 44)),
+        const SingleActivator(LogicalKeyboardKey.keyQ, control: true): () =>
+            _triggerHover(const Offset(110, 44)),
+        const SingleActivator(LogicalKeyboardKey.f1): () =>
+            _triggerHover(const Offset(110, 44)),
       },
       child: FocusScope(
         child: Scaffold(
@@ -1225,6 +1253,209 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  Future<void> _triggerCompletion(Offset anchor) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'code.complete',
+        <String, dynamic>{'docId': _activeSnapshot.docId, 'limit': 20},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> items = (raw['items'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+        setState(() {
+          _hoverOpen = false;
+          _completionOpen = true;
+          _completionItems = items;
+          _completionSelectedIndex = 0;
+          _completionSource = (raw['source'] as String?) ?? 'stub-index';
+          _completionLspAttached = (raw['lspAttached'] as bool?) ?? false;
+          _completionReplaceStart = (raw['replaceStartOffset'] as num?)?.toInt() ?? 0;
+          _completionReplaceEnd = (raw['replaceEndOffset'] as num?)?.toInt() ?? _completionReplaceStart;
+          _completionAnchor = anchor;
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'code.complete failed: $err');
+      }
+    }
+  }
+
+  void _moveCompletionSelection(int delta) {
+    if (!_completionOpen || _completionItems.isEmpty) return;
+    setState(() {
+      _completionSelectedIndex =
+          (_completionSelectedIndex + delta + _completionItems.length) % _completionItems.length;
+    });
+  }
+
+  Future<void> _acceptCompletion([int? explicitIndex]) async {
+    if (!_completionOpen || _completionItems.isEmpty) return;
+    final int idx = (explicitIndex ?? _completionSelectedIndex).clamp(0, _completionItems.length - 1);
+    final Map<String, dynamic> item = _completionItems[idx];
+    final String insertText =
+        (item['insertText'] as String?) ?? (item['label'] as String?) ?? '';
+    setState(() => _completionOpen = false);
+    if (insertText.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'editor.setSelections',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'selections': <Map<String, int>>[
+            <String, int>{
+              'anchorOffset': _completionReplaceStart,
+              'headOffset': _completionReplaceEnd,
+            },
+          ],
+        },
+      );
+      await widget.client.dispatchCommand(
+        'editor.typeText',
+        <String, dynamic>{'docId': _activeSnapshot.docId, 'text': insertText},
+      );
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Accept completion failed: $err');
+      }
+    }
+  }
+
+  Future<void> _triggerHover(Offset anchor) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'code.hover',
+        <String, dynamic>{'docId': _activeSnapshot.docId},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> diags =
+            (raw['diagnostics'] as List<dynamic>? ?? const <dynamic>[])
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false);
+        setState(() {
+          _completionOpen = false;
+          _hoverOpen = true;
+          _hoverSymbol = (raw['symbol'] as String?) ?? '';
+          _hoverSignature = (raw['signature'] as String?) ?? '';
+          _hoverDoc = (raw['documentation'] as String?) ?? '';
+          _hoverSource = (raw['source'] as String?) ?? 'stub-index';
+          _hoverLspAttached = (raw['lspAttached'] as bool?) ?? false;
+          _hoverDiagnostics = diags;
+          _hoverAnchor = anchor;
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'code.hover failed: $err');
+      }
+    }
+  }
+
+  void _dismissEditorOverlays() {
+    if (_completionOpen || _hoverOpen) {
+      setState(() {
+        _completionOpen = false;
+        _hoverOpen = false;
+      });
+    }
+  }
+
+  Future<void> _editBreakpointCondition(int line, String existingCondition) async {
+    final String? cond = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => _NamePromptDialog(
+        title: 'Breakpoint Condition (line $line)',
+        confirmLabel: 'Save Breakpoint',
+        fieldKey: const Key('mach_bp_condition_input'),
+        initialText: existingCondition,
+        hintText: 'e.g. count > 10 (leave empty for unconditional)',
+      ),
+    );
+    if (cond == null || !mounted) return;
+    try {
+      await widget.client.dispatchCommand(
+        'debug.setBreakpoint',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'line': line,
+          'condition': cond,
+        },
+      );
+      await _refreshActiveSnapshot();
+      if (mounted) {
+        setState(() {
+          _statusMessage = cond.isEmpty
+              ? 'Updated breakpoint at line $line'
+              : 'Conditional breakpoint at line $line: $cond';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'debug.setBreakpoint failed: $err');
+      }
+    }
+  }
+
+  Future<void> _jumpToProblem(Map<String, dynamic> problem) async {
+    final String path = (problem['path'] as String?) ?? '';
+    final int line1 = ((problem['line'] as num?)?.toInt() ?? 1).clamp(1, 1000000);
+    final int col1 = ((problem['col'] as num?)?.toInt() ?? 1).clamp(1, 1000000);
+    if (path.isNotEmpty && path != _activeSnapshot.path) {
+      await _openWorkspaceFile(path);
+    }
+    try {
+      final dynamic snapRaw = await widget.client.dispatchCommand(
+        'editor.displaySnapshot',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'startLine': (line1 - 5).clamp(0, 1000000),
+          'maxLines': 120,
+        },
+      );
+      if (snapRaw is Map<String, dynamic> && mounted) {
+        final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
+        int targetOffset = 0;
+        for (final DisplayLineDto row in snap.lines) {
+          if (row.lineNumber == line1 && row.wrapSegment == 0) {
+            targetOffset = row.byteOffsetStart + (col1 - 1).clamp(0, row.text.length);
+            break;
+          }
+        }
+        await widget.client.dispatchCommand(
+          'editor.setSelections',
+          <String, dynamic>{
+            'docId': snap.docId,
+            'selections': <Map<String, int>>[
+              <String, int>{'anchorOffset': targetOffset, 'headOffset': targetOffset},
+            ],
+          },
+        );
+        final dynamic focusedRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{
+            'docId': snap.docId,
+            'startLine': (line1 - 5).clamp(0, 1000000),
+            'maxLines': 120,
+          },
+        );
+        if (focusedRaw is Map<String, dynamic> && mounted) {
+          setState(() {
+            _activeSnapshot = EditorDisplaySnapshotDto.fromJson(focusedRaw);
+            _statusMessage = 'Jumped to ${path.isEmpty ? snap.path : path}:$line1:$col1';
+          });
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Jump to problem failed: $err');
+      }
+    }
+  }
+
   Widget _buildEditorArea(MachTokens tokens) {
     Widget buildPane(String paneKey) {
       return Padding(
@@ -1245,21 +1476,75 @@ class MachShellState extends State<MachShell> {
             onContextActions: _openContextActionsDialog,
             onZoomDelta: _adjustZoom,
             onZoomReset: _resetZoom,
+            onTriggerCompletion: _triggerCompletion,
+            onTriggerHover: _triggerHover,
+            onEditBreakpointCondition: _editBreakpointCondition,
+            completionOpen: _completionOpen,
+            onCompletionMove: _moveCompletionSelection,
+            onCompletionAccept: _acceptCompletion,
+            onDismissOverlays: _dismissEditorOverlays,
           ),
         ),
       );
     }
 
-    if (_layout.editorSplitMode == 'vertical') {
-      return Row(
-        children: <Widget>[
-          Expanded(child: buildPane('editor-primary')),
-          Container(width: 1, color: tokens.borderSubtle),
-          Expanded(child: buildPane('editor-secondary')),
-        ],
-      );
+    final Widget editorBody = _layout.editorSplitMode == 'vertical'
+        ? Row(
+            children: <Widget>[
+              Expanded(child: buildPane('editor-primary')),
+              Container(width: 1, color: tokens.borderSubtle),
+              Expanded(child: buildPane('editor-secondary')),
+            ],
+          )
+        : buildPane('editor-primary');
+
+    if (!_completionOpen && !_hoverOpen) {
+      return editorBody;
     }
-    return buildPane('editor-primary');
+
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints constraints) {
+        final double maxW = constraints.maxWidth;
+        final double maxH = constraints.maxHeight;
+        final double compLeft = _completionAnchor.dx.clamp(12.0, (maxW - 352.0).clamp(12.0, double.infinity));
+        final double compTop = _completionAnchor.dy.clamp(8.0, (maxH - 228.0).clamp(8.0, double.infinity));
+        final double hoverLeft = _hoverAnchor.dx.clamp(12.0, (maxW - 392.0).clamp(12.0, double.infinity));
+        final double hoverTop = _hoverAnchor.dy.clamp(8.0, (maxH - 180.0).clamp(8.0, double.infinity));
+
+        return Stack(
+          children: <Widget>[
+            Positioned.fill(child: editorBody),
+            if (_completionOpen)
+              Positioned(
+                left: compLeft,
+                top: compTop,
+                child: CompletionPopup(
+                  items: _completionItems,
+                  selectedIndex: _completionSelectedIndex,
+                  source: _completionSource,
+                  lspAttached: _completionLspAttached,
+                  onSelect: _acceptCompletion,
+                  onDismiss: _dismissEditorOverlays,
+                ),
+              ),
+            if (_hoverOpen)
+              Positioned(
+                left: hoverLeft,
+                top: hoverTop,
+                child: HoverTooltipCard(
+                  symbol: _hoverSymbol,
+                  signature: _hoverSignature,
+                  documentation: _hoverDoc,
+                  source: _hoverSource,
+                  lspAttached: _hoverLspAttached,
+                  diagnostics: _hoverDiagnostics,
+                  onDismiss: _dismissEditorOverlays,
+                ),
+              ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _buildTopHeaderBar(MachTokens tokens) {
@@ -1702,6 +1987,26 @@ class MachShellState extends State<MachShell> {
             ),
           ),
           const SizedBox(width: 6),
+          IconButton(
+            style: compactTabAction,
+            tooltip: 'Code Completion (Ctrl+Space)',
+            icon: Icon(
+              Icons.auto_awesome_outlined,
+              size: 15,
+              color: _completionOpen ? tokens.accent : tokens.textSecondary,
+            ),
+            onPressed: () => _triggerCompletion(const Offset(110, 44)),
+          ),
+          IconButton(
+            style: compactTabAction,
+            tooltip: 'Quick Documentation / Hover (Ctrl+Q)',
+            icon: Icon(
+              Icons.info_outline,
+              size: 15,
+              color: _hoverOpen ? tokens.accent : tokens.textSecondary,
+            ),
+            onPressed: () => _triggerHover(const Offset(110, 44)),
+          ),
           IconButton(
             style: compactTabAction,
             tooltip: 'Find / Replace in File (Ctrl+F)',
@@ -2330,13 +2635,15 @@ class MachShellState extends State<MachShell> {
         final int errs = (raw['errors'] as num?)?.toInt() ?? 0;
         final int warns = (raw['warnings'] as num?)?.toInt() ?? 0;
         final List<dynamic> list = raw['problems'] as List<dynamic>? ?? const <dynamic>[];
-        final String details = list
-            .whereType<Map<String, dynamic>>()
+        final List<Map<String, dynamic>> typed =
+            list.whereType<Map<String, dynamic>>().toList(growable: false);
+        final String details = typed
             .take(12)
             .map((Map<String, dynamic> p) =>
                 '${p['severity']}: ${p['path']}:${p['line']}:${p['col']} — ${p['message']}')
             .join('\n');
         setState(() {
+          _problemItems = typed;
           _problemsSummary = details.isEmpty
               ? 'Problems: $errs errors, $warns warnings across open buffers'
               : 'Problems: $errs errors, $warns warnings\n$details';
@@ -3084,9 +3391,76 @@ class MachShellState extends State<MachShell> {
         },
       );
     }
+    if (_bottomTab == 'problems') {
+      if (_problemItems.isEmpty) {
+        return SingleChildScrollView(
+          child: Text(
+            _problemsSummary,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontFamily: 'monospace',
+              fontSize: 12,
+            ),
+          ),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            _problemsSummary.split('\n').first,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          ),
+          const SizedBox(height: 4),
+          Expanded(
+            child: ListView.builder(
+              itemCount: _problemItems.length,
+              itemBuilder: (BuildContext ctx, int idx) {
+                final Map<String, dynamic> p = _problemItems[idx];
+                final String sev = (p['severity'] as String?) ?? 'error';
+                final String path = (p['path'] as String?) ?? '';
+                final int line = (p['line'] as num?)?.toInt() ?? 1;
+                final int col = (p['col'] as num?)?.toInt() ?? 1;
+                final String msg = (p['message'] as String?) ?? '';
+                return InkWell(
+                  onTap: () => _jumpToProblem(p),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          sev == 'error' ? Icons.error_outline : Icons.warning_amber_outlined,
+                          size: 13,
+                          color: sev == 'error' ? tokens.errorRed : tokens.syntaxFunction,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '$path:$line:$col — $msg',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      );
+    }
     final String bodyText = _bottomTab == 'debug'
         ? _debugSummary
-        : (_bottomTab == 'problems' ? _problemsSummary : _statusMessage);
+        : _statusMessage;
     return SingleChildScrollView(
       child: Text(
         bodyText,

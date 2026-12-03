@@ -259,6 +259,55 @@ class CodeCanvasRenderBox extends RenderBox {
     return _snapshot.lines[rowIdx].lineNumber;
   }
 
+  /// Returns the existing condition string for a 1-based line breakpoint (or '').
+  String breakpointConditionForLine(int lineNumber) {
+    for (final DisplayLineDto row in _snapshot.lines) {
+      if (row.lineNumber == lineNumber && row.wrapSegment == 0) {
+        return row.breakpointCondition;
+      }
+    }
+    return '';
+  }
+
+  /// Computes local canvas coordinates immediately below the primary caret for
+  /// anchoring inline Completion Popups and Hover Documentation cards.
+  Offset caretLocalOffset() {
+    final double rowH = lineHeight;
+    final double glyphW = charWidth;
+    final double codeStartX = gutterWidth + horizontalPadding;
+    if (_snapshot.selections.isNotEmpty) {
+      final SelectionViewDto sel = _snapshot.selections.first;
+      for (int i = 0; i < _snapshot.lines.length; i++) {
+        final DisplayLineDto row = _snapshot.lines[i];
+        final int rowByteEnd = row.byteOffsetStart + utf8.encode(row.text).length;
+        if (sel.headOffset >= row.byteOffsetStart && sel.headOffset <= rowByteEnd) {
+          final int charCol = _byteColToUtf16Index(row.text, sel.headOffset - row.byteOffsetStart);
+          return Offset(codeStartX + charCol * glyphW, topPadding + (i + 1) * rowH);
+        }
+      }
+    }
+    return Offset(codeStartX, topPadding + rowH);
+  }
+
+  void _paintDiagnosticSquiggle(Canvas canvas, double startX, double endX, double baseY, Color color) {
+    final double width = math.max(charWidth, endX - startX);
+    final Path wave = Path()..moveTo(startX, baseY);
+    const double step = 3.0;
+    bool up = true;
+    for (double x = startX + step; x <= startX + width + step; x += step) {
+      wave.lineTo(math.min(x, startX + width), up ? baseY - 2.0 : baseY + 0.5);
+      up = !up;
+    }
+    canvas.drawPath(
+      wave,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.25
+        ..isAntiAlias = true,
+    );
+  }
+
   /// Resolves [localPosition] inside the canvas to a logical line, byte col, and byte offset.
   CanvasHitPosition? hitTestPosition(Offset localPosition) {
     if (_snapshot.lines.isEmpty) return null;
@@ -436,6 +485,28 @@ class CodeCanvasRenderBox extends RenderBox {
       // 6. Syntax-highlighted source line via cached ParagraphBuilder
       final ui.Paragraph codePara = _getTokenizedLineParagraph(row, isAscii, maxCodeWidth);
       canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
+
+      // 6b. Live diagnostic squiggle underlines (error / warning / info)
+      if (row.diagnostics.isNotEmpty) {
+        for (final DiagnosticSpanDto dg in row.diagnostics) {
+          final int sIdx = isAscii
+              ? dg.startCol.clamp(0, row.text.length)
+              : _byteColToUtf16Index(row.text, dg.startCol);
+          final int eIdx = isAscii
+              ? math.max(sIdx + 1, dg.endCol.clamp(0, row.text.length))
+              : math.max(sIdx + 1, _byteColToUtf16Index(row.text, dg.endCol));
+          final Color sqColor = dg.severity == 'error'
+              ? _tokens.errorRed
+              : (dg.severity == 'warning' ? _tokens.syntaxFunction : _tokens.accent);
+          _paintDiagnosticSquiggle(
+            canvas,
+            codeStartX + sIdx * glyphW,
+            codeStartX + eIdx * glyphW,
+            rowTop + rowH - 2.5,
+            sqColor,
+          );
+        }
+      }
 
       // 7. Folded line badge (`… N lines`)
       if (row.folded && row.foldHiddenLines > 0) {

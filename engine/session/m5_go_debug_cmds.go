@@ -104,7 +104,9 @@ func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
 	s.mu.RUnlock()
 	if sup != nil && sup.Status().Attached {
 		_ = sup.SyncDocument(snap)
+		return
 	}
+	s.applyFallbackDiagnostics(snap)
 }
 
 func (s *Session) rebaseBreakpointsLocked(snap doc.BufferSnapshot, editStart, deletedBytes, insertedBytes int) {

@@ -33,6 +33,13 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onContextActions,
     this.onZoomDelta,
     this.onZoomReset,
+    this.onTriggerCompletion,
+    this.onTriggerHover,
+    this.onEditBreakpointCondition,
+    this.completionOpen = false,
+    this.onCompletionMove,
+    this.onCompletionAccept,
+    this.onDismissOverlays,
     this.fontSize = 14.0,
   });
 
@@ -44,6 +51,13 @@ class InteractiveCodeEditor extends StatefulWidget {
   final VoidCallback? onContextActions;
   final ValueChanged<double>? onZoomDelta;
   final VoidCallback? onZoomReset;
+  final ValueChanged<Offset>? onTriggerCompletion;
+  final ValueChanged<Offset>? onTriggerHover;
+  final void Function(int line, String existingCondition)? onEditBreakpointCondition;
+  final bool completionOpen;
+  final ValueChanged<int>? onCompletionMove;
+  final VoidCallback? onCompletionAccept;
+  final VoidCallback? onDismissOverlays;
   final double fontSize;
 
   @override
@@ -353,12 +367,43 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     final bool alt = HardwareKeyboard.instance.isAltPressed;
 
     // Zero focus traps (AGENTS.md #12): Tab / Shift+Tab always traverse focus,
-    // and Escape exits editor focus cleanly.
+    // and Escape dismisses active overlays or exits editor focus cleanly.
     if (key == LogicalKeyboardKey.tab) {
       return KeyEventResult.ignored;
     }
     if (key == LogicalKeyboardKey.escape) {
+      if (widget.completionOpen) {
+        widget.onDismissOverlays?.call();
+        return KeyEventResult.handled;
+      }
+      widget.onDismissOverlays?.call();
       _focusNode.unfocus();
+      return KeyEventResult.handled;
+    }
+
+    // M14: Active completion popup navigation (Up/Down/Enter) and Ctrl+Space / Ctrl+Q / F1 triggers.
+    if (widget.completionOpen) {
+      if (key == LogicalKeyboardKey.arrowDown) {
+        widget.onCompletionMove?.call(1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        widget.onCompletionMove?.call(-1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+        widget.onCompletionAccept?.call();
+        return KeyEventResult.handled;
+      }
+    }
+    if (ctrl && !alt && key == LogicalKeyboardKey.space && widget.onTriggerCompletion != null) {
+      widget.onTriggerCompletion!(_renderBox?.caretLocalOffset() ?? const Offset(96, 32));
+      return KeyEventResult.handled;
+    }
+    if (((ctrl && !alt && !shift && key == LogicalKeyboardKey.keyQ) ||
+            key == LogicalKeyboardKey.f1) &&
+        widget.onTriggerHover != null) {
+      widget.onTriggerHover!(_renderBox?.caretLocalOffset() ?? const Offset(96, 32));
       return KeyEventResult.handled;
     }
 
@@ -592,6 +637,14 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
 
     final int? bpLine = box.hitTestBreakpointGutter(details.localPosition);
     if (bpLine != null) {
+      if (HardwareKeyboard.instance.isShiftPressed &&
+          widget.onEditBreakpointCondition != null) {
+        widget.onEditBreakpointCondition!(
+          bpLine,
+          box.breakpointConditionForLine(bpLine),
+        );
+        return;
+      }
       _dispatchAndRefresh(
         'debug.setBreakpoint',
         <String, dynamic>{'docId': widget.snapshot.docId, 'line': bpLine},
@@ -884,6 +937,17 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     PointerDeviceKind.invertedStylus,
                   },
                   onTapDown: _handleTapDown,
+                  onSecondaryTapDown: (TapDownDetails details) {
+                    final CodeCanvasRenderBox? box = _renderBox;
+                    if (box == null) return;
+                    final int? bpLine = box.hitTestBreakpointGutter(details.localPosition);
+                    if (bpLine != null && widget.onEditBreakpointCondition != null) {
+                      widget.onEditBreakpointCondition!(
+                        bpLine,
+                        box.breakpointConditionForLine(bpLine),
+                      );
+                    }
+                  },
                   onPanStart: _handlePanStart,
                   onPanUpdate: _handlePanUpdate,
                   onPanEnd: _handlePanEnd,

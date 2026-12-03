@@ -102,6 +102,8 @@ func Items() []Item {
 		{ID: "polyglot.navigate", Menu: "Navigate", MenuPath: []string{"Navigate", "Jump Across Go <-> Flutter Bridge"}, Label: "Jump Across Go <-> Flutter Bridge", ExpectedReach: ReachEngine},
 
 		// Code & Refactor
+		{ID: "code.complete", Menu: "Code", MenuPath: []string{"Code", "Code Completion", "Basic"}, Label: "Basic Code Completion", DefaultShortcut: "Ctrl+Space", ExpectedReach: ReachEngine},
+		{ID: "code.hover", Menu: "Code", MenuPath: []string{"Code", "Quick Documentation"}, Label: "Quick Documentation / Hover", DefaultShortcut: "Ctrl+Q", ExpectedReach: ReachEngine},
 		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngine},
 		{ID: "workspace.problems", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Inspect Problems"}, Label: "Inspect Workspace Problems", ExpectedReach: ReachEngine},
 		{ID: "refactor.rename", Menu: "Refactor", MenuPath: []string{"Refactor", "Rename…"}, Label: "Rename…", DefaultShortcut: "Shift+F6", ExpectedReach: ReachEngine},

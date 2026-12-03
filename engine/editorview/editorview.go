@@ -40,15 +40,26 @@ type SelectionView struct {
 	HeadOffset   int `json:"headOffset"`
 }
 
+// DiagnosticSpan projects an edit-rebasing doc.Diagnostic onto column bounds
+// within a single visual DisplayLine for squiggle rendering and hover tooltips.
+type DiagnosticSpan struct {
+	StartCol int    `json:"startCol"`
+	EndCol   int    `json:"endCol"`
+	Severity string `json:"severity"` // "error" | "warning" | "info"
+	Source   string `json:"source,omitempty"`
+	Message  string `json:"message"`
+}
+
 // DisplayLine contains everything a frontend needs to paint a single visible
 // visual row without holding a syntax tree or full text buffer in UI memory.
 type DisplayLine struct {
-	LineNumber      int                `json:"lineNumber"` // 1-based logical line
-	WrapSegment     int                `json:"wrapSegment,omitempty"`
-	ByteOffsetStart int                `json:"byteOffsetStart"` // document byte offset at col 0 of this row
-	ColOffsetStart  int                `json:"colOffsetStart,omitempty"`
-	Text            string             `json:"text"`
-	Tokens          []syntax.TokenSpan `json:"tokens,omitempty"`
+	LineNumber          int                `json:"lineNumber"` // 1-based logical line
+	WrapSegment         int                `json:"wrapSegment,omitempty"`
+	ByteOffsetStart     int                `json:"byteOffsetStart"` // document byte offset at col 0 of this row
+	ColOffsetStart      int                `json:"colOffsetStart,omitempty"`
+	Text                string             `json:"text"`
+	Tokens              []syntax.TokenSpan `json:"tokens,omitempty"`
+	Diagnostics         []DiagnosticSpan   `json:"diagnostics,omitempty"`
 	GutterIcon          GutterIconKind     `json:"gutterIcon,omitempty"`
 	GutterTarget        string             `json:"gutterTarget,omitempty"`
 	HasError            bool               `json:"hasError,omitempty"`
@@ -57,8 +68,8 @@ type DisplayLine struct {
 	Coverage            string             `json:"coverage,omitempty"`   // "covered" | "uncovered"
 	InlineHint          string             `json:"inlineHint,omitempty"` // e.g. pprof CPU/alloc hint
 	Foldable            bool               `json:"foldable,omitempty"`
-	Folded          bool               `json:"folded,omitempty"`
-	FoldHiddenLines int                `json:"foldHiddenLines,omitempty"`
+	Folded              bool               `json:"folded,omitempty"`
+	FoldHiddenLines     int                `json:"foldHiddenLines,omitempty"`
 }
 
 // EditorDisplaySnapshot is the toolkit-agnostic viewport slice sent over RPC.
@@ -145,12 +156,52 @@ func BuildSnapshotWithOptions(
 	gutterByLine := computeViewportGutter(snap, startLine, scanEnd)
 	foldableStarts := DiscoverFoldRanges(snap.Rope, tree, startLine, scanEnd)
 
-	errLines := make(map[int]bool, len(snap.Diagnostics))
-	for _, dg := range snap.Diagnostics {
-		if dg.Severity == doc.SeverityError {
-			if lc, err := snap.Rope.ByteToLineCol(dg.Start.Offset); err == nil {
-				errLines[lc.Line] = true
+	var errLines map[int]bool
+	var diagByLine map[int][]DiagnosticSpan
+	if len(snap.Diagnostics) > 0 {
+		errLines = make(map[int]bool, len(snap.Diagnostics))
+		diagByLine = make(map[int][]DiagnosticSpan, len(snap.Diagnostics))
+		docBytes := snap.Rope.ByteLen()
+		for _, dg := range snap.Diagnostics {
+			sOff := clampOffset(dg.Start.Offset, docBytes)
+			eOff := clampOffset(dg.End.Offset, docBytes)
+			if eOff < sOff {
+				eOff = sOff
 			}
+			sLC, err := snap.Rope.ByteToLineCol(sOff)
+			if err != nil {
+				continue
+			}
+			eLC, err2 := snap.Rope.ByteToLineCol(eOff)
+			if err2 != nil {
+				eLC = sLC
+			}
+			if dg.Severity == doc.SeverityError {
+				errLines[sLC.Line] = true
+			}
+			sev := "info"
+			switch dg.Severity {
+			case doc.SeverityError:
+				sev = "error"
+			case doc.SeverityWarning, doc.SeverityWeakWarning:
+				sev = "warning"
+			}
+			endCol := eLC.Col
+			if eLC.Line > sLC.Line {
+				if lt, ltErr := snap.Rope.LineText(sLC.Line); ltErr == nil {
+					endCol = len(lt)
+				}
+			}
+			if endCol <= sLC.Col {
+				endCol = sLC.Col + 1
+			}
+			diagByLine[sLC.Line] = append(diagByLine[sLC.Line], DiagnosticSpan{
+				StartCol: sLC.Col,
+				EndCol:   endCol,
+				Severity: sev,
+				Source:   dg.Source,
+				Message:  dg.Message,
+			})
 		}
 	}
 
@@ -185,12 +236,17 @@ func BuildSnapshotWithOptions(
 		covState := opts.CoverageLines[ln+1]
 		profHint := opts.ProfileHints[ln+1]
 
+		var lineDiags []DiagnosticSpan
+		if diagByLine != nil {
+			lineDiags = diagByLine[ln]
+		}
 		if opts.SoftWrapColumn <= 0 || len(txt) <= opts.SoftWrapColumn {
 			lines = append(lines, DisplayLine{
 				LineNumber:          ln + 1,
 				ByteOffsetStart:     lineByteStart,
 				Text:                txt,
 				Tokens:              tokens,
+				Diagnostics:         lineDiags,
 				GutterIcon:          g.icon,
 				GutterTarget:        g.name,
 				HasError:            errLines[ln],
@@ -208,6 +264,22 @@ func BuildSnapshotWithOptions(
 				if len(lines) >= maxLines {
 					break
 				}
+				var segDiags []DiagnosticSpan
+				if len(lineDiags) > 0 {
+					segEnd := seg.colStart + len(seg.text)
+					for _, ds := range lineDiags {
+						if ds.EndCol <= seg.colStart || ds.StartCol >= segEnd {
+							continue
+						}
+						segDiags = append(segDiags, DiagnosticSpan{
+							StartCol: max(ds.StartCol, seg.colStart) - seg.colStart,
+							EndCol:   min(ds.EndCol, segEnd) - seg.colStart,
+							Severity: ds.Severity,
+							Source:   ds.Source,
+							Message:  ds.Message,
+						})
+					}
+				}
 				row := DisplayLine{
 					LineNumber:      ln + 1,
 					WrapSegment:     segIdx,
@@ -215,6 +287,7 @@ func BuildSnapshotWithOptions(
 					ColOffsetStart:  seg.colStart,
 					Text:            seg.text,
 					Tokens:          seg.tokens,
+					Diagnostics:     segDiags,
 					HasError:        errLines[ln],
 				}
 				if segIdx == 0 {

@@ -1,8 +1,8 @@
 # Mach roadmap
 
-**Stage: M13 Daily-Driver Editor & Shell Polish (`1.0` GA Track — `M0–M13` COMPLETE ✅)**
+**Stage: M14 Deep Live IDE UX (`1.0` GA Track — `M0–M14` COMPLETE ✅)**
 
-> **Last reviewed:** 2026-12-03 · **Last updated:** 2026-12-03 · **Change:** major (`M13` completed — multi-open reorderable editor tabs (`doc.list`/`doc.close`, `Ctrl+Tab`, `Ctrl+F4`), real `.gitignore`-filtered recursive collapsible Project file tree with create/rename/delete (`workspace.listTree`/`createFile`/`renameFile`/`deleteFile`), inline Find/Replace bar (`Ctrl+F`/`Ctrl+H`, `editor.findInDoc`/`editor.replaceInDoc` with single-step undo, `Aa`/`W`/`.*`), `Shift+Click` selection extend, and persisted `Preferences.UIZoom` (`prefs.setZoom` -> `.mach/prefs.json`) -> **128/128 catalog actions = 100.0%, 119 headless commands, 0 dead settings of 11, 18/18 Flutter tests passing**) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
+> **Last reviewed:** 2026-12-04 · **Last updated:** 2026-12-04 · **Change:** major (`M14` completed — live LSP + StubIndex inline completion popup (`code.complete`, `Ctrl+Space`), Quick Docs / Hover tooltip card (`code.hover`, `Ctrl+Q`/`F1`), live diagnostic squiggles in `EditorDisplaySnapshot` & `CodeCanvas` (backed by LSP + fast `go/parser` fallback), clickable `PROBLEMS` rows jumping straight to `path:line:col`, and interactive Breakpoint Condition editor (`Shift+Click` / right-click on gutter) -> **130/130 catalog actions = 100.0%, 121 headless commands, 0 dead settings of 11, 20/20 Flutter tests passing**) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
 
 Mach's one-page summary of readiness against daily professional Go and Flutter development workflows.
 Detail: [target-app parity](docs/target-app-parity.md) (methodology & weights), [gaps](docs/gaps.md) (ranked backlog), [roadmap](docs/roadmap.md) (`M0–M12` milestones & Alpha/Beta Gates), [scorecard](docs/scorecard.md) and [parity checklist](docs/parity-checklist.md) (both generated and verified in CI), [architecture](docs/architecture.md).
@@ -11,7 +11,7 @@ Detail: [target-app parity](docs/target-app-parity.md) (methodology & weights), 
 
 | Metric | Value | Kind |
 |---|---|---|
-| **Action catalog breadth** | **100.0%** (128 / 128 catalog actions live; 119 headless Engine commands; 0 engine gaps) | measured (`go run ./cmd/xtask parity`) |
+| **Action catalog breadth** | **100.0%** (130 / 130 catalog actions live; 121 headless Engine commands; 0 engine gaps) | measured (`go run ./cmd/xtask parity`) |
 | **Performance budgets (`P1–P10`)** | **10 / 10 ENFORCED & PASS** (`P9` idle RSS `41 MB <= 250 MB` on 500k LOC corpus) | measured (`go run ./cmd/xtask scorecard`) |
 | **Ready for real work** | **~90%** (Beta Parity Gate `>= 75%` **EXCEEDED**) | estimated: weighted by dimension below |
 | Go backend practitioner | ~92% | estimated: full Go loop + `gopls` + Delve + transactional refactorings + Git 3-way merge + Terminal + `pprof`/coverage + `.http`/DB + `.wasm` plug-ins + Vim/i18n live |
@@ -46,6 +46,7 @@ All `M0–M12` Beta milestones are complete. Next phase: `1.0` GA hardening (cod
 
 | Date | Entry |
 |---|---|
+| 2026-12-04 | `M14` completed (**130/130 catalog actions = 100.0%, 121 headless commands, 0 dead settings of 11, 20/20 Flutter tests**): live LSP + StubIndex inline completion popup (`code.complete`, `Ctrl+Space`), Quick Docs / Hover card (`code.hover`, `Ctrl+Q`/`F1`), live wavy diagnostic squiggles in `EditorDisplaySnapshot` & `CodeCanvas` (LSP + `go/parser` fallback), clickable `PROBLEMS` jump-to-location rows, interactive Breakpoint Condition dialog (`Shift+Click`/right-click gutter), plus Linux trackpad two-finger scroll isolation fix (`ca0a4ec`). |
 | 2026-12-03 | `M13` completed (**128/128 catalog actions = 100.0%, 119 headless commands, 0 dead settings of 11, 18/18 Flutter tests**): multi-open reorderable editor tabs (`doc.list`/`doc.close`, `Ctrl+Tab`/`Ctrl+F4`), `.gitignore`-filtered recursive collapsible Project file tree with workspace-contained create/rename/delete (`workspace.listTree`/`createFile`/`renameFile`/`deleteFile`), inline Find/Replace bar (`Ctrl+F`/`Ctrl+H`, `editor.findInDoc`/`editor.replaceInDoc` with single-step undo, case/whole-word/regex), `Shift+Click` selection extend, and persisted `Preferences.UIZoom` (`prefs.setZoom` -> `.mach/prefs.json`). |
 | 2026-12-03 | `M12` completed (**Beta Parity Gate PASSED — ALL `M0–M12` MILESTONES DONE**): `500k LOC` Go + Flutter corpus verified (`P9` `41 MB` idle RSS `<= 250 MB`, `10/10` budgets enforced & passing), optional `L4` Vim modal layer (`editor.vimToggle`/`editor.vimKey`), 5-locale `i18n` catalog (`en`, `es`, `de`, `ja`, `zh-Hans` via `i18n.getCatalog` + `MachL10n`), and cross-OS `CGO_ENABLED=0` packaging (`xtask crossbuild`, `scripts/package.sh` producing Linux `.deb`/`.tar.gz`, macOS & Windows archives + `SHA256SUMS.txt`). |
 | 2026-12-03 | `M11` completed (**116/116 catalog actions = 100.0%, 107 headless commands, 33/33 scorecard items done**): pure-Go `wazero v1.12.0` (`CGO_ENABLED=0`) zero-import `.wasm` plug-in host (`plugin.install`/`list`/`run`/`reload`/`uninstall`) trapping hostile WASI imports, infinite loops & OOM allocations cleanly, 1-click MCP client registration (`ai.mcpConfig` + `PluginsAndAIDialog`), and 10-task external AI agent MCP refactoring E2E test. |
