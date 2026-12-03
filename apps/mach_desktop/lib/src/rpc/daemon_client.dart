@@ -1592,6 +1592,94 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'remainingIds': List<String>.from(_previewOpenDocs),
           'openCount': _previewOpenDocs.length,
         };
+      case 'workspace.listTemplates':
+        return <String, dynamic>{
+          'count': 5,
+          'templates': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'go-cli',
+              'name': 'Go Application',
+              'category': 'Go',
+              'description': 'Pure Go module with runnable main.go, table-driven unit test, and .gitignore',
+              'entryFile': 'main.go',
+              'files': <String>['go.mod', 'main.go', 'main_test.go', '.gitignore'],
+            },
+            <String, dynamic>{
+              'id': 'go-service',
+              'name': 'Go HTTP Service',
+              'category': 'Go',
+              'description': 'Go net/http JSON API server with /health handler, httptest suite, and .http file',
+              'entryFile': 'main.go',
+              'files': <String>['go.mod', 'main.go', 'main_test.go', 'requests.http', '.gitignore'],
+            },
+            <String, dynamic>{
+              'id': 'flutter-app',
+              'name': 'Flutter App',
+              'category': 'Flutter',
+              'description': 'Flutter application with Material 3 app scaffold, widget test, and pubspec.yaml',
+              'entryFile': 'lib/main.dart',
+              'files': <String>['pubspec.yaml', 'lib/main.dart', 'test/widget_test.dart', '.gitignore'],
+            },
+            <String, dynamic>{
+              'id': 'polyglot-fullstack',
+              'name': 'Polyglot Go + Flutter Stack',
+              'category': 'Polyglot',
+              'description': 'Connected Go JSON API backend + Flutter frontend with go.work and Compound Run config',
+              'entryFile': 'backend/main.go',
+              'files': <String>['go.work', 'backend/go.mod', 'backend/main.go', 'frontend/pubspec.yaml', 'frontend/lib/main.dart'],
+            },
+            <String, dynamic>{
+              'id': 'empty',
+              'name': 'Empty Project',
+              'category': 'General',
+              'description': 'Minimal empty workspace with README.md and .gitignore',
+              'entryFile': 'README.md',
+              'files': <String>['README.md', '.gitignore'],
+            },
+          ],
+        };
+      case 'workspace.createProject':
+        final String parentDir = ((params['parentDir'] as String?) ?? '/projects').trim();
+        final String name = ((params['name'] as String?) ?? '').trim();
+        final String template = ((params['template'] as String?) ?? 'go-cli').trim();
+        if (name.isEmpty) {
+          throw Exception('project name is required');
+        }
+        final String rootDir = '$parentDir/$name';
+        final String entryRel = template == 'flutter-app'
+            ? 'lib/main.dart'
+            : (template == 'polyglot-fullstack'
+                ? 'backend/main.go'
+                : (template == 'empty' ? 'README.md' : 'main.go'));
+        final String entryAbs = '$rootDir/$entryRel';
+        _previewFiles
+          ..clear()
+          ..[entryAbs] = template == 'flutter-app'
+              ? "import 'package:flutter/material.dart';\n\nvoid main() => runApp(const App());\n"
+              : 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from $name!")\n}\n';
+        _previewDirs.clear();
+        _previewOpenDocs
+          ..clear()
+          ..add(entryAbs);
+        _activePreviewDoc = entryAbs;
+        _buffer = _previewFiles[entryAbs]!;
+        _selections = <(int, int)>[(0, 0)];
+        _revision++;
+        return <String, dynamic>{
+          'rootDir': rootDir,
+          'name': name,
+          'template': template,
+          'entryFile': entryAbs,
+          'entryRel': entryRel,
+          'files': <String>[entryRel],
+          'opened': true,
+          'workspace': <String, dynamic>{
+            'indexedSymbols': 2,
+            'runConfigurations': <Map<String, dynamic>>[
+              <String, dynamic>{'name': 'Run $name ($template)'},
+            ],
+          },
+        };
       case 'workspace.listTree':
         final Set<String> dirs = <String>{..._previewDirs};
         for (final String f in _previewFiles.keys) {

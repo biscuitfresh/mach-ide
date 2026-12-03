@@ -12,6 +12,7 @@ import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
 import 'keymap_dialog.dart';
+import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
 import 'three_way_merge_dialog.dart';
 
@@ -79,6 +80,7 @@ class MachShellState extends State<MachShell> {
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
+  String? _activeWorkspaceDir;
 
   // M13: Multi-tab editor strip, recursive collapsible Project file tree, and inline Find/Replace.
   final List<Map<String, dynamic>> _openTabs = <Map<String, dynamic>>[];
@@ -131,6 +133,7 @@ class MachShellState extends State<MachShell> {
   void initState() {
     super.initState();
     _activeSnapshot = widget.initialSnapshot;
+    _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
     if (widget.client is UnixSocketEngineClient) {
       Future<void>.microtask(_bootstrapFromDaemon);
@@ -404,9 +407,9 @@ class MachShellState extends State<MachShell> {
 
   Future<void> _refreshWorkspaceTree() async {
     try {
+      final String? wsDir = _activeWorkspaceDir ?? widget.workspaceDir;
       final Map<String, dynamic> params = <String, dynamic>{
-        if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-          'rootDir': widget.workspaceDir,
+        if (wsDir != null && wsDir.isNotEmpty) 'rootDir': wsDir,
       };
       final dynamic raw = await widget.client.dispatchCommand('workspace.listTree', params);
       if (!mounted) return;
@@ -417,6 +420,108 @@ class MachShellState extends State<MachShell> {
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _applyOpenedWorkspaceResult(String rootDir, dynamic openedPayload, {String? entryFile}) async {
+    int symbols = 0;
+    if (openedPayload is Map<String, dynamic>) {
+      symbols = (openedPayload['indexedSymbols'] as num?)?.toInt() ?? 0;
+      final List<dynamic> rawCfgs =
+          openedPayload['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
+      final List<String> names = rawCfgs
+          .whereType<Map<String, dynamic>>()
+          .map((Map<String, dynamic> c) => (c['name'] as String?) ?? '')
+          .where((String n) => n.isNotEmpty)
+          .toList(growable: false);
+      if (names.isNotEmpty && mounted) {
+        setState(() {
+          _runConfigs = names;
+          if (!_runConfigs.contains(_selectedRunConfig)) {
+            _selectedRunConfig = _runConfigs.first;
+          }
+        });
+      }
+    }
+    setState(() {
+      _activeWorkspaceDir = rootDir;
+      _openTabs.clear();
+      _selectedTreePath = '';
+      _expandedDirs
+        ..clear()
+        ..addAll(<String>{'backend', 'frontend', 'lib', 'cmd', 'pkg', 'engine', 'apps'});
+    });
+    await _refreshWorkspaceTree();
+    if (entryFile != null && entryFile.isNotEmpty) {
+      await _openWorkspaceFile(entryFile);
+    } else {
+      final Map<String, dynamic>? firstFile = _treeEntries.cast<Map<String, dynamic>?>().firstWhere(
+            (Map<String, dynamic>? e) => e != null && e['isDir'] != true,
+            orElse: () => null,
+          );
+      if (firstFile != null) {
+        final String p = (firstFile['path'] as String?) ?? '';
+        if (p.isNotEmpty) {
+          await _openWorkspaceFile(p);
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _statusMessage = 'Workspace opened: $rootDir ($symbols indexed symbols)';
+      });
+    }
+  }
+
+  Future<void> _openNewProjectDialog() async {
+    final Map<String, dynamic>? created = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext ctx) => NewProjectDialog(
+        client: widget.client,
+        initialParentDir: _activeWorkspaceDir ?? widget.workspaceDir,
+      ),
+    );
+    if (created == null || !mounted) return;
+    final String rootDir = (created['rootDir'] as String?) ?? '';
+    final String entryFile = (created['entryFile'] as String?) ?? '';
+    if (rootDir.isNotEmpty) {
+      await _applyOpenedWorkspaceResult(
+        rootDir,
+        created['workspace'],
+        entryFile: entryFile,
+      );
+      if (mounted) {
+        setState(() {
+          _statusMessage =
+              'Created ${created['template'] ?? ''} project "${created['name'] ?? ''}" at $rootDir';
+        });
+      }
+    }
+  }
+
+  Future<void> _openWorkspaceFolderDialog() async {
+    final String? entered = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => _NamePromptDialog(
+        title: 'Open Workspace Folder',
+        confirmLabel: 'Open',
+        fieldKey: const Key('mach_open_workspace_input'),
+        initialText: _activeWorkspaceDir ?? widget.workspaceDir ?? '',
+        hintText: '/path/to/project',
+      ),
+    );
+    if (entered == null || entered.isEmpty || !mounted) return;
+    try {
+      final dynamic opened = await widget.client.dispatchCommand(
+        'workspace.open',
+        <String, dynamic>{'rootDir': entered},
+      );
+      if (!mounted) return;
+      await _applyOpenedWorkspaceResult(entered, opened);
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.open failed: $err');
+      }
+    }
   }
 
   Future<void> _switchToTab(String docId) async {
@@ -937,6 +1042,15 @@ class MachShellState extends State<MachShell> {
 
   Future<void> _invokeCommand(String commandId, [Map<String, dynamic>? params]) async {
     switch (commandId) {
+      case 'workspace.createProject':
+        await _openNewProjectDialog();
+        return;
+      case 'workspace.open':
+        if (params == null) {
+          await _openWorkspaceFolderDialog();
+          return;
+        }
+        break;
       case 'window.toggleProjectDock':
         await _updateLayout(_layout.copyWith(showProject: !_layout.showProject));
         return;
@@ -990,6 +1104,8 @@ class MachShellState extends State<MachShell> {
   Future<void> _openSearchEverywhereDialog() async {
     final MachTokens tokens = MachTokens.of(context);
     final List<(String, String, String)> catalogActions = <(String, String, String)>[
+      ('workspace.createProject', 'New Project… (Go · Flutter · Polyglot)', 'Ctrl+Shift+N'),
+      ('workspace.open', 'Open Workspace Folder…', 'Ctrl+O'),
       ('workspace.inspect', 'Inspect Polyglot Workspace', 'Engine'),
       ('polyglot.graph', 'Polyglot Go <-> Flutter Symbol Graph', 'Polyglot'),
       ('run.startCompound', 'Run Compound Stack (Go + Flutter)', 'Shift+F10'),
@@ -1070,6 +1186,10 @@ class MachShellState extends State<MachShell> {
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): () =>
             _invokeCommand('navigate.searchEverywhere'),
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true, shift: true):
+            _openNewProjectDialog,
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true):
+            _openWorkspaceFolderDialog,
         const SingleActivator(LogicalKeyboardKey.digit1, alt: true): () =>
             _invokeCommand('window.toggleProjectDock'),
         const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
@@ -1572,10 +1692,25 @@ class MachShellState extends State<MachShell> {
               fontSize: 13,
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 6),
+          IconButton(
+            style: compactIconStyle,
+            tooltip: 'New Project… (Ctrl+Shift+N)',
+            icon: Icon(Icons.add_box_outlined, size: 17, color: tokens.accent),
+            onPressed: _openNewProjectDialog,
+          ),
+          IconButton(
+            style: compactIconStyle,
+            tooltip: 'Open Workspace Folder… (Ctrl+O)',
+            icon: Icon(Icons.folder_open_outlined, size: 17, color: tokens.textSecondary),
+            onPressed: _openWorkspaceFolderDialog,
+          ),
+          const SizedBox(width: 6),
           Expanded(
             child: Text(
-              'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
+              _activeWorkspaceDir != null && _activeWorkspaceDir!.isNotEmpty
+                  ? '${_activeWorkspaceDir!.split('/').last}  [${_activeWorkspaceDir!}]'
+                  : 'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),

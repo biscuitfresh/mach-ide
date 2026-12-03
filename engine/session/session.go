@@ -1239,6 +1239,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM12VimAndI18nCommands(reg)
 	registerM13DailyDriverCommands(reg)
 	registerM14IDEUXCommands(reg)
+	registerProjectWizardCommands(reg)
 
 	return reg
 }

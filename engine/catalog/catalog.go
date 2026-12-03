@@ -30,6 +30,8 @@ type Item struct {
 func Items() []Item {
 	return []Item{
 		// File
+		{ID: "workspace.listTemplates", Menu: "File", MenuPath: []string{"File", "New", "Project Templates"}, Label: "List Project Templates", ExpectedReach: ReachEngine},
+		{ID: "workspace.createProject", Menu: "File", MenuPath: []string{"File", "New", "Project…"}, Label: "New Project…", DefaultShortcut: "Ctrl+Shift+N", ExpectedReach: ReachEngine},
 		{ID: "workspace.open", Menu: "File", MenuPath: []string{"File", "Open Workspace…"}, Label: "Open Workspace…", DefaultShortcut: "Ctrl+O", ExpectedReach: ReachEngine},
 		{ID: "doc.newScratch", Menu: "File", MenuPath: []string{"File", "New Scratch Buffer"}, Label: "New Scratch Buffer", DefaultShortcut: "Ctrl+Alt+Shift+Insert", ExpectedReach: ReachEngine},
 		{ID: "doc.open", Menu: "File", MenuPath: []string{"File", "Open File…"}, Label: "Open File…", ExpectedReach: ReachEngine},
