@@ -40,6 +40,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onCompletionMove,
     this.onCompletionAccept,
     this.onDismissOverlays,
+    this.keymapPreset = 'intellij',
     this.fontSize = 14.0,
   });
 
@@ -58,6 +59,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<int>? onCompletionMove;
   final VoidCallback? onCompletionAccept;
   final VoidCallback? onDismissOverlays;
+  final String keymapPreset;
   final double fontSize;
 
   @override
@@ -429,7 +431,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
-    // Undo / Redo / Save / IntelliJ power-editing
+    // Undo / Redo / Save / IntelliJ & Eclipse power-editing
+    final bool isEclipse = widget.keymapPreset == 'eclipse';
     if (ctrl && !alt && key == LogicalKeyboardKey.keyZ) {
       _dispatchAndRefresh(shift ? 'edit.redo' : 'edit.undo', const <String, dynamic>{});
       return KeyEventResult.handled;
@@ -445,15 +448,40 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyD) {
       _dispatchAndRefresh(
-        'editor.duplicateLine',
+        isEclipse ? 'editor.deleteLine' : 'editor.duplicateLine',
         <String, dynamic>{'docId': widget.snapshot.docId},
       );
       return KeyEventResult.handled;
     }
     if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyY) {
       _dispatchAndRefresh(
-        'editor.deleteLine',
+        isEclipse ? 'edit.redo' : 'editor.deleteLine',
+        isEclipse ? const <String, dynamic>{} : <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (isEclipse && ctrl && alt && !shift && key == LogicalKeyboardKey.arrowDown) {
+      _dispatchAndRefresh(
+        'editor.duplicateLine',
         <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      return KeyEventResult.handled;
+    }
+    if (isEclipse && ctrl && !alt && !shift && key == LogicalKeyboardKey.digit1) {
+      widget.onContextActions?.call();
+      return KeyEventResult.handled;
+    }
+    if (isEclipse && !ctrl && !alt && !shift && key == LogicalKeyboardKey.f3) {
+      final int col =
+          widget.snapshot.selections.isNotEmpty ? widget.snapshot.selections.first.headCol : 0;
+      _dispatchAndRefresh(
+        'navigate.goToDeclaration',
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          'line': widget.snapshot.activeLine,
+          'col': col,
+        },
+        ensureCaretVisible: false,
       );
       return KeyEventResult.handled;
     }
@@ -464,7 +492,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       );
       return KeyEventResult.handled;
     }
-    if (alt && shift && !ctrl && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+    if (isEclipse && alt && !shift && !ctrl && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
       _dispatchAndRefresh(
         'editor.moveLine',
         <String, dynamic>{
@@ -474,9 +502,26 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       );
       return KeyEventResult.handled;
     }
+    if (alt && shift && !ctrl && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+      if (isEclipse) {
+        _dispatchAndRefresh(
+          key == LogicalKeyboardKey.arrowUp ? 'edit.expandSelection' : 'edit.shrinkSelection',
+          <String, dynamic>{'docId': widget.snapshot.docId},
+        );
+      } else {
+        _dispatchAndRefresh(
+          'editor.moveLine',
+          <String, dynamic>{
+            'docId': widget.snapshot.docId,
+            'direction': key == LogicalKeyboardKey.arrowUp ? 'up' : 'down',
+          },
+        );
+      }
+      return KeyEventResult.handled;
+    }
 
     // Extend / Shrink selection, Fold, Go to Declaration/Implementation, Breakpoint, Multi-cursor
-    if (ctrl && !alt && key == LogicalKeyboardKey.keyW) {
+    if (!isEclipse && ctrl && !alt && key == LogicalKeyboardKey.keyW) {
       _dispatchAndRefresh(
         shift ? 'edit.shrinkSelection' : 'edit.expandSelection',
         <String, dynamic>{'docId': widget.snapshot.docId},

@@ -74,6 +74,32 @@ func TestM4KeymapPresetsOverridesConflictsAndPersistence(t *testing.T) {
 	if got.Preset != "vscode" || got.Overrides["doc.save"] != "Ctrl+Alt+S" {
 		t.Fatalf("expected persisted keymap after restart, got %+v", got)
 	}
+
+	// Verify Eclipse preset (and all presets) have zero default conflicts and Eclipse bindings persist.
+	for _, presetName := range []string{"intellij", "vscode", "macos", "eclipse"} {
+		sClean := session.New(vfs.NewMemFS())
+		rawP, err := sClean.Dispatch("keymap.setPreset", mustJSON(t, map[string]any{"preset": presetName}))
+		if err != nil {
+			sClean.Close()
+			t.Fatalf("keymap.setPreset(%s): %v", presetName, err)
+		}
+		p := rawP.(session.KeymapProfile)
+		if len(p.Conflicts) != 0 {
+			sClean.Close()
+			t.Fatalf("preset %q has default conflicts: %+v", presetName, p.Conflicts)
+		}
+		if presetName == "eclipse" {
+			found := map[string]string{}
+			for _, b := range p.Bindings {
+				found[b.ActionID] = b.Shortcut
+			}
+			if found["editor.deleteLine"] != "Ctrl+D" || found["edit.redo"] != "Ctrl+Y" || found["navigate.searchEverywhere"] != "Ctrl+3" {
+				sClean.Close()
+				t.Fatalf("unexpected Eclipse shortcuts: %+v", found)
+			}
+		}
+		sClean.Close()
+	}
 }
 
 func TestM4BackgroundJobPoolStartListAndCancel(t *testing.T) {

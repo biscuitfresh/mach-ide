@@ -1408,7 +1408,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         return _buildKeymapProfile().toJson();
       case 'keymap.setPreset':
         final String preset = (params['preset'] as String?) ?? 'intellij';
-        if (preset == 'intellij' || preset == 'vscode' || preset == 'macos') {
+        if (preset == 'intellij' || preset == 'vscode' || preset == 'macos' || preset == 'eclipse') {
           _keymapPreset = preset;
         }
         return _buildKeymapProfile().toJson();
@@ -2407,25 +2407,38 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   }
 
   KeymapProfileDto _buildKeymapProfile() {
-    const List<(String, String, String, String, String)> defaults =
-        <(String, String, String, String, String)>[
-      ('navigate.searchEverywhere', 'Search Everywhere', 'Ctrl+Shift+A', 'Ctrl+Shift+P', 'Meta+Shift+A'),
-      ('navigate.findInFiles', 'Find in Files', 'Ctrl+Shift+F', 'Ctrl+Shift+F', 'Meta+Shift+F'),
-      ('doc.save', 'Save File', 'Ctrl+S', 'Ctrl+S', 'Meta+S'),
-      ('edit.undo', 'Undo', 'Ctrl+Z', 'Ctrl+Z', 'Meta+Z'),
-      ('edit.redo', 'Redo', 'Ctrl+Shift+Z', 'Ctrl+Y', 'Meta+Shift+Z'),
-      ('edit.expandSelection', 'Extend Selection', 'Ctrl+W', 'Alt+Shift+Right', 'Alt+Up'),
-      ('edit.shrinkSelection', 'Shrink Selection', 'Ctrl+Shift+W', 'Alt+Shift+Left', 'Alt+Down'),
-      ('editor.toggleFold', 'Toggle Code Fold', 'Ctrl+.', 'Ctrl+Shift+[', 'Meta+.'),
-      ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Ctrl+\\', 'Ctrl+F5', 'Meta+\\'),
-      ('window.splitEditorVertical', 'Split Editor Vertically', 'Ctrl+Shift+\\', 'Ctrl+Alt+\\', 'Meta+Shift+\\'),
-      ('window.toggleProjectDock', 'Toggle Project Tool Window', 'Alt+1', 'Ctrl+B', 'Meta+1'),
-      ('window.toggleRunDock', 'Toggle Run Tool Window', 'Alt+4', 'Ctrl+J', 'Meta+4'),
-      ('window.openKeymap', 'Open Keymap Editor', 'Ctrl+Alt+K', 'Ctrl+Shift+K', 'Meta+Alt+K'),
+    const List<(String, String, String, String, String, String)> defaults =
+        <(String, String, String, String, String, String)>[
+      ('navigate.searchEverywhere', 'Search Everywhere', 'Ctrl+Shift+A', 'Ctrl+Shift+P', 'Meta+Shift+A', 'Ctrl+3'),
+      ('navigate.findInFiles', 'Find in Files', 'Ctrl+Shift+F', 'Ctrl+Shift+F', 'Meta+Shift+F', 'Ctrl+H'),
+      ('navigate.goToDeclaration', 'Go to Declaration', 'Ctrl+B', 'F12', 'Meta+B', 'F3'),
+      ('code.contextActions', 'Quick Fix / Context Actions', 'Alt+Enter', 'Ctrl+.', 'Alt+Enter', 'Ctrl+1'),
+      ('refactor.rename', 'Rename Symbol', 'Shift+F6', 'F2', 'Shift+F6', 'Alt+Shift+R'),
+      ('doc.save', 'Save File', 'Ctrl+S', 'Ctrl+S', 'Meta+S', 'Ctrl+S'),
+      ('doc.close', 'Close Editor Tab', 'Ctrl+F4', 'Ctrl+W', 'Meta+W', 'Ctrl+W'),
+      ('edit.undo', 'Undo', 'Ctrl+Z', 'Ctrl+Z', 'Meta+Z', 'Ctrl+Z'),
+      ('edit.redo', 'Redo', 'Ctrl+Shift+Z', 'Ctrl+Y', 'Meta+Shift+Z', 'Ctrl+Y'),
+      ('editor.deleteLine', 'Delete Line', 'Ctrl+Y', 'Ctrl+Shift+K', 'Meta+Backspace', 'Ctrl+D'),
+      ('editor.duplicateLine', 'Duplicate Line', 'Ctrl+D', 'Alt+Shift+Down', 'Meta+D', 'Ctrl+Alt+Down'),
+      ('editor.moveLine', 'Move Line Up / Down', 'Alt+Shift+Up', 'Alt+Up', 'Alt+Shift+Up', 'Alt+Up'),
+      ('editor.toggleComment', 'Toggle Line Comment', 'Ctrl+/', 'Ctrl+/', 'Meta+/', 'Ctrl+/'),
+      ('edit.expandSelection', 'Extend Selection', 'Ctrl+W', 'Alt+Shift+Right', 'Alt+Up', 'Alt+Shift+Up'),
+      ('edit.shrinkSelection', 'Shrink Selection', 'Ctrl+Shift+W', 'Alt+Shift+Left', 'Alt+Down', 'Alt+Shift+Down'),
+      ('editor.toggleFold', 'Toggle Code Fold', 'Ctrl+.', 'Ctrl+Shift+[', 'Meta+.', 'Ctrl+Shift+/'),
+      ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Ctrl+\\', 'Ctrl+F5', 'Meta+\\', 'Ctrl+\\'),
+      ('window.splitEditorVertical', 'Split Editor Vertically', 'Ctrl+Shift+\\', 'Ctrl+Alt+\\', 'Meta+Shift+\\', 'Ctrl+Shift+['),
+      ('window.toggleProjectDock', 'Toggle Project Tool Window', 'Alt+1', 'Ctrl+B', 'Meta+1', 'Alt+1'),
+      ('window.toggleRunDock', 'Toggle Run Tool Window', 'Alt+4', 'Ctrl+J', 'Meta+4', 'Alt+4'),
+      ('window.openKeymap', 'Open Keymap Editor', 'Ctrl+Alt+K', 'Ctrl+Alt+K', 'Meta+Alt+K', 'Ctrl+Shift+L'),
     ];
     final List<KeyBindingDto> bindings = <KeyBindingDto>[];
-    for (final (String id, String label, String ij, String vsc, String mac) in defaults) {
-      String sc = _keymapPreset == 'vscode' ? vsc : (_keymapPreset == 'macos' ? mac : ij);
+    for (final (String id, String label, String ij, String vsc, String mac, String ecl) in defaults) {
+      String sc = switch (_keymapPreset) {
+        'vscode' => vsc,
+        'macos' => mac,
+        'eclipse' => ecl,
+        _ => ij,
+      };
       bool custom = false;
       if (_keymapOverrides.containsKey(id)) {
         sc = _keymapOverrides[id]!;

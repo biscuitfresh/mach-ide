@@ -29,8 +29,8 @@ func registerM4KeymapAndJobCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "keymap.setPreset",
-		Summary:     "Switch Mach's active keymap preset (intellij|vscode|macos) and persist to .mach/keymap.json",
-		ParamSchema: `{"preset": "intellij|vscode|macos"}`,
+		Summary:     "Switch Mach's active keymap preset (intellij|vscode|macos|eclipse) and persist to .mach/keymap.json",
+		ParamSchema: `{"preset": "intellij|vscode|macos|eclipse"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				Preset string `json:"preset"`

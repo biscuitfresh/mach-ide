@@ -176,10 +176,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(KeymapEditorDialog), findsOneWidget);
 
-    // 2. Switch preset to VS Code.
-    await tester.tap(find.text('VS Code'));
+    // 2. Switch preset to Eclipse, verify Eclipse bindings (`Ctrl+3` Search Everywhere, 0 conflicts), then VS Code.
+    await tester.tap(find.text('Eclipse'));
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('keymap.setPreset'));
+    expect(find.text('Ctrl+3'), findsOneWidget);
+    expect(find.textContaining('Shortcut conflict:'), findsNothing);
+
+    await tester.tap(find.text('VS Code'));
+    await tester.pumpAndSettle();
 
     // 3. Rebind first binding ("Search Everywhere") to "Ctrl+Z" -> triggers conflict warning.
     await tester.tap(find.text('Rebind').first);

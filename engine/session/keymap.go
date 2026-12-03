@@ -24,7 +24,7 @@ type KeymapConflict struct {
 
 // KeymapProfile is the persisted + computed keymap configuration.
 type KeymapProfile struct {
-	Preset    string            `json:"preset"` // "intellij" | "vscode" | "macos"
+	Preset    string            `json:"preset"` // "intellij" | "vscode" | "macos" | "eclipse"
 	Overrides map[string]string `json:"overrides"`
 	Bindings  []KeyBinding      `json:"bindings"`
 	Conflicts []KeymapConflict  `json:"conflicts,omitempty"`
@@ -41,31 +41,41 @@ type keymapActionMeta struct {
 	IntelliJ string
 	VSCode   string
 	MacOS    string
+	Eclipse  string
 }
 
 var canonicalKeymapActions = []keymapActionMeta{
-	{ActionID: "navigate.searchEverywhere", Label: "Search Everywhere", IntelliJ: "Ctrl+Shift+A", VSCode: "Ctrl+Shift+P", MacOS: "Meta+Shift+A"},
-	{ActionID: "navigate.findInFiles", Label: "Find in Files", IntelliJ: "Ctrl+Shift+F", VSCode: "Ctrl+Shift+F", MacOS: "Meta+Shift+F"},
-	{ActionID: "doc.save", Label: "Save File", IntelliJ: "Ctrl+S", VSCode: "Ctrl+S", MacOS: "Meta+S"},
-	{ActionID: "edit.undo", Label: "Undo", IntelliJ: "Ctrl+Z", VSCode: "Ctrl+Z", MacOS: "Meta+Z"},
-	{ActionID: "edit.redo", Label: "Redo", IntelliJ: "Ctrl+Shift+Z", VSCode: "Ctrl+Y", MacOS: "Meta+Shift+Z"},
-	{ActionID: "edit.expandSelection", Label: "Extend Selection", IntelliJ: "Ctrl+W", VSCode: "Alt+Shift+Right", MacOS: "Alt+Up"},
-	{ActionID: "edit.shrinkSelection", Label: "Shrink Selection", IntelliJ: "Ctrl+Shift+W", VSCode: "Alt+Shift+Left", MacOS: "Alt+Down"},
-	{ActionID: "editor.toggleFold", Label: "Toggle Code Fold", IntelliJ: "Ctrl+.", VSCode: "Ctrl+Shift+[", MacOS: "Meta+."},
-	{ActionID: "editor.addCursor", Label: "Add Caret Below", IntelliJ: "Ctrl+Alt+Down", VSCode: "Ctrl+Alt+Down", MacOS: "Meta+Alt+Down"},
-	{ActionID: "flutter.hotReload", Label: "Flutter Stateful Hot Reload", IntelliJ: "Ctrl+\\", VSCode: "Ctrl+F5", MacOS: "Meta+\\"},
-	{ActionID: "window.splitEditorVertical", Label: "Split Editor Vertically", IntelliJ: "Ctrl+Shift+\\", VSCode: "Ctrl+Alt+\\", MacOS: "Meta+Shift+\\"},
-	{ActionID: "window.toggleProjectDock", Label: "Toggle Project Tool Window", IntelliJ: "Alt+1", VSCode: "Ctrl+B", MacOS: "Meta+1"},
-	{ActionID: "window.toggleRunDock", Label: "Toggle Run Tool Window", IntelliJ: "Alt+4", VSCode: "Ctrl+J", MacOS: "Meta+4"},
-	{ActionID: "window.toggleFlutterInspector", Label: "Toggle Flutter Inspector", IntelliJ: "Alt+7", VSCode: "Ctrl+Shift+I", MacOS: "Meta+7"},
-	{ActionID: "window.cycleTheme", Label: "Switch Appearance Theme", IntelliJ: "Ctrl+`", VSCode: "Ctrl+K", MacOS: "Ctrl+`"},
-	{ActionID: "window.openKeymap", Label: "Open Keymap Editor", IntelliJ: "Ctrl+Alt+K", VSCode: "Ctrl+Shift+K", MacOS: "Meta+Alt+K"},
+	{ActionID: "navigate.searchEverywhere", Label: "Search Everywhere", IntelliJ: "Ctrl+Shift+A", VSCode: "Ctrl+Shift+P", MacOS: "Meta+Shift+A", Eclipse: "Ctrl+3"},
+	{ActionID: "navigate.findInFiles", Label: "Find in Files", IntelliJ: "Ctrl+Shift+F", VSCode: "Ctrl+Shift+F", MacOS: "Meta+Shift+F", Eclipse: "Ctrl+H"},
+	{ActionID: "navigate.goToDeclaration", Label: "Go to Declaration", IntelliJ: "Ctrl+B", VSCode: "F12", MacOS: "Meta+B", Eclipse: "F3"},
+	{ActionID: "code.contextActions", Label: "Quick Fix / Context Actions", IntelliJ: "Alt+Enter", VSCode: "Ctrl+.", MacOS: "Alt+Enter", Eclipse: "Ctrl+1"},
+	{ActionID: "refactor.rename", Label: "Rename Symbol", IntelliJ: "Shift+F6", VSCode: "F2", MacOS: "Shift+F6", Eclipse: "Alt+Shift+R"},
+	{ActionID: "doc.save", Label: "Save File", IntelliJ: "Ctrl+S", VSCode: "Ctrl+S", MacOS: "Meta+S", Eclipse: "Ctrl+S"},
+	{ActionID: "doc.close", Label: "Close Editor Tab", IntelliJ: "Ctrl+F4", VSCode: "Ctrl+W", MacOS: "Meta+W", Eclipse: "Ctrl+W"},
+	{ActionID: "edit.undo", Label: "Undo", IntelliJ: "Ctrl+Z", VSCode: "Ctrl+Z", MacOS: "Meta+Z", Eclipse: "Ctrl+Z"},
+	{ActionID: "edit.redo", Label: "Redo", IntelliJ: "Ctrl+Shift+Z", VSCode: "Ctrl+Y", MacOS: "Meta+Shift+Z", Eclipse: "Ctrl+Y"},
+	{ActionID: "editor.deleteLine", Label: "Delete Line", IntelliJ: "Ctrl+Y", VSCode: "Ctrl+Shift+K", MacOS: "Meta+Backspace", Eclipse: "Ctrl+D"},
+	{ActionID: "editor.duplicateLine", Label: "Duplicate Line", IntelliJ: "Ctrl+D", VSCode: "Alt+Shift+Down", MacOS: "Meta+D", Eclipse: "Ctrl+Alt+Down"},
+	{ActionID: "editor.moveLine", Label: "Move Line Up / Down", IntelliJ: "Alt+Shift+Up", VSCode: "Alt+Up", MacOS: "Alt+Shift+Up", Eclipse: "Alt+Up"},
+	{ActionID: "editor.toggleComment", Label: "Toggle Line Comment", IntelliJ: "Ctrl+/", VSCode: "Ctrl+/", MacOS: "Meta+/", Eclipse: "Ctrl+/"},
+	{ActionID: "edit.expandSelection", Label: "Extend Selection", IntelliJ: "Ctrl+W", VSCode: "Alt+Shift+Right", MacOS: "Alt+Up", Eclipse: "Alt+Shift+Up"},
+	{ActionID: "edit.shrinkSelection", Label: "Shrink Selection", IntelliJ: "Ctrl+Shift+W", VSCode: "Alt+Shift+Left", MacOS: "Alt+Down", Eclipse: "Alt+Shift+Down"},
+	{ActionID: "editor.toggleFold", Label: "Toggle Code Fold", IntelliJ: "Ctrl+.", VSCode: "Ctrl+Shift+[", MacOS: "Meta+.", Eclipse: "Ctrl+Shift+/"},
+	{ActionID: "editor.addCursor", Label: "Add Caret Below", IntelliJ: "Ctrl+Alt+Down", VSCode: "Ctrl+Alt+Down", MacOS: "Meta+Alt+Down", Eclipse: "Ctrl+Alt+Shift+Down"},
+	{ActionID: "flutter.hotReload", Label: "Flutter Stateful Hot Reload", IntelliJ: "Ctrl+\\", VSCode: "Ctrl+F5", MacOS: "Meta+\\", Eclipse: "Ctrl+\\"},
+	{ActionID: "window.splitEditorVertical", Label: "Split Editor Vertically", IntelliJ: "Ctrl+Shift+\\", VSCode: "Ctrl+Alt+\\", MacOS: "Meta+Shift+\\", Eclipse: "Ctrl+Shift+["},
+	{ActionID: "window.toggleProjectDock", Label: "Toggle Project Tool Window", IntelliJ: "Alt+1", VSCode: "Ctrl+B", MacOS: "Meta+1", Eclipse: "Alt+1"},
+	{ActionID: "window.toggleRunDock", Label: "Toggle Run Tool Window", IntelliJ: "Alt+4", VSCode: "Ctrl+J", MacOS: "Meta+4", Eclipse: "Alt+4"},
+	{ActionID: "window.toggleFlutterInspector", Label: "Toggle Flutter Inspector", IntelliJ: "Alt+7", VSCode: "Ctrl+Shift+I", MacOS: "Meta+7", Eclipse: "Alt+7"},
+	{ActionID: "window.cycleTheme", Label: "Switch Appearance Theme", IntelliJ: "Ctrl+`", VSCode: "Ctrl+K", MacOS: "Ctrl+`", Eclipse: "Ctrl+`"},
+	{ActionID: "window.openKeymap", Label: "Open Keymap Editor", IntelliJ: "Ctrl+Alt+K", VSCode: "Ctrl+Alt+K", MacOS: "Meta+Alt+K", Eclipse: "Ctrl+Shift+L"},
 }
 
 var allowedKeymapPresets = map[string]bool{
 	"intellij": true,
 	"vscode":   true,
 	"macos":    true,
+	"eclipse":  true,
 }
 
 func defaultPersistedKeymap() persistedKeymap {
@@ -77,7 +87,7 @@ func defaultPersistedKeymap() persistedKeymap {
 
 func validateKeymapPreset(preset string) error {
 	if !allowedKeymapPresets[preset] {
-		return fmt.Errorf("keymap: unsupported preset %q (expected intellij|vscode|macos)", preset)
+		return fmt.Errorf("keymap: unsupported preset %q (expected intellij|vscode|macos|eclipse)", preset)
 	}
 	return nil
 }
@@ -141,6 +151,8 @@ func buildKeymapProfile(km persistedKeymap) KeymapProfile {
 			sc = meta.VSCode
 		case "macos":
 			sc = meta.MacOS
+		case "eclipse":
+			sc = meta.Eclipse
 		}
 		custom := false
 		if ov, ok := km.Overrides[meta.ActionID]; ok && ov != "" {

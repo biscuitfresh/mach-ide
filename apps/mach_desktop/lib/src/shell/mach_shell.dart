@@ -1200,6 +1200,14 @@ class MachShellState extends State<MachShell> {
             _invokeCommand('window.splitEditorVertical'),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
             _invokeCommand('window.openKeymap'),
+        if (_keymapProfile?.preset == 'eclipse') ...<ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
+              _invokeCommand('navigate.searchEverywhere'),
+          const SingleActivator(LogicalKeyboardKey.keyL, control: true, shift: true): () =>
+              _invokeCommand('window.openKeymap'),
+          const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
+              _closeTab(_activeSnapshot.docId),
+        },
         const SingleActivator(LogicalKeyboardKey.equal, control: true): () =>
             _adjustZoom(0.10),
         const SingleActivator(LogicalKeyboardKey.add, control: true): () =>
@@ -1603,6 +1611,7 @@ class MachShellState extends State<MachShell> {
             onCompletionMove: _moveCompletionSelection,
             onCompletionAccept: _acceptCompletion,
             onDismissOverlays: _dismissEditorOverlays,
+            keymapPreset: _keymapProfile?.preset ?? 'intellij',
           ),
         ),
       );

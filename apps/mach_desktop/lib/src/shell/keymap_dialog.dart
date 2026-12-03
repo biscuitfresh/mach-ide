@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 
-/// Customizable IntelliJ / GoLand / VS Code / macOS Keymap Editor dialog (`M4`).
+/// Customizable IntelliJ / GoLand / VS Code / macOS / Eclipse Keymap Editor dialog (`M4`).
 ///
 /// Mutates keymap state strictly via Engine commands (`keymap.setPreset` and
 /// `keymap.setBinding`), persisting overrides to `<workspace>/.mach/keymap.json`.
@@ -30,6 +30,7 @@ class _KeymapEditorDialogState extends State<KeymapEditorDialog> {
   static const List<(String, String)> _presets = <(String, String)>[
     ('intellij', 'IntelliJ / GoLand'),
     ('vscode', 'VS Code'),
+    ('eclipse', 'Eclipse'),
     ('macos', 'macOS'),
   ];
 
