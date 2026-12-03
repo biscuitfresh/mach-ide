@@ -633,6 +633,19 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         <String, dynamic>{'docId': widget.snapshot.docId, 'offset': hit.byteOffset},
         ensureCaretVisible: false,
       );
+    } else if (HardwareKeyboard.instance.isShiftPressed &&
+        widget.snapshot.selections.isNotEmpty) {
+      final int anchor = widget.snapshot.selections.first.anchorOffset;
+      _dispatchAndRefresh(
+        'editor.setSelections',
+        <String, dynamic>{
+          'docId': widget.snapshot.docId,
+          'selections': <Map<String, int>>[
+            <String, int>{'anchorOffset': anchor, 'headOffset': hit.byteOffset},
+          ],
+        },
+        ensureCaretVisible: false,
+      );
     } else if (_tapStreak == 2) {
       _dispatchAndRefresh(
         'editor.selectWord',

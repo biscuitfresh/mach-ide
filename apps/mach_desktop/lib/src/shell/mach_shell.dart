@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../editor/find_replace_bar.dart';
 import '../editor/interactive_editor.dart';
 import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
@@ -78,6 +79,23 @@ class MachShellState extends State<MachShell> {
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
 
+  // M13: Multi-tab editor strip, recursive collapsible Project file tree, and inline Find/Replace.
+  final List<Map<String, dynamic>> _openTabs = <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _treeEntries = const <Map<String, dynamic>>[];
+  final Set<String> _expandedDirs = <String>{'engine', 'engine/session', 'apps'};
+  String _selectedTreePath = '';
+  bool _showFindBar = false;
+  bool _showReplaceRow = false;
+  bool _findCaseSensitive = false;
+  bool _findWholeWord = false;
+  bool _findRegex = false;
+  List<Map<String, dynamic>> _findMatches = const <Map<String, dynamic>>[];
+  int _activeFindMatchIndex = 0;
+  String _findError = '';
+  final TextEditingController _findController = TextEditingController();
+  final TextEditingController _replaceController = TextEditingController();
+  final FocusNode _findFocusNode = FocusNode(debugLabel: 'MachFindInputFocus');
+
   String get activeDocPath => _activeSnapshot.path;
   String get editorSplitMode => _layout.editorSplitMode;
 
@@ -87,23 +105,18 @@ class MachShellState extends State<MachShell> {
     'Flutter Run (mach_desktop) · dart-dap',
   ];
 
-  static const List<(String, String, String)> _projectEntries = <(String, String, String)>[
-    ('engine/session/session.go', 'L5 session · commands', 'engine/session/session.go'),
-    ('engine/editorview/editorview.go', 'L4 display planner', 'engine/editorview/editorview.go'),
-    ('engine/text/rope.go', 'L0 chunked B-tree rope', 'engine/text/rope.go'),
-    ('engine/syntax/parser.go', 'L2 gotreesitter CST', 'engine/syntax/parser.go'),
-    ('engine/index/trigram.go', 'L2 stub + trigram index', 'engine/index/trigram.go'),
-    ('apps/mach_desktop/lib/src/editor/code_canvas.dart', 'L6 120Hz CodeCanvas', 'apps/mach_desktop/lib/src/editor/code_canvas.dart'),
-  ];
-
   @override
   void initState() {
     super.initState();
     _activeSnapshot = widget.initialSnapshot;
+    _ensureTabForSnapshot(_activeSnapshot);
     if (widget.client is UnixSocketEngineClient) {
       Future<void>.microtask(_bootstrapFromDaemon);
     } else {
-      Future<void>.microtask(_loadKeymapAndJobs);
+      Future<void>.microtask(() async {
+        await _loadKeymapAndJobs();
+        await _refreshWorkspaceTree();
+      });
     }
   }
 
@@ -113,6 +126,9 @@ class MachShellState extends State<MachShell> {
     _terminalPollTimer?.cancel();
     _terminalInputController.dispose();
     _terminalInputFocus.dispose();
+    _findController.dispose();
+    _replaceController.dispose();
+    _findFocusNode.dispose();
     super.dispose();
   }
 
@@ -176,6 +192,20 @@ class MachShellState extends State<MachShell> {
           });
         }
         await _loadKeymapAndJobs();
+        await _refreshWorkspaceTree();
+        try {
+          final dynamic prefsRaw =
+              await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
+          if (prefsRaw is Map<String, dynamic> && mounted) {
+            final double? savedZoom = (prefsRaw['uiZoom'] as num?)?.toDouble();
+            if (savedZoom != null &&
+                savedZoom >= 0.8 &&
+                savedZoom <= 2.2 &&
+                (Platform.environment['MACH_ZOOM'] ?? '').isEmpty) {
+              widget.onZoomChanged?.call(savedZoom);
+            }
+          }
+        } catch (_) {}
         final String candidateFile = '$wsDir/engine/session/session.go';
         if (File(candidateFile).existsSync()) {
           await _openWorkspaceFile(candidateFile);
@@ -332,6 +362,344 @@ class MachShellState extends State<MachShell> {
     return null;
   }
 
+  void _ensureTabForSnapshot(EditorDisplaySnapshotDto snap) {
+    final String id = snap.docId;
+    if (id.isEmpty) return;
+    final String label = snap.path.split('/').last;
+    final int idx = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == id);
+    final Map<String, dynamic> tab = <String, dynamic>{
+      'docId': id,
+      'path': snap.path,
+      'label': label.isEmpty ? id : label,
+      'dirty': snap.dirty,
+    };
+    if (idx >= 0) {
+      _openTabs[idx] = tab;
+    } else {
+      _openTabs.add(tab);
+    }
+  }
+
+  Future<void> _refreshWorkspaceTree() async {
+    try {
+      final Map<String, dynamic> params = <String, dynamic>{
+        if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+          'rootDir': widget.workspaceDir,
+      };
+      final dynamic raw = await widget.client.dispatchCommand('workspace.listTree', params);
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> list = raw['entries'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _treeEntries = list.whereType<Map<String, dynamic>>().toList(growable: false);
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _switchToTab(String docId) async {
+    if (docId == _activeSnapshot.docId) return;
+    try {
+      final dynamic snapRaw = await widget.client.dispatchCommand(
+        'editor.displaySnapshot',
+        <String, dynamic>{'docId': docId, 'startLine': 0, 'maxLines': 120},
+      );
+      if (snapRaw is Map<String, dynamic> && mounted) {
+        final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
+        setState(() {
+          _activeSnapshot = snap;
+          _ensureTabForSnapshot(snap);
+          _statusMessage = 'Switched tab to ${snap.path}';
+        });
+        if (_showFindBar && _findController.text.isNotEmpty) {
+          await _runFindInDoc(jumpToMatch: false);
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Switch tab failed: $err');
+      }
+    }
+  }
+
+  Future<void> _closeTab(String docId) async {
+    try {
+      await widget.client.dispatchCommand('doc.close', <String, dynamic>{'docId': docId});
+      if (!mounted) return;
+      final int idx = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == docId);
+      setState(() {
+        if (idx >= 0) {
+          _openTabs.removeAt(idx);
+        }
+        _statusMessage = 'Closed tab $docId';
+      });
+      if (_activeSnapshot.docId == docId && _openTabs.isNotEmpty) {
+        final int nextIdx = (idx - 1).clamp(0, _openTabs.length - 1);
+        final String nextId = (_openTabs[nextIdx]['docId'] as String?) ?? '';
+        if (nextId.isNotEmpty) {
+          await _switchToTab(nextId);
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'doc.close failed: $err');
+      }
+    }
+  }
+
+  void _cycleNextTab() {
+    if (_openTabs.length < 2) return;
+    final int cur = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == _activeSnapshot.docId);
+    final int next = (cur + 1) % _openTabs.length;
+    final String nextId = (_openTabs[next]['docId'] as String?) ?? '';
+    if (nextId.isNotEmpty) {
+      _switchToTab(nextId);
+    }
+  }
+
+  void _reorderTab(int fromIndex, int toIndex) {
+    if (fromIndex == toIndex || fromIndex < 0 || toIndex < 0) return;
+    if (fromIndex >= _openTabs.length || toIndex >= _openTabs.length) return;
+    setState(() {
+      final Map<String, dynamic> moved = _openTabs.removeAt(fromIndex);
+      _openTabs.insert(toIndex, moved);
+    });
+  }
+
+  Future<void> _promptCreateFile({required bool isDir}) async {
+    final String initialText = _selectedTreePath.isNotEmpty &&
+            _treeEntries.any((Map<String, dynamic> e) =>
+                e['relPath'] == _selectedTreePath && e['isDir'] == true)
+        ? '$_selectedTreePath/'
+        : '';
+    final String? entered = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => _NamePromptDialog(
+        title: isDir ? 'New Folder' : 'New File',
+        confirmLabel: 'Create',
+        fieldKey: const Key('mach_tree_name_input'),
+        initialText: initialText,
+        hintText: isDir ? 'pkg/feature' : 'pkg/feature/service.go',
+      ),
+    );
+    if (entered == null || entered.isEmpty || !mounted) return;
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'workspace.createFile',
+        <String, dynamic>{'path': entered, 'isDir': isDir, 'content': ''},
+      );
+      await _refreshWorkspaceTree();
+      final List<String> parts = entered.split('/');
+      if (parts.length > 1) {
+        String cur = '';
+        for (int i = 0; i < parts.length - 1; i++) {
+          cur = cur.isEmpty ? parts[i] : '$cur/${parts[i]}';
+          _expandedDirs.add(cur);
+        }
+      }
+      if (!isDir && res is Map<String, dynamic>) {
+        final String createdPath = (res['path'] as String?) ?? entered;
+        await _openWorkspaceFile(createdPath);
+      } else if (mounted) {
+        setState(() => _statusMessage = 'Created ${isDir ? 'folder' : 'file'} $entered');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.createFile failed: $err');
+      }
+    }
+  }
+
+  Future<void> _promptRenameSelectedTreeEntry() async {
+    if (_selectedTreePath.isEmpty) {
+      setState(() => _statusMessage = 'Select a file or folder in the Project tree first');
+      return;
+    }
+    final String? nextRel = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => _NamePromptDialog(
+        title: 'Rename / Move',
+        confirmLabel: 'Rename',
+        fieldKey: const Key('mach_tree_rename_input'),
+        initialText: _selectedTreePath,
+        hintText: _selectedTreePath,
+      ),
+    );
+    if (nextRel == null || nextRel.isEmpty || nextRel == _selectedTreePath || !mounted) return;
+    try {
+      final String oldRel = _selectedTreePath;
+      await widget.client.dispatchCommand(
+        'workspace.renameFile',
+        <String, dynamic>{'oldPath': oldRel, 'newPath': nextRel},
+      );
+      await _refreshWorkspaceTree();
+      if (mounted) {
+        setState(() {
+          _selectedTreePath = nextRel;
+          _statusMessage = 'Renamed $oldRel → $nextRel';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.renameFile failed: $err');
+      }
+    }
+  }
+
+  Future<void> _deleteSelectedTreeEntry() async {
+    if (_selectedTreePath.isEmpty) {
+      setState(() => _statusMessage = 'Select a file or folder in the Project tree first');
+      return;
+    }
+    final String target = _selectedTreePath;
+    try {
+      await widget.client.dispatchCommand(
+        'workspace.deleteFile',
+        <String, dynamic>{'path': target},
+      );
+      await _refreshWorkspaceTree();
+      if (mounted) {
+        setState(() {
+          _openTabs.removeWhere((Map<String, dynamic> t) =>
+              (t['path'] as String? ?? '').endsWith(target));
+          _selectedTreePath = '';
+          _statusMessage = 'Deleted $target';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.deleteFile failed: $err');
+      }
+    }
+  }
+
+  void _openFindBar({required bool replace}) {
+    setState(() {
+      _showFindBar = true;
+      _showReplaceRow = replace || _showReplaceRow;
+    });
+    _findFocusNode.requestFocus();
+    if (_findController.text.isNotEmpty) {
+      _runFindInDoc(jumpToMatch: false);
+    }
+  }
+
+  void _closeFindBar() {
+    setState(() {
+      _showFindBar = false;
+      _showReplaceRow = false;
+      _findError = '';
+    });
+  }
+
+  Future<void> _runFindInDoc({bool jumpToMatch = true}) async {
+    final String q = _findController.text;
+    if (q.isEmpty) {
+      setState(() {
+        _findMatches = const <Map<String, dynamic>>[];
+        _activeFindMatchIndex = 0;
+        _findError = '';
+      });
+      return;
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'editor.findInDoc',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'query': q,
+          'caseSensitive': _findCaseSensitive,
+          'wholeWord': _findWholeWord,
+          'regex': _findRegex,
+        },
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> matches = (raw['matches'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+        setState(() {
+          _findMatches = matches;
+          _activeFindMatchIndex = matches.isEmpty ? 0 : _activeFindMatchIndex.clamp(0, matches.length - 1);
+          _findError = '';
+        });
+        if (jumpToMatch && matches.isNotEmpty) {
+          await _jumpToFindMatch(_activeFindMatchIndex);
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _findMatches = const <Map<String, dynamic>>[];
+          _findError = 'Invalid pattern';
+          _statusMessage = 'editor.findInDoc failed: $err';
+        });
+      }
+    }
+  }
+
+  Future<void> _jumpToFindMatch(int index) async {
+    if (_findMatches.isEmpty) return;
+    final int idx = ((index % _findMatches.length) + _findMatches.length) % _findMatches.length;
+    final Map<String, dynamic> m = _findMatches[idx];
+    final int startOff = (m['startOffset'] as num?)?.toInt() ?? 0;
+    final int endOff = (m['endOffset'] as num?)?.toInt() ?? startOff;
+    final int line = (m['line'] as num?)?.toInt() ?? 0;
+    setState(() => _activeFindMatchIndex = idx);
+    try {
+      await widget.client.dispatchCommand(
+        'editor.setSelections',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'selections': <Map<String, int>>[
+            <String, int>{'anchorOffset': startOff, 'headOffset': endOff},
+          ],
+        },
+      );
+      final dynamic snapRaw = await widget.client.dispatchCommand(
+        'editor.displaySnapshot',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'startLine': (line - 4).clamp(0, 1000000),
+          'maxLines': 120,
+        },
+      );
+      if (snapRaw is Map<String, dynamic> && mounted) {
+        setState(() => _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _replaceInDoc({required bool replaceAll}) async {
+    final String q = _findController.text;
+    if (q.isEmpty) return;
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'editor.replaceInDoc',
+        <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'query': q,
+          'replacement': _replaceController.text,
+          'caseSensitive': _findCaseSensitive,
+          'wholeWord': _findWholeWord,
+          'regex': _findRegex,
+          'replaceAll': replaceAll,
+          'matchIndex': _activeFindMatchIndex,
+        },
+      );
+      await _refreshActiveSnapshot();
+      await _runFindInDoc(jumpToMatch: !replaceAll);
+      if (mounted && res is Map<String, dynamic>) {
+        final int n = (res['replacedCount'] as num?)?.toInt() ?? 0;
+        setState(() => _statusMessage = 'Replaced $n occurrence(s) (Ctrl+Z to undo)');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'editor.replaceInDoc failed: $err');
+      }
+    }
+  }
+
   Future<void> _refreshActiveSnapshot() async {
     final dynamic snapRaw = await widget.client.dispatchCommand(
       'editor.displaySnapshot',
@@ -342,7 +710,11 @@ class MachShellState extends State<MachShell> {
       },
     );
     if (snapRaw is Map<String, dynamic> && mounted) {
-      setState(() => _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw));
+      final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
+      setState(() {
+        _activeSnapshot = snap;
+        _ensureTabForSnapshot(snap);
+      });
     }
   }
 
@@ -354,8 +726,10 @@ class MachShellState extends State<MachShell> {
         <String, dynamic>{'docId': path, 'startLine': 0, 'maxLines': 120},
       );
       if (snapRaw is Map<String, dynamic> && mounted) {
+        final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
         setState(() {
-          _activeSnapshot = EditorDisplaySnapshotDto.fromJson(snapRaw);
+          _activeSnapshot = snap;
+          _ensureTabForSnapshot(snap);
           _statusMessage = 'Opened $path';
         });
       }
@@ -443,12 +817,15 @@ class MachShellState extends State<MachShell> {
   }
 
   void _adjustZoom(double delta) {
-    final double next = ((widget.zoom + delta) * 100).round() / 100.0;
+    final double next = (((widget.zoom + delta) * 100).round() / 100.0).clamp(0.8, 2.2);
     widget.onZoomChanged?.call(next);
+    unawaited(widget.client.dispatchCommand('prefs.setZoom', <String, dynamic>{'zoom': next}).catchError((_) {}));
   }
 
   void _resetZoom() {
-    widget.onZoomChanged?.call(widget.defaultZoom);
+    final double next = widget.defaultZoom.clamp(0.8, 2.2);
+    widget.onZoomChanged?.call(next);
+    unawaited(widget.client.dispatchCommand('prefs.setZoom', <String, dynamic>{'zoom': next}).catchError((_) {}));
   }
 
   Future<void> _toggleVimMode() async {
@@ -693,6 +1070,13 @@ class MachShellState extends State<MachShell> {
             _adjustZoom(-0.10),
         const SingleActivator(LogicalKeyboardKey.digit0, control: true): _resetZoom,
         const SingleActivator(LogicalKeyboardKey.numpad0, control: true): _resetZoom,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+            _openFindBar(replace: false),
+        const SingleActivator(LogicalKeyboardKey.keyH, control: true): () =>
+            _openFindBar(replace: true),
+        const SingleActivator(LogicalKeyboardKey.f4, control: true): () =>
+            _closeTab(_activeSnapshot.docId),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true): _cycleNextTab,
       },
       child: FocusScope(
         child: Scaffold(
@@ -748,6 +1132,38 @@ class MachShellState extends State<MachShell> {
                               child: Column(
                                 children: <Widget>[
                                   _buildEditorTabs(tokens),
+                                  if (_showFindBar)
+                                    FindReplaceBar(
+                                      findController: _findController,
+                                      replaceController: _replaceController,
+                                      findFocusNode: _findFocusNode,
+                                      showReplace: _showReplaceRow,
+                                      caseSensitive: _findCaseSensitive,
+                                      wholeWord: _findWholeWord,
+                                      useRegex: _findRegex,
+                                      matchCount: _findMatches.length,
+                                      activeMatchIndex: _activeFindMatchIndex,
+                                      errorText: _findError,
+                                      onQueryChanged: (_) => _runFindInDoc(),
+                                      onToggleReplace: () => setState(() => _showReplaceRow = !_showReplaceRow),
+                                      onToggleCase: () {
+                                        setState(() => _findCaseSensitive = !_findCaseSensitive);
+                                        _runFindInDoc();
+                                      },
+                                      onToggleWholeWord: () {
+                                        setState(() => _findWholeWord = !_findWholeWord);
+                                        _runFindInDoc();
+                                      },
+                                      onToggleRegex: () {
+                                        setState(() => _findRegex = !_findRegex);
+                                        _runFindInDoc();
+                                      },
+                                      onNextMatch: () => _jumpToFindMatch(_activeFindMatchIndex + 1),
+                                      onPrevMatch: () => _jumpToFindMatch(_activeFindMatchIndex - 1),
+                                      onReplaceOne: () => _replaceInDoc(replaceAll: false),
+                                      onReplaceAll: () => _replaceInDoc(replaceAll: true),
+                                      onClose: _closeFindBar,
+                                    ),
                                   Expanded(
                                     child: _buildEditorArea(tokens),
                                   ),
@@ -1010,7 +1426,48 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  List<Map<String, dynamic>> _visibleTreeEntries() {
+    final List<Map<String, dynamic>> visible = <Map<String, dynamic>>[];
+    for (final Map<String, dynamic> entry in _treeEntries) {
+      final String rel = (entry['relPath'] as String?) ?? '';
+      if (rel.isEmpty) continue;
+      final List<String> parts = rel.split('/');
+      bool hidden = false;
+      String cur = '';
+      for (int i = 0; i < parts.length - 1; i++) {
+        cur = cur.isEmpty ? parts[i] : '$cur/${parts[i]}';
+        if (!_expandedDirs.contains(cur)) {
+          hidden = true;
+          break;
+        }
+      }
+      if (!hidden) {
+        visible.add(entry);
+      }
+    }
+    return visible;
+  }
+
+  IconData _treeEntryIcon(String name, bool isDir, bool expanded) {
+    if (isDir) {
+      return expanded ? Icons.folder_open : Icons.folder_outlined;
+    }
+    if (name.endsWith('.go')) return Icons.code;
+    if (name.endsWith('.dart')) return Icons.flutter_dash;
+    if (name.endsWith('.md')) return Icons.description_outlined;
+    if (name.endsWith('.json') || name.endsWith('.toml') || name.endsWith('.yaml')) {
+      return Icons.data_object;
+    }
+    return Icons.insert_drive_file_outlined;
+  }
+
   Widget _buildProjectToolWindow(MachTokens tokens, {double? width}) {
+    final List<Map<String, dynamic>> visible = _visibleTreeEntries();
+    final ButtonStyle miniIcon = IconButton.styleFrom(
+      minimumSize: const Size(22, 22),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Container(
       width: width ?? _layout.leftWidth,
       margin: const EdgeInsets.fromLTRB(4, 4, 0, 4),
@@ -1023,57 +1480,119 @@ class MachShellState extends State<MachShell> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            _l10n.t('dock.project', 'PROJECT — POLYGLOT MODULES'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: tokens.textSecondary,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  _l10n.t('dock.project', 'PROJECT — POLYGLOT MODULES'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'New File',
+                icon: Icon(Icons.note_add_outlined, size: 14, color: tokens.textSecondary),
+                onPressed: () => _promptCreateFile(isDir: false),
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'New Folder',
+                icon: Icon(Icons.create_new_folder_outlined, size: 14, color: tokens.textSecondary),
+                onPressed: () => _promptCreateFile(isDir: true),
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'Rename Selected',
+                icon: Icon(Icons.drive_file_rename_outline, size: 14, color: tokens.textSecondary),
+                onPressed: _promptRenameSelectedTreeEntry,
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'Delete Selected',
+                icon: Icon(Icons.delete_outline, size: 14, color: tokens.textSecondary),
+                onPressed: _deleteSelectedTreeEntry,
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'Refresh Project Tree',
+                icon: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
+                onPressed: _refreshWorkspaceTree,
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Expanded(
             child: ListView.builder(
-              itemCount: _projectEntries.length,
+              itemCount: visible.length,
               itemBuilder: (BuildContext ctx, int i) {
-                final (String title, String badge, String relPath) = _projectEntries[i];
-                final bool isOpen = _activeSnapshot.path.endsWith(relPath);
+                final Map<String, dynamic> entry = visible[i];
+                final String name = (entry['name'] as String?) ?? '';
+                final String relPath = (entry['relPath'] as String?) ?? '';
+                final String fullPath = (entry['path'] as String?) ?? relPath;
+                final bool isDir = (entry['isDir'] as bool?) ?? false;
+                final int depth = (entry['depth'] as num?)?.toInt() ?? 0;
+                final bool expanded = isDir && _expandedDirs.contains(relPath);
+                final bool isOpen = !isDir && (_activeSnapshot.path == fullPath || _activeSnapshot.path.endsWith('/$relPath') || _activeSnapshot.path == relPath);
+                final bool isSelected = _selectedTreePath == relPath;
                 return InkWell(
                   borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
                   onTap: () {
-                    final String? wsDir = widget.workspaceDir;
-                    if (wsDir != null && wsDir.isNotEmpty) {
-                      _openWorkspaceFile('$wsDir/$relPath');
+                    setState(() => _selectedTreePath = relPath);
+                    if (isDir) {
+                      setState(() {
+                        if (expanded) {
+                          _expandedDirs.remove(relPath);
+                        } else {
+                          _expandedDirs.add(relPath);
+                        }
+                      });
                     } else {
-                      setState(() => _statusMessage = 'Preview file selected: $relPath');
+                      _openWorkspaceFile(fullPath);
                     }
                   },
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
                     decoration: BoxDecoration(
-                      color: isOpen ? tokens.activeLineBg : Colors.transparent,
+                      color: isOpen
+                          ? tokens.activeLineBg
+                          : (isSelected ? tokens.selectionBg : Colors.transparent),
                       borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: <Widget>[
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: tokens.textPrimary,
-                            fontSize: 11.5,
-                            fontWeight: isOpen ? FontWeight.w600 : FontWeight.w400,
-                          ),
+                        if (isDir)
+                          Icon(
+                            expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                            size: 14,
+                            color: tokens.textSecondary,
+                          )
+                        else
+                          const SizedBox(width: 14),
+                        Icon(
+                          _treeEntryIcon(name, isDir, expanded),
+                          size: 14,
+                          color: isDir
+                              ? tokens.accent
+                              : (isOpen ? tokens.textPrimary : tokens.textSecondary),
                         ),
-                        Text(
-                          badge,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: tokens.textSecondary, fontSize: 10),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 11.5,
+                              fontWeight: isOpen ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -1088,38 +1607,114 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildEditorTabs(MachTokens tokens) {
-    final String dirtyDot = _activeSnapshot.dirty ? ' ●' : '';
+    final ButtonStyle compactTabAction = IconButton.styleFrom(
+      minimumSize: const Size(24, 24),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Container(
       height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       alignment: Alignment.centerLeft,
       child: Row(
         children: <Widget>[
-          Flexible(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: tokens.panelBg,
-                borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-                border: Border.all(color: tokens.borderSubtle),
-              ),
-              child: Text(
-                '${_activeSnapshot.path}$dirtyDot',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _openTabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (BuildContext ctx, int idx) {
+                final Map<String, dynamic> tab = _openTabs[idx];
+                final String docId = (tab['docId'] as String?) ?? '';
+                final String path = (tab['path'] as String?) ?? docId;
+                final bool active = docId == _activeSnapshot.docId;
+                final bool dirty = active ? _activeSnapshot.dirty : ((tab['dirty'] as bool?) ?? false);
+                final String label = _openTabs.length == 1
+                    ? path
+                    : ((tab['label'] as String?) ?? path.split('/').last);
+                final String displayLabel = dirty ? '$label ●' : label;
+
+                final Widget tabChip = InkWell(
+                  onTap: () => _switchToTab(docId),
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(9, 4, 4, 4),
+                    decoration: BoxDecoration(
+                      color: active ? tokens.panelBg : tokens.headerBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                      border: Border.all(
+                        color: active ? tokens.accent : tokens.borderSubtle,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 240),
+                          child: Text(
+                            displayLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: active ? tokens.textPrimary : tokens.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                        if (_openTabs.length > 1) ...<Widget>[
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: 'Close Tab ($label)',
+                            child: InkWell(
+                              onTap: () => _closeTab(docId),
+                              borderRadius: BorderRadius.circular(3),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close,
+                                  size: 12,
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+
+                return DragTarget<int>(
+                  onAcceptWithDetails: (DragTargetDetails<int> d) => _reorderTab(d.data, idx),
+                  builder: (BuildContext _, List<int?> candidateData, List<dynamic> _) {
+                    return Draggable<int>(
+                      data: idx,
+                      feedback: Material(
+                        color: Colors.transparent,
+                        child: Opacity(opacity: 0.85, child: tabChip),
+                      ),
+                      child: tabChip,
+                    );
+                  },
+                );
+              },
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           IconButton(
+            style: compactTabAction,
+            tooltip: 'Find / Replace in File (Ctrl+F)',
+            icon: Icon(
+              Icons.find_in_page_outlined,
+              size: 15,
+              color: _showFindBar ? tokens.accent : tokens.textSecondary,
+            ),
+            onPressed: () => _openFindBar(replace: false),
+          ),
+          IconButton(
+            style: compactTabAction,
             tooltip: 'Show Context Actions (Alt+Enter)',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
             icon: Icon(Icons.lightbulb_outline, size: 15, color: tokens.accent),
             onPressed: _openContextActionsDialog,
           ),
@@ -1127,7 +1722,7 @@ class MachShellState extends State<MachShell> {
             onPressed: _toggleSoftWrap,
             style: TextButton.styleFrom(
               foregroundColor: _softWrapEnabled ? tokens.accent : tokens.textSecondary,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
@@ -2794,6 +3389,71 @@ class MachShellState extends State<MachShell> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _NamePromptDialog extends StatefulWidget {
+  const _NamePromptDialog({
+    required this.title,
+    required this.confirmLabel,
+    required this.fieldKey,
+    required this.initialText,
+    required this.hintText,
+  });
+
+  final String title;
+  final String confirmLabel;
+  final Key fieldKey;
+  final String initialText;
+  final String hintText;
+
+  @override
+  State<_NamePromptDialog> createState() => _NamePromptDialogState();
+}
+
+class _NamePromptDialogState extends State<_NamePromptDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MachTokens tokens = MachTokens.of(context);
+    return AlertDialog(
+      backgroundColor: tokens.panelBg,
+      title: Text(widget.title, style: TextStyle(color: tokens.textPrimary, fontSize: 14)),
+      content: TextField(
+        key: widget.fieldKey,
+        controller: _controller,
+        autofocus: true,
+        style: TextStyle(color: tokens.textPrimary, fontSize: 13),
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          hintStyle: TextStyle(color: tokens.textSecondary),
+        ),
+        onSubmitted: (String v) => Navigator.of(context).pop(v.trim()),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

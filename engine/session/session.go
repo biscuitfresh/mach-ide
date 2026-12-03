@@ -374,6 +374,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Unlock()
 			s.loadDockLayoutFromDisk(ws.RootDir)
 			s.loadKeymapFromDisk(ws.RootDir)
+			s.loadPrefsFromDisk(ws.RootDir)
 			polyGraph := s.rebuildPolyglotGraph()
 
 			return map[string]any{
@@ -1190,6 +1191,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			if next.Locale == "" {
 				next.Locale = "en"
 			}
+			if next.UIZoom == 0 {
+				next.UIZoom = 1.35
+			}
 			if err := ValidatePreferences(next); err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
@@ -1197,6 +1201,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.prefs = next
 			s.vimState.Enabled = next.VimMode
 			s.history = ops.NewHistory(next.HistoryMaxDepth)
+			s.savePrefsToDiskLocked()
 			s.mu.Unlock()
 			return next, nil
 		},
@@ -1232,6 +1237,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM10ProfilerAndToolsCommands(reg)
 	registerM11PluginsAndAgentHubCommands(reg)
 	registerM12VimAndI18nCommands(reg)
+	registerM13DailyDriverCommands(reg)
 
 	return reg
 }

@@ -42,4 +42,7 @@ Every milestone MUST keep `go run ./cmd/xtask ci` green across Linux, macOS, and
 
 ## Current focus
 
-All `M0–M12` Beta milestones are complete (`✅`). Focus shifts to `1.0` GA hardening, signed release distribution, and community feedback.
+All `M0–M12` Beta milestones are complete (`✅`). `1.0` GA track in progress:
+- **`M13` Desktop Editor & Shell Daily-Driver Polish (`✅`):** Multi-open reorderable editor tabs (`doc.list`/`doc.close`, `Ctrl+Tab`/`Ctrl+F4`), `.gitignore`-filtered recursive collapsible Project file tree with create/rename/delete (`workspace.listTree`/`createFile`/`renameFile`/`deleteFile`), inline Find/Replace overlay (`Ctrl+F`/`Ctrl+H`, `editor.findInDoc`/`editor.replaceInDoc` with single-step undo), `Shift+Click` selection extend, and persisted `Preferences.UIZoom` (`prefs.setZoom` -> `.mach/prefs.json`).
+- **`M14` Deep Live IDE UX (Next):** Inline LSP completion popup (`Ctrl+Space`), hover documentation tooltip, live squiggle diagnostics overlay + click-to-jump from `PROBLEMS`, and interactive breakpoint condition editor.
+- **`M15` Release & Distribution (Planned):** Code signing, update checker, and packaged `.deb`/AppImage/DMG/MSIX smoke testing.

@@ -10,16 +10,17 @@ import (
 // Preferences holds Mach's typed user settings. `go run ./cmd/xtask scorecard`
 // audits every exported field on Preferences to guarantee "settings that do nothing: 0".
 type Preferences struct {
-	Theme            string `json:"theme"`            // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
-	UIFontSize       int    `json:"uiFontSize"`       // 10..24 pt
-	EditorFontSize   int    `json:"editorFontSize"`   // 10..32 pt
-	TabSize          int    `json:"tabSize"`          // 1..8 spaces
-	SoftWrapColumn   int    `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
-	HotReloadOnSave  bool   `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
-	HistoryMaxDepth  int    `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
-	ViewportMaxLines int    `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
-	VimMode          bool   `json:"vimMode"`          // optional L4 Vim modal editing layer
-	Locale           string `json:"locale"`           // i18n locale ("en" | "es" | "de" | "ja" | "zh-Hans")
+	Theme            string  `json:"theme"`            // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
+	UIFontSize       int     `json:"uiFontSize"`       // 10..24 pt
+	UIZoom           float64 `json:"uiZoom"`           // 0.8..2.2 global UI scale factor (default 1.35)
+	EditorFontSize   int     `json:"editorFontSize"`   // 10..32 pt
+	TabSize          int     `json:"tabSize"`          // 1..8 spaces
+	SoftWrapColumn   int     `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
+	HotReloadOnSave  bool    `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
+	HistoryMaxDepth  int     `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
+	ViewportMaxLines int     `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
+	VimMode          bool    `json:"vimMode"`          // optional L4 Vim modal editing layer
+	Locale           string  `json:"locale"`           // i18n locale ("en" | "es" | "de" | "ja" | "zh-Hans")
 }
 
 var allowedThemes = map[string]bool{
@@ -33,6 +34,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Theme:            "islands-dark",
 		UIFontSize:       13,
+		UIZoom:           1.35,
 		EditorFontSize:   14,
 		TabSize:          4,
 		SoftWrapColumn:   0,
@@ -50,6 +52,9 @@ func ValidatePreferences(p Preferences) error {
 	}
 	if p.UIFontSize < 10 || p.UIFontSize > 24 {
 		return errors.New("prefs: uiFontSize must be in 10..24")
+	}
+	if p.UIZoom < 0.8 || p.UIZoom > 2.2 {
+		return errors.New("prefs: uiZoom must be in 0.8..2.2")
 	}
 	if p.EditorFontSize < 10 || p.EditorFontSize > 32 {
 		return errors.New("prefs: editorFontSize must be in 10..32")
@@ -72,16 +77,17 @@ func ValidatePreferences(p Preferences) error {
 	return nil
 }
 
-// AppearanceViewModel exposes theme, typography, modal & locale tokens derived
+// AppearanceViewModel exposes theme, typography, zoom, modal & locale tokens derived
 // from Preferences to any UI shell (`L6`). Every UI/editor field of Preferences is consumed here.
 type AppearanceViewModel struct {
-	Theme          string `json:"theme"`
-	UIFontSize     int    `json:"uiFontSize"`
-	EditorFontSize int    `json:"editorFontSize"`
-	TabSize        int    `json:"tabSize"`
-	SoftWrapColumn int    `json:"softWrapColumn"`
-	VimMode        bool   `json:"vimMode"`
-	Locale         string `json:"locale"`
+	Theme          string  `json:"theme"`
+	UIFontSize     int     `json:"uiFontSize"`
+	UIZoom         float64 `json:"uiZoom"`
+	EditorFontSize int     `json:"editorFontSize"`
+	TabSize        int     `json:"tabSize"`
+	SoftWrapColumn int     `json:"softWrapColumn"`
+	VimMode        bool    `json:"vimMode"`
+	Locale         string  `json:"locale"`
 }
 
 func (p Preferences) Appearance() AppearanceViewModel {
@@ -89,9 +95,14 @@ func (p Preferences) Appearance() AppearanceViewModel {
 	if loc == "" {
 		loc = "en"
 	}
+	zoom := p.UIZoom
+	if zoom < 0.8 || zoom > 2.2 {
+		zoom = 1.35
+	}
 	return AppearanceViewModel{
 		Theme:          p.Theme,
 		UIFontSize:     p.UIFontSize,
+		UIZoom:         zoom,
 		EditorFontSize: p.EditorFontSize,
 		TabSize:        p.TabSize,
 		SoftWrapColumn: p.SoftWrapColumn,

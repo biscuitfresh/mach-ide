@@ -1,0 +1,711 @@
+package session
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"mach.dev/engine/doc"
+	"mach.dev/engine/ops"
+	"mach.dev/engine/text"
+	"mach.dev/engine/vfs"
+)
+
+// DocFindMatch describes one in-buffer search hit returned by `editor.findInDoc`.
+type DocFindMatch struct {
+	StartOffset int    `json:"startOffset"`
+	EndOffset   int    `json:"endOffset"`
+	Line        int    `json:"line"`
+	Col         int    `json:"col"`
+	Text        string `json:"text"`
+	LineText    string `json:"lineText"`
+}
+
+func (s *Session) loadPrefsFromDisk(rootDir string) {
+	if strings.TrimSpace(rootDir) == "" {
+		return
+	}
+	prefsPath := filepath.Join(rootDir, ".mach", "prefs.json")
+	raw, err := s.fsys.ReadFile(prefsPath, 1<<20)
+	if err != nil {
+		return
+	}
+	loaded := DefaultPreferences()
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return
+	}
+	if loaded.Locale == "" {
+		loaded.Locale = "en"
+	}
+	if loaded.UIZoom == 0 {
+		loaded.UIZoom = 1.35
+	}
+	if err := ValidatePreferences(loaded); err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.prefs = loaded
+	s.vimState.Enabled = loaded.VimMode
+	s.mu.Unlock()
+}
+
+func (s *Session) savePrefsToDiskLocked() {
+	if strings.TrimSpace(s.workspace.RootDir) == "" {
+		return
+	}
+	raw, err := json.MarshalIndent(s.prefs, "", "  ")
+	if err != nil {
+		return
+	}
+	prefsPath := filepath.Join(s.workspace.RootDir, ".mach", "prefs.json")
+	_, _ = s.fsys.WriteFileAtomic(prefsPath, raw, "prefs.save")
+}
+
+// resolveWorkspacePath ensures target resolves strictly inside the active workspace root
+// and rejects NUL bytes, traversal escapes, and protected metadata roots.
+func resolveWorkspacePath(rootDir, rawPath string, allowRoot bool) (string, string, error) {
+	if strings.TrimSpace(rootDir) == "" {
+		return "", "", fmt.Errorf("%w: open a workspace first", ErrInvalidParams)
+	}
+	if strings.TrimSpace(rawPath) == "" || strings.ContainsRune(rawPath, '\x00') {
+		return "", "", fmt.Errorf("%w: path is required", ErrInvalidParams)
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	candidate := rawPath
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(cleanRoot, candidate)
+	}
+	cleanTarget := filepath.Clean(candidate)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("%w: path %q escapes workspace root", ErrInvalidParams, rawPath)
+	}
+	if rel == "." && !allowRoot {
+		return "", "", fmt.Errorf("%w: operation cannot target workspace root", ErrInvalidParams)
+	}
+	firstSeg := strings.Split(filepath.ToSlash(rel), "/")[0]
+	if firstSeg == ".git" || firstSeg == ".mach" {
+		return "", "", fmt.Errorf("%w: protected metadata path %q", ErrInvalidParams, rel)
+	}
+	return cleanTarget, filepath.ToSlash(rel), nil
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func hasWholeWordBoundary(src string, start, end int) bool {
+	if start > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(src[:start])
+		if isWordRune(prev) {
+			return false
+		}
+	}
+	if end < len(src) {
+		next, _ := utf8.DecodeRuneInString(src[end:])
+		if isWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func findMatchesInString(src, query string, caseSensitive, useRegex, wholeWord bool, limit int) ([]DocFindMatch, error) {
+	if query == "" {
+		return nil, fmt.Errorf("%w: query is required", ErrInvalidParams)
+	}
+	if limit <= 0 {
+		limit = 2000
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
+
+	var re *regexp.Regexp
+	var err error
+	if useRegex {
+		pat := query
+		if !caseSensitive {
+			pat = "(?i)" + pat
+		}
+		re, err = regexp.Compile(pat)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid regex: %v", ErrInvalidParams, err)
+		}
+	}
+
+	// Build line start offset table once so mapping matches -> (line, col, lineText) is O(log N).
+	lineStarts := []int{0}
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	lineInfo := func(off int) (int, int, string) {
+		idx := sort.Search(len(lineStarts), func(i int) bool { return lineStarts[i] > off }) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		start := lineStarts[idx]
+		end := len(src)
+		if idx+1 < len(lineStarts) {
+			end = lineStarts[idx+1] - 1
+		}
+		if end > start && src[end-1] == '\r' {
+			end--
+		}
+		return idx, off - start, src[start:end]
+	}
+
+	var matches []DocFindMatch
+	if useRegex {
+		pos := 0
+		for pos <= len(src) && len(matches) < limit {
+			loc := re.FindStringIndex(src[pos:])
+			if loc == nil {
+				break
+			}
+			mStart := pos + loc[0]
+			mEnd := pos + loc[1]
+			if !wholeWord || hasWholeWordBoundary(src, mStart, mEnd) {
+				line, col, ltxt := lineInfo(mStart)
+				matches = append(matches, DocFindMatch{
+					StartOffset: mStart,
+					EndOffset:   mEnd,
+					Line:        line,
+					Col:         col,
+					Text:        src[mStart:mEnd],
+					LineText:    ltxt,
+				})
+			}
+			if mEnd > pos {
+				pos = mEnd
+			} else {
+				if pos >= len(src) {
+					break
+				}
+				_, sz := utf8.DecodeRuneInString(src[pos:])
+				if sz <= 0 {
+					sz = 1
+				}
+				pos += sz
+			}
+		}
+		return matches, nil
+	}
+
+	haystack := src
+	needle := query
+	if !caseSensitive {
+		haystack = strings.ToLower(src)
+		needle = strings.ToLower(query)
+		// If Unicode case-folding changed byte length, fall back safely to (?i) regexp.QuoteMeta.
+		if len(haystack) != len(src) {
+			return findMatchesInString(src, regexp.QuoteMeta(query), false, true, wholeWord, limit)
+		}
+	}
+
+	pos := 0
+	for pos <= len(haystack)-len(needle) && len(matches) < limit {
+		rel := strings.Index(haystack[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		mStart := pos + rel
+		mEnd := mStart + len(needle)
+		if !wholeWord || hasWholeWordBoundary(src, mStart, mEnd) {
+			line, col, ltxt := lineInfo(mStart)
+			matches = append(matches, DocFindMatch{
+				StartOffset: mStart,
+				EndOffset:   mEnd,
+				Line:        line,
+				Col:         col,
+				Text:        src[mStart:mEnd],
+				LineText:    ltxt,
+			})
+		}
+		pos = mEnd
+	}
+	return matches, nil
+}
+
+func registerM13DailyDriverCommands(reg *CommandRegistry) {
+	reg.Register(CommandSpec{
+		ID:          "prefs.setZoom",
+		Summary:     "Set and persist global desktop UI zoom scale (0.8..2.2)",
+		ParamSchema: `{"zoom": "float64"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Zoom float64 `json:"zoom"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if math.IsNaN(p.Zoom) || math.IsInf(p.Zoom, 0) || p.Zoom < 0.8 || p.Zoom > 2.2 {
+				return nil, fmt.Errorf("%w: zoom must be in 0.8..2.2", ErrInvalidParams)
+			}
+			rounded := math.Round(p.Zoom*100) / 100
+			s.mu.Lock()
+			s.prefs.UIZoom = rounded
+			s.savePrefsToDiskLocked()
+			appearance := s.prefs.Appearance()
+			s.mu.Unlock()
+			return map[string]any{
+				"uiZoom":     rounded,
+				"appearance": appearance,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.list",
+		Summary:     "List all currently open documents/tabs with dirty and language metadata",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			type openDocSummary struct {
+				DocID    string `json:"docId"`
+				Path     string `json:"path"`
+				Name     string `json:"name"`
+				Language string `json:"language"`
+				Dirty    bool   `json:"dirty"`
+				Revision uint64 `json:"revision"`
+				Lines    int    `json:"lines"`
+			}
+			s.mu.RLock()
+			out := make([]openDocSummary, 0, len(s.docs))
+			for _, snap := range s.docs {
+				out = append(out, openDocSummary{
+					DocID:    string(snap.ID),
+					Path:     snap.Path,
+					Name:     filepath.Base(snap.Path),
+					Language: string(snap.Language),
+					Dirty:    snap.Dirty,
+					Revision: snap.Revision,
+					Lines:    snap.Rope.LineCount(),
+				})
+			}
+			s.mu.RUnlock()
+			sort.Slice(out, func(i, j int) bool { return out[i].DocID < out[j].DocID })
+			return map[string]any{
+				"docs":  out,
+				"count": len(out),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.close",
+		Summary:     "Close an open document tab and release its syntax tree",
+		ParamSchema: `{"docId": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID string `json:"docId"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			id := doc.DocID(strings.TrimSpace(p.DocID))
+			if id == "" {
+				return nil, fmt.Errorf("%w: docId is required", ErrInvalidParams)
+			}
+			s.mu.Lock()
+			snap, ok := s.docs[id]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			delete(s.docs, id)
+			delete(s.selectionStack, id)
+			if tree, tok := s.syntaxTrees[id]; tok && tree != nil {
+				tree.Close()
+				delete(s.syntaxTrees, id)
+			}
+			remaining := make([]string, 0, len(s.docs))
+			for remID := range s.docs {
+				remaining = append(remaining, string(remID))
+			}
+			s.mu.Unlock()
+			sort.Strings(remaining)
+			if !snap.Dirty {
+				_ = s.fsys.ClearRecovery(string(id))
+			}
+			return map[string]any{
+				"closedDocId":  string(id),
+				"remainingIds": remaining,
+				"openCount":    len(remaining),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.listTree",
+		Summary:     "Return the .gitignore-filtered recursive file and folder tree for the workspace",
+		ParamSchema: `{"rootDir": "optional string", "maxEntries": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				RootDir    string `json:"rootDir"`
+				MaxEntries int    `json:"maxEntries"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			rootDir := strings.TrimSpace(p.RootDir)
+			if rootDir == "" {
+				s.mu.RLock()
+				rootDir = s.workspace.RootDir
+				s.mu.RUnlock()
+			}
+			if rootDir == "" {
+				return nil, fmt.Errorf("%w: rootDir is required when no workspace is open", ErrInvalidParams)
+			}
+			if strings.ContainsRune(rootDir, '\x00') {
+				return nil, fmt.Errorf("%w: invalid rootDir", ErrInvalidParams)
+			}
+			maxEntries := p.MaxEntries
+			if maxEntries <= 0 {
+				maxEntries = 4000
+			}
+			if maxEntries > 20000 {
+				maxEntries = 20000
+			}
+			entries, err := s.fsys.ListTree(rootDir, maxEntries)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"rootDir": filepath.Clean(rootDir),
+				"entries": entries,
+				"count":   len(entries),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.createFile",
+		Summary:     "Create a new file or directory inside the active workspace root",
+		ParamSchema: `{"path": "string", "isDir": "optional bool", "content": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path    string `json:"path"`
+				IsDir   bool   `json:"isDir"`
+				Content string `json:"content"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			rootDir := s.workspace.RootDir
+			s.mu.RUnlock()
+			absPath, relPath, err := resolveWorkspacePath(rootDir, p.Path, false)
+			if err != nil {
+				return nil, err
+			}
+			if p.IsDir {
+				if err := s.fsys.MkdirAll(absPath); err != nil {
+					return nil, err
+				}
+				return map[string]any{
+					"path":    absPath,
+					"relPath": relPath,
+					"isDir":   true,
+				}, nil
+			}
+			if _, err := s.fsys.WriteFileAtomic(absPath, []byte(p.Content), "workspace.createFile"); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"path":    absPath,
+				"relPath": relPath,
+				"isDir":   false,
+				"bytes":   len(p.Content),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.renameFile",
+		Summary:     "Rename or move a file or directory safely within the active workspace root",
+		ParamSchema: `{"oldPath": "string", "newPath": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				OldPath string `json:"oldPath"`
+				NewPath string `json:"newPath"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			rootDir := s.workspace.RootDir
+			s.mu.RUnlock()
+			oldAbs, oldRel, err := resolveWorkspacePath(rootDir, p.OldPath, false)
+			if err != nil {
+				return nil, err
+			}
+			newAbs, newRel, err := resolveWorkspacePath(rootDir, p.NewPath, false)
+			if err != nil {
+				return nil, err
+			}
+			if oldAbs == newAbs {
+				return map[string]any{
+					"oldPath":     oldAbs,
+					"newPath":     newAbs,
+					"oldRelPath":  oldRel,
+					"newRelPath":  newRel,
+					"updatedDocs": 0,
+				}, nil
+			}
+			if err := s.fsys.Rename(oldAbs, newAbs); err != nil {
+				return nil, err
+			}
+
+			updated := 0
+			oldPrefix := oldAbs + string(filepath.Separator)
+			s.mu.Lock()
+			type movedDoc struct {
+				oldID doc.DocID
+				snap  doc.BufferSnapshot
+			}
+			var toMove []movedDoc
+			for id, snap := range s.docs {
+				if snap.Path == oldAbs {
+					snap.ID = doc.DocID(newAbs)
+					snap.Path = newAbs
+					snap.Language = doc.DetectLanguage(newAbs)
+					toMove = append(toMove, movedDoc{oldID: id, snap: snap})
+				} else if strings.HasPrefix(snap.Path, oldPrefix) {
+					suffix := strings.TrimPrefix(snap.Path, oldPrefix)
+					nextPath := filepath.Join(newAbs, suffix)
+					snap.ID = doc.DocID(nextPath)
+					snap.Path = nextPath
+					snap.Language = doc.DetectLanguage(nextPath)
+					toMove = append(toMove, movedDoc{oldID: id, snap: snap})
+				}
+			}
+			for _, m := range toMove {
+				delete(s.docs, m.oldID)
+				if tree, ok := s.syntaxTrees[m.oldID]; ok {
+					delete(s.syntaxTrees, m.oldID)
+					if tree != nil {
+						tree.Close()
+					}
+				}
+				s.docs[m.snap.ID] = m.snap
+				s.rebuildSyntaxTreeLocked(m.snap)
+				updated++
+			}
+			s.mu.Unlock()
+
+			return map[string]any{
+				"oldPath":     oldAbs,
+				"newPath":     newAbs,
+				"oldRelPath":  oldRel,
+				"newRelPath":  newRel,
+				"updatedDocs": updated,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.deleteFile",
+		Summary:     "Delete a file or directory safely within the active workspace root",
+		ParamSchema: `{"path": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			rootDir := s.workspace.RootDir
+			s.mu.RUnlock()
+			absPath, relPath, err := resolveWorkspacePath(rootDir, p.Path, false)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.fsys.Remove(absPath); err != nil {
+				return nil, err
+			}
+
+			closed := 0
+			prefix := absPath + string(filepath.Separator)
+			s.mu.Lock()
+			for id, snap := range s.docs {
+				if snap.Path == absPath || strings.HasPrefix(snap.Path, prefix) {
+					delete(s.docs, id)
+					delete(s.selectionStack, id)
+					if tree, ok := s.syntaxTrees[id]; ok {
+						if tree != nil {
+							tree.Close()
+						}
+						delete(s.syntaxTrees, id)
+					}
+					closed++
+				}
+			}
+			s.mu.Unlock()
+
+			return map[string]any{
+				"deletedPath":    absPath,
+				"deletedRelPath": relPath,
+				"closedDocs":     closed,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.findInDoc",
+		Summary:     "Find matches inside an open document (case-sensitive, whole-word, or regex)",
+		ParamSchema: `{"docId": "string", "query": "string", "caseSensitive": "optional bool", "regex": "optional bool", "wholeWord": "optional bool", "limit": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID         string `json:"docId"`
+				Query         string `json:"query"`
+				CaseSensitive bool   `json:"caseSensitive"`
+				Regex         bool   `json:"regex"`
+				WholeWord     bool   `json:"wholeWord"`
+				Limit         int    `json:"limit"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			snap, ok := s.docs[doc.DocID(p.DocID)]
+			s.mu.RUnlock()
+			if !ok {
+				return nil, ErrUnknownDoc
+			}
+			matches, err := findMatchesInString(snap.Rope.String(), p.Query, p.CaseSensitive, p.Regex, p.WholeWord, p.Limit)
+			if err != nil {
+				return nil, err
+			}
+			if matches == nil {
+				matches = []DocFindMatch{}
+			}
+			return map[string]any{
+				"docId":   string(snap.ID),
+				"query":   p.Query,
+				"matches": matches,
+				"count":   len(matches),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.replaceInDoc",
+		Summary:     "Replace one match or all matches in an open document as a single undoable Transaction",
+		ParamSchema: `{"docId": "string", "query": "string", "replacement": "string", "caseSensitive": "optional bool", "regex": "optional bool", "wholeWord": "optional bool", "replaceAll": "optional bool", "matchIndex": "optional int"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID         string `json:"docId"`
+				Query         string `json:"query"`
+				Replacement   string `json:"replacement"`
+				CaseSensitive bool   `json:"caseSensitive"`
+				Regex         bool   `json:"regex"`
+				WholeWord     bool   `json:"wholeWord"`
+				ReplaceAll    bool   `json:"replaceAll"`
+				MatchIndex    int    `json:"matchIndex"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+
+			s.mu.Lock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			src := before.Rope.String()
+			matches, err := findMatchesInString(src, p.Query, p.CaseSensitive, p.Regex, p.WholeWord, 10000)
+			if err != nil {
+				s.mu.Unlock()
+				return nil, err
+			}
+			if len(matches) == 0 {
+				s.mu.Unlock()
+				return map[string]any{
+					"docId":         string(before.ID),
+					"replacedCount": 0,
+					"revision":      before.Revision,
+				}, nil
+			}
+
+			var targets []DocFindMatch
+			label := "Replace"
+			if p.ReplaceAll {
+				targets = matches
+				label = "Replace All"
+			} else {
+				idx := p.MatchIndex
+				if idx < 0 || idx >= len(matches) {
+					idx = 0
+				}
+				targets = []DocFindMatch{matches[idx]}
+			}
+
+			var out strings.Builder
+			out.Grow(len(src) + len(targets)*len(p.Replacement))
+			cursor := 0
+			lastEnd := 0
+			for _, m := range targets {
+				out.WriteString(src[cursor:m.StartOffset])
+				out.WriteString(p.Replacement)
+				lastEnd = out.Len()
+				cursor = m.EndOffset
+			}
+			out.WriteString(src[cursor:])
+			nextText := out.String()
+
+			nextRope, err := text.NewRope(nextText)
+			if err != nil {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			selStart := max(0, lastEnd-len(p.Replacement))
+			after := doc.BufferSnapshot{
+				ID:           before.ID,
+				Path:         before.Path,
+				Language:     before.Language,
+				Revision:     before.Revision + 1,
+				Dirty:        true,
+				Rope:         nextRope,
+				Selections:   []doc.Selection{{AnchorOffset: selStart, HeadOffset: lastEnd}},
+				FoldedRanges: before.FoldedRanges,
+			}
+			s.docs[before.ID] = after
+			s.rebuildSyntaxTreeLocked(after)
+			s.history.Push(ops.Transaction{
+				Label: label,
+				Steps: []ops.BufferStep{{DocID: before.ID, Before: before, After: after}},
+			})
+			s.mu.Unlock()
+
+			s.syncDocToLSP(after)
+			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
+				DocID:    string(after.ID),
+				Path:     after.Path,
+				Revision: after.Revision,
+				SavedAt:  time.Now().UTC(),
+				Content:  nextText,
+			})
+			return map[string]any{
+				"docId":         string(after.ID),
+				"replacedCount": len(targets),
+				"revision":      after.Revision,
+				"bytes":         after.Rope.ByteLen(),
+			}, nil
+		},
+	})
+}

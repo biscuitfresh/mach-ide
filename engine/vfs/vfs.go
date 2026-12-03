@@ -50,13 +50,26 @@ type RecoveryEntry struct {
 	Content  string    `json:"content"`
 }
 
+// TreeEntry describes one file or directory in a `.gitignore`-filtered workspace tree.
+type TreeEntry struct {
+	Path    string `json:"path"`
+	RelPath string `json:"relPath"`
+	Name    string `json:"name"`
+	IsDir   bool   `json:"isDir"`
+	Depth   int    `json:"depth"`
+}
+
 // FS is the engine's filesystem seam, enabling headless deterministic testing
 // via MemFS and durable atomic writes on OSFS.
 type FS interface {
 	ReadFile(path string, maxBytes int64) ([]byte, error)
 	WriteFileAtomic(path string, data []byte, label string) (HistoryRecord, error)
+	MkdirAll(path string) error
+	Rename(oldPath, newPath string) error
+	Remove(path string) error
 	Stat(path string) (fs.FileInfo, error)
 	WalkFiles(root string, maxFiles int) ([]string, error)
+	ListTree(root string, maxEntries int) ([]TreeEntry, error)
 	WatchWorkspace(root string) (Watcher, error)
 	LocalHistory(path string) []HistoryRecord
 	ReadHistoryBlob(sha256Hex string) ([]byte, error)
@@ -444,6 +457,85 @@ func (o *OSFS) WalkFiles(root string, maxFiles int) ([]string, error) {
 	return files, nil
 }
 
+func (o *OSFS) MkdirAll(path string) error {
+	return os.MkdirAll(filepath.Clean(path), 0o755)
+}
+
+func (o *OSFS) Rename(oldPath, newPath string) error {
+	oldClean := filepath.Clean(oldPath)
+	newClean := filepath.Clean(newPath)
+	if err := os.MkdirAll(filepath.Dir(newClean), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(oldClean, newClean)
+}
+
+func (o *OSFS) Remove(path string) error {
+	return os.RemoveAll(filepath.Clean(path))
+}
+
+func (o *OSFS) ListTree(root string, maxEntries int) ([]TreeEntry, error) {
+	cleanRoot := filepath.Clean(root)
+	if maxEntries <= 0 {
+		maxEntries = 4000
+	}
+	matcher := NewGitIgnoreMatcher(cleanRoot)
+	var out []TreeEntry
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if len(out) >= maxEntries {
+			return
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err == nil {
+			matcher.AddGitIgnore(dir, string(raw))
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			di, dj := entries[i].IsDir(), entries[j].IsDir()
+			if di != dj {
+				return di
+			}
+			return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
+		})
+		for _, de := range entries {
+			if len(out) >= maxEntries {
+				return
+			}
+			name := de.Name()
+			full := filepath.Join(dir, name)
+			isDir := de.IsDir()
+			if isDir && (ignoredDirNames[name] || matcher.IsIgnored(full, true)) {
+				continue
+			}
+			if !isDir && matcher.IsIgnored(full, false) {
+				continue
+			}
+			rel, relErr := filepath.Rel(cleanRoot, full)
+			if relErr != nil {
+				rel = name
+			}
+			out = append(out, TreeEntry{
+				Path:    full,
+				RelPath: filepath.ToSlash(rel),
+				Name:    name,
+				IsDir:   isDir,
+				Depth:   depth,
+			})
+			if isDir {
+				walk(full, depth+1)
+			}
+		}
+	}
+	if _, err := os.Stat(cleanRoot); err != nil {
+		return nil, err
+	}
+	walk(cleanRoot, 0)
+	return out, nil
+}
+
 func (o *OSFS) LocalHistory(path string) []HistoryRecord {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
@@ -476,6 +568,7 @@ func (m memFileInfo) Sys() any           { return nil }
 type MemFS struct {
 	mu       sync.RWMutex
 	files    map[string]memFile
+	dirs     map[string]bool
 	history  map[string][]HistoryRecord
 	blobs    map[string][]byte
 	recovery map[string]RecoveryEntry
@@ -485,10 +578,103 @@ type MemFS struct {
 func NewMemFS() *MemFS {
 	return &MemFS{
 		files:    make(map[string]memFile),
+		dirs:     make(map[string]bool),
 		history:  make(map[string][]HistoryRecord),
 		blobs:    make(map[string][]byte),
 		recovery: make(map[string]RecoveryEntry),
 	}
+}
+
+func (m *MemFS) MkdirAll(path string) error {
+	clean := filepath.Clean(path)
+	m.mu.Lock()
+	m.dirs[clean] = true
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *MemFS) Rename(oldPath, newPath string) error {
+	oldClean := filepath.Clean(oldPath)
+	newClean := filepath.Clean(newPath)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	moved := false
+	if f, ok := m.files[oldClean]; ok {
+		delete(m.files, oldClean)
+		m.files[newClean] = f
+		if hist, hok := m.history[oldClean]; hok {
+			delete(m.history, oldClean)
+			m.history[newClean] = hist
+		}
+		moved = true
+	}
+	prefix := oldClean + string(filepath.Separator)
+	var moveFiles []string
+	for k := range m.files {
+		if strings.HasPrefix(k, prefix) {
+			moveFiles = append(moveFiles, k)
+		}
+	}
+	for _, k := range moveFiles {
+		rel := strings.TrimPrefix(k, prefix)
+		dst := filepath.Join(newClean, rel)
+		m.files[dst] = m.files[k]
+		delete(m.files, k)
+		moved = true
+	}
+	if m.dirs[oldClean] {
+		delete(m.dirs, oldClean)
+		m.dirs[newClean] = true
+		moved = true
+	}
+	var moveDirs []string
+	for d := range m.dirs {
+		if strings.HasPrefix(d, prefix) {
+			moveDirs = append(moveDirs, d)
+		}
+	}
+	for _, d := range moveDirs {
+		rel := strings.TrimPrefix(d, prefix)
+		m.dirs[filepath.Join(newClean, rel)] = true
+		delete(m.dirs, d)
+		moved = true
+	}
+	if !moved {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (m *MemFS) Remove(path string) error {
+	clean := filepath.Clean(path)
+	prefix := clean + string(filepath.Separator)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := false
+	if _, ok := m.files[clean]; ok {
+		delete(m.files, clean)
+		removed = true
+	}
+	for k := range m.files {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.files, k)
+			removed = true
+		}
+	}
+	if m.dirs[clean] {
+		delete(m.dirs, clean)
+		removed = true
+	}
+	for d := range m.dirs {
+		if strings.HasPrefix(d, prefix) {
+			delete(m.dirs, d)
+			removed = true
+		}
+	}
+	if !removed {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (m *MemFS) ReadFile(path string, maxBytes int64) ([]byte, error) {
@@ -566,13 +752,126 @@ func (m *MemFS) Stat(path string) (fs.FileInfo, error) {
 	if f, ok := m.files[clean]; ok {
 		return memFileInfo{name: filepath.Base(clean), size: int64(len(f.data)), modTime: f.modTime}, nil
 	}
+	if m.dirs[clean] {
+		return memFileInfo{name: filepath.Base(clean), isDir: true, modTime: time.Now().UTC()}, nil
+	}
 	prefix := clean + string(filepath.Separator)
 	for k := range m.files {
 		if strings.HasPrefix(k, prefix) {
 			return memFileInfo{name: filepath.Base(clean), isDir: true, modTime: time.Now().UTC()}, nil
 		}
 	}
+	for d := range m.dirs {
+		if strings.HasPrefix(d, prefix) {
+			return memFileInfo{name: filepath.Base(clean), isDir: true, modTime: time.Now().UTC()}, nil
+		}
+	}
 	return nil, ErrNotFound
+}
+
+func (m *MemFS) ListTree(root string, maxEntries int) ([]TreeEntry, error) {
+	cleanRoot := filepath.Clean(root)
+	if maxEntries <= 0 {
+		maxEntries = 4000
+	}
+	prefix := cleanRoot + string(filepath.Separator)
+
+	m.mu.RLock()
+	matcher := NewGitIgnoreMatcher(cleanRoot)
+	var gitignores []string
+	for k := range m.files {
+		if filepath.Base(k) == ".gitignore" && (filepath.Dir(k) == cleanRoot || strings.HasPrefix(k, prefix)) {
+			gitignores = append(gitignores, k)
+		}
+	}
+	sort.Strings(gitignores)
+	for _, gi := range gitignores {
+		matcher.AddGitIgnore(filepath.Dir(gi), string(m.files[gi].data))
+	}
+
+	dirChildren := make(map[string]map[string]bool)
+	addNode := func(full string, isDir bool) {
+		rel, err := filepath.Rel(cleanRoot, full)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		cur := cleanRoot
+		for i, part := range parts {
+			next := filepath.Join(cur, part)
+			nodeIsDir := isDir || i < len(parts)-1
+			if nodeIsDir && (ignoredDirNames[part] || matcher.IsIgnored(next, true)) {
+				return
+			}
+			if !nodeIsDir && matcher.IsIgnored(next, false) {
+				return
+			}
+			if dirChildren[cur] == nil {
+				dirChildren[cur] = make(map[string]bool)
+			}
+			if prev, exists := dirChildren[cur][part]; !exists || nodeIsDir {
+				dirChildren[cur][part] = prev || nodeIsDir
+			}
+			cur = next
+		}
+	}
+
+	for k := range m.files {
+		if strings.HasPrefix(k, prefix) {
+			addNode(k, false)
+		}
+	}
+	for d := range m.dirs {
+		if strings.HasPrefix(d, prefix) {
+			addNode(d, true)
+		}
+	}
+	m.mu.RUnlock()
+
+	var out []TreeEntry
+	var emit func(dir string, depth int)
+	emit = func(dir string, depth int) {
+		if len(out) >= maxEntries {
+			return
+		}
+		kids := dirChildren[dir]
+		if len(kids) == 0 {
+			return
+		}
+		type item struct {
+			name  string
+			isDir bool
+		}
+		sorted := make([]item, 0, len(kids))
+		for name, isDir := range kids {
+			sorted = append(sorted, item{name: name, isDir: isDir})
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].isDir != sorted[j].isDir {
+				return sorted[i].isDir
+			}
+			return strings.ToLower(sorted[i].name) < strings.ToLower(sorted[j].name)
+		})
+		for _, it := range sorted {
+			if len(out) >= maxEntries {
+				return
+			}
+			full := filepath.Join(dir, it.name)
+			rel, _ := filepath.Rel(cleanRoot, full)
+			out = append(out, TreeEntry{
+				Path:    full,
+				RelPath: filepath.ToSlash(rel),
+				Name:    it.name,
+				IsDir:   it.isDir,
+				Depth:   depth,
+			})
+			if it.isDir {
+				emit(full, depth+1)
+			}
+		}
+	}
+	emit(cleanRoot, 0)
+	return out, nil
 }
 
 func (m *MemFS) WalkFiles(root string, maxFiles int) ([]string, error) {

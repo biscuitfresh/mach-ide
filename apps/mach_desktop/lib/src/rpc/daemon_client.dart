@@ -600,6 +600,23 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _previewVimEnabled = false;
   String _previewVimMode = 'normal';
   String _previewLocale = 'en';
+  double _previewUiZoom = 1.35;
+  final Map<String, String> _previewFiles = <String, String>{
+    'engine/session/session.go': _defaultSource,
+    'engine/text/rope.go': 'package text\n\n// Chunked B-tree Rope for O(log n) edits.\ntype Rope struct{}\n',
+    'apps/mach_desktop/lib/main.dart': 'import \'package:flutter/material.dart\';\n\nvoid main() => runApp(const SizedBox());\n',
+    'go.mod': 'module mach.dev\n\ngo 1.26\n',
+  };
+  final Set<String> _previewDirs = <String>{
+    'engine',
+    'engine/session',
+    'engine/text',
+    'apps',
+    'apps/mach_desktop',
+    'apps/mach_desktop/lib',
+  };
+  final List<String> _previewOpenDocs = <String>['engine/session/session.go'];
+  String _activePreviewDoc = 'engine/session/session.go';
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -1392,6 +1409,214 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             <String, dynamic>{'path': _defaultDocId, 'line': 3, 'col': 5},
           ],
         };
+      case 'prefs.get':
+        return <String, dynamic>{
+          'theme': 'islands-dark',
+          'uiFontSize': 13,
+          'uiZoom': _previewUiZoom,
+          'editorFontSize': 14,
+          'tabSize': 4,
+          'softWrapColumn': _softWrapColumn,
+          'hotReloadOnSave': true,
+          'historyMaxDepth': 500,
+          'viewportMaxLines': 80,
+          'vimMode': _previewVimEnabled,
+          'locale': _previewLocale,
+        };
+      case 'prefs.setZoom':
+        final double z = ((params['zoom'] as num?)?.toDouble() ?? 1.35).clamp(0.8, 2.2);
+        _previewUiZoom = (z * 100).round() / 100.0;
+        return <String, dynamic>{
+          'uiZoom': _previewUiZoom,
+          'appearance': <String, dynamic>{'uiZoom': _previewUiZoom},
+        };
+      case 'doc.open':
+        final String path = (params['path'] as String?) ?? _defaultDocId;
+        _previewFiles[_activePreviewDoc] = _buffer;
+        _activePreviewDoc = path;
+        if (!_previewOpenDocs.contains(path)) {
+          _previewOpenDocs.add(path);
+        }
+        _buffer = _previewFiles[path] ?? _defaultSource;
+        _selections = <(int, int)>[(0, 0)];
+        return <String, dynamic>{
+          'docId': path,
+          'language': path.endsWith('.dart') ? 'dart' : (path.endsWith('.go') ? 'go' : 'text'),
+          'lines': _buffer.split('\n').length,
+        };
+      case 'doc.list':
+        return <String, dynamic>{
+          'count': _previewOpenDocs.length,
+          'docs': _previewOpenDocs
+              .map((String p) => <String, dynamic>{
+                    'docId': p,
+                    'path': p,
+                    'name': p.split('/').last,
+                    'language': p.endsWith('.dart') ? 'dart' : (p.endsWith('.go') ? 'go' : 'text'),
+                    'dirty': p == _activePreviewDoc && _dirty,
+                    'revision': _revision,
+                    'lines': (_previewFiles[p] ?? _buffer).split('\n').length,
+                  })
+              .toList(growable: false),
+        };
+      case 'doc.close':
+        final String docId = (params['docId'] as String?) ?? '';
+        _previewOpenDocs.remove(docId);
+        if (_activePreviewDoc == docId && _previewOpenDocs.isNotEmpty) {
+          _activePreviewDoc = _previewOpenDocs.last;
+          _buffer = _previewFiles[_activePreviewDoc] ?? _defaultSource;
+        }
+        return <String, dynamic>{
+          'closedDocId': docId,
+          'remainingIds': List<String>.from(_previewOpenDocs),
+          'openCount': _previewOpenDocs.length,
+        };
+      case 'workspace.listTree':
+        final Set<String> dirs = <String>{..._previewDirs};
+        for (final String f in _previewFiles.keys) {
+          final List<String> parts = f.split('/');
+          for (int i = 1; i < parts.length; i++) {
+            dirs.add(parts.sublist(0, i).join('/'));
+          }
+        }
+        final List<Map<String, dynamic>> entries = <Map<String, dynamic>>[];
+        void emitDir(String parent, int depth) {
+          final List<String> childDirs = dirs
+              .where((String d) =>
+                  parent.isEmpty ? !d.contains('/') : (d.startsWith('$parent/') && !d.substring(parent.length + 1).contains('/')))
+              .toList()
+            ..sort();
+          final List<String> childFiles = _previewFiles.keys
+              .where((String f) =>
+                  parent.isEmpty ? !f.contains('/') : (f.startsWith('$parent/') && !f.substring(parent.length + 1).contains('/')))
+              .toList()
+            ..sort();
+          for (final String d in childDirs) {
+            entries.add(<String, dynamic>{
+              'path': d,
+              'relPath': d,
+              'name': d.split('/').last,
+              'isDir': true,
+              'depth': depth,
+            });
+            emitDir(d, depth + 1);
+          }
+          for (final String f in childFiles) {
+            entries.add(<String, dynamic>{
+              'path': f,
+              'relPath': f,
+              'name': f.split('/').last,
+              'isDir': false,
+              'depth': depth,
+            });
+          }
+        }
+        emitDir('', 0);
+        return <String, dynamic>{
+          'rootDir': '',
+          'entries': entries,
+          'count': entries.length,
+        };
+      case 'workspace.createFile':
+        final String path = ((params['path'] as String?) ?? '').trim();
+        final bool isDir = (params['isDir'] as bool?) ?? false;
+        final String content = (params['content'] as String?) ?? '';
+        if (isDir) {
+          _previewDirs.add(path);
+        } else {
+          _previewFiles[path] = content;
+        }
+        return <String, dynamic>{'path': path, 'relPath': path, 'isDir': isDir};
+      case 'workspace.renameFile':
+        final String oldPath = ((params['oldPath'] as String?) ?? '').trim();
+        final String newPath = ((params['newPath'] as String?) ?? '').trim();
+        if (_previewFiles.containsKey(oldPath)) {
+          _previewFiles[newPath] = _previewFiles.remove(oldPath)!;
+          final int idx = _previewOpenDocs.indexOf(oldPath);
+          if (idx >= 0) _previewOpenDocs[idx] = newPath;
+          if (_activePreviewDoc == oldPath) _activePreviewDoc = newPath;
+        }
+        return <String, dynamic>{'oldPath': oldPath, 'newPath': newPath, 'updatedDocs': 1};
+      case 'workspace.deleteFile':
+        final String path = ((params['path'] as String?) ?? '').trim();
+        _previewFiles.remove(path);
+        _previewDirs.remove(path);
+        _previewOpenDocs.remove(path);
+        return <String, dynamic>{'deletedPath': path, 'closedDocs': 1};
+      case 'editor.findInDoc':
+        final String query = (params['query'] as String?) ?? '';
+        final bool cs = (params['caseSensitive'] as bool?) ?? false;
+        final bool useRe = (params['regex'] as bool?) ?? false;
+        final bool wholeWord = (params['wholeWord'] as bool?) ?? false;
+        if (query.isEmpty) {
+          return <String, dynamic>{'docId': _activePreviewDoc, 'query': query, 'matches': const <dynamic>[], 'count': 0};
+        }
+        final String pat = useRe ? query : RegExp.escape(query);
+        final RegExp re = RegExp(wholeWord ? r'\b' + pat + r'\b' : pat, caseSensitive: cs);
+        final List<Map<String, dynamic>> matches = <Map<String, dynamic>>[];
+        final List<String> bufLines = _buffer.split('\n');
+        for (final RegExpMatch m in re.allMatches(_buffer)) {
+          final int start = m.start;
+          final int end = m.end;
+          final (int ln, int col) = _offsetToLineCol(start);
+          matches.add(<String, dynamic>{
+            'startOffset': start,
+            'endOffset': end,
+            'line': ln,
+            'col': col,
+            'text': _buffer.substring(start, end),
+            'lineText': ln < bufLines.length ? bufLines[ln] : '',
+          });
+        }
+        return <String, dynamic>{
+          'docId': _activePreviewDoc,
+          'query': query,
+          'matches': matches,
+          'count': matches.length,
+        };
+      case 'editor.replaceInDoc':
+        final String query = (params['query'] as String?) ?? '';
+        final String rep = (params['replacement'] as String?) ?? '';
+        final bool cs = (params['caseSensitive'] as bool?) ?? false;
+        final bool useRe = (params['regex'] as bool?) ?? false;
+        final bool wholeWord = (params['wholeWord'] as bool?) ?? false;
+        final bool replaceAll = (params['replaceAll'] as bool?) ?? false;
+        final int matchIndex = (params['matchIndex'] as num?)?.toInt() ?? 0;
+        if (query.isEmpty) {
+          return <String, dynamic>{'docId': _activePreviewDoc, 'replacedCount': 0, 'revision': _revision};
+        }
+        final String pat = useRe ? query : RegExp.escape(query);
+        final RegExp re = RegExp(wholeWord ? r'\b' + pat + r'\b' : pat, caseSensitive: cs);
+        final List<RegExpMatch> all = re.allMatches(_buffer).toList(growable: false);
+        if (all.isEmpty) {
+          return <String, dynamic>{'docId': _activePreviewDoc, 'replacedCount': 0, 'revision': _revision};
+        }
+        _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+        _redoStack.clear();
+        final List<RegExpMatch> targets = replaceAll
+            ? all
+            : <RegExpMatch>[all[matchIndex.clamp(0, all.length - 1)]];
+        final StringBuffer sb = StringBuffer();
+        int cur = 0;
+        int lastEnd = 0;
+        for (final RegExpMatch m in targets) {
+          sb.write(_buffer.substring(cur, m.start));
+          sb.write(rep);
+          lastEnd = sb.length;
+          cur = m.end;
+        }
+        sb.write(_buffer.substring(cur));
+        _buffer = sb.toString();
+        _previewFiles[_activePreviewDoc] = _buffer;
+        _revision++;
+        _dirty = true;
+        _selections = <(int, int)>[(math.max(0, lastEnd - rep.length), lastEnd)];
+        return <String, dynamic>{
+          'docId': _activePreviewDoc,
+          'replacedCount': targets.length,
+          'revision': _revision,
+          'bytes': _buffer.length,
+        };
       case 'prefs.set':
         final int? sw = (params['softWrapColumn'] as num?)?.toInt();
         if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
@@ -1616,6 +1841,12 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         _dirty = false;
         return <String, dynamic>{'saved': true};
       case 'editor.displaySnapshot':
+        final String reqDoc = (params['docId'] as String?) ?? '';
+        if (reqDoc.isNotEmpty && reqDoc != _activePreviewDoc && _previewFiles.containsKey(reqDoc)) {
+          _previewFiles[_activePreviewDoc] = _buffer;
+          _activePreviewDoc = reqDoc;
+          _buffer = _previewFiles[reqDoc]!;
+        }
         final int startLine = (params['startLine'] as num?)?.toInt() ?? 0;
         final int maxLines = (params['maxLines'] as num?)?.toInt() ?? 80;
         return buildSnapshot(startLine: startLine, maxLines: maxLines).toJson();
@@ -1889,9 +2120,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
     }
 
     return EditorDisplaySnapshotDto(
-      docId: _defaultDocId,
-      path: _defaultDocId,
-      language: 'go',
+      docId: _activePreviewDoc,
+      path: _activePreviewDoc,
+      language: _activePreviewDoc.endsWith('.dart') ? 'dart' : (_activePreviewDoc.endsWith('.go') ? 'go' : 'text'),
       revision: _revision,
       dirty: _dirty,
       totalLines: rawLines.length,
