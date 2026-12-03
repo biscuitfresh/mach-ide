@@ -103,6 +103,7 @@ type Session struct {
 	runConfigs        []runengine.Configuration
 	multiplexer       *runengine.Multiplexer
 	terminals         *terminal.Manager
+	pluginHost        *plugins.Host
 	dockLayout        DockLayout
 	keymap            persistedKeymap
 	jobPool           *protocol.JobPool
@@ -145,6 +146,7 @@ func New(fsys vfs.FS) *Session {
 		stubIndex:      index.NewStubIndex(),
 		multiplexer:    runengine.NewMultiplexer(),
 		terminals:      terminal.NewManager(),
+		pluginHost:     plugins.NewHost(plugins.DefaultLimits()),
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
@@ -204,6 +206,9 @@ func (s *Session) Close() {
 	}
 	if s.terminals != nil {
 		s.terminals.CloseAll()
+	}
+	if s.pluginHost != nil {
+		_ = s.pluginHost.Close(context.Background())
 	}
 }
 
@@ -1219,6 +1224,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM8PolyglotAndCompoundCommands(reg)
 	registerM9VCSAndTerminalCommands(reg)
 	registerM10ProfilerAndToolsCommands(reg)
+	registerM11PluginsAndAgentHubCommands(reg)
 
 	return reg
 }

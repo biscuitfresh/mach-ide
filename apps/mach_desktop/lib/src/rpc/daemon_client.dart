@@ -1131,6 +1131,88 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             },
           ],
         };
+      case 'plugin.list':
+        return <String, dynamic>{
+          'count': 1,
+          'limits': <String, dynamic>{
+            'maxModuleBytes': 33554432,
+            'maxMemoryMiB': 256,
+            'maxFuel': 50000000,
+            'maxWallClockSec': 30,
+            'allowHostImport': false,
+          },
+          'plugins': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'manifest': <String, dynamic>{
+                'id': 'dev.mach.ctx-lint',
+                'name': 'Missing context.Context Check',
+                'version': '0.1.0',
+                'kind': 'inspection',
+                'author': 'Mach',
+              },
+              'moduleBytes': 4096,
+              'reloadCount': 0,
+            },
+          ],
+        };
+      case 'plugin.install':
+        return <String, dynamic>{
+          'manifest': <String, dynamic>{
+            'id': 'dev.mach.custom',
+            'name': 'Custom Wasm Plug-in',
+            'version': '0.1.0',
+            'kind': 'inspection',
+          },
+          'moduleBytes': 2048,
+          'reloadCount': 0,
+        };
+      case 'plugin.run':
+        return <String, dynamic>{
+          'pluginId': params['id'] ?? 'dev.mach.ctx-lint',
+          'durationMs': 0.42,
+          'trapped': false,
+          'output': <String, dynamic>{
+            'diagnostics': <Map<String, dynamic>>[
+              <String, dynamic>{'line': 9, 'message': 'wazero sandbox check OK (0 host imports)'},
+            ],
+          },
+        };
+      case 'plugin.reload':
+        return <String, dynamic>{
+          'manifest': <String, dynamic>{
+            'id': params['id'] ?? 'dev.mach.ctx-lint',
+            'name': 'Missing context.Context Check',
+            'version': '0.1.0',
+            'kind': 'inspection',
+          },
+          'reloadCount': 1,
+        };
+      case 'plugin.uninstall':
+        return <String, dynamic>{'id': params['id'] ?? '', 'uninstalled': true};
+      case 'ai.mcpConfig':
+        final String client = (params['client'] as String?) ?? 'claude-desktop';
+        final String readRoot = (params['readRoot'] as String?) ?? '/path/to/workspace';
+        final String writeRoot = (params['writeRoot'] as String?) ?? readRoot;
+        final String rootKey = client == 'vscode' ? 'servers' : 'mcpServers';
+        final String targetPath = client == 'cursor'
+            ? '.cursor/mcp.json'
+            : (client == 'vscode' ? '.vscode/mcp.json' : 'claude_desktop_config.json');
+        final String cfgJson = '{\n'
+            '  "$rootKey": {\n'
+            '    "mach": {\n'
+            '      "command": "mach-cli",\n'
+            '      "args": ["mcp", "--automation-read-root", "$readRoot", "--automation-write-root", "$writeRoot"]\n'
+            '    }\n'
+            '  }\n'
+            '}';
+        return <String, dynamic>{
+          'client': client,
+          'targetConfigPath': targetPath,
+          'readRoot': readRoot,
+          'writeRoot': writeRoot,
+          'toolCount': 107,
+          'configJson': cfgJson,
+        };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();
       case 'workspace.setDockLayout':

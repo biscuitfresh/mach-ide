@@ -204,9 +204,15 @@ func (d *DaemonServer) authorizeCommandPaths(cmdID string, raw json.RawMessage) 
 				return err
 			}
 		}
-	case "doc.open", "vcs.localHistory", "vcs.localHistoryDiff", "go.discoverTargets":
+	case "doc.open", "vcs.localHistory", "vcs.localHistoryDiff", "go.discoverTargets", "plugin.install", "tools.dbSchema", "tools.runHttp":
 		if fields.Path != "" {
 			if _, err := d.AuthWS.CheckRead(fields.Path); err != nil {
+				return err
+			}
+		}
+	case "vcs.threeWayMerge":
+		if fields.Path != "" {
+			if _, err := d.AuthWS.CheckWrite(fields.Path); err != nil {
 				return err
 			}
 		}

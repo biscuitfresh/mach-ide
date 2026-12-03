@@ -70,6 +70,9 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"traceJson": "{not-json", "budgetMs": -10}`),
 		json.RawMessage(`{"source": "GET file:///etc/passwd", "requestIndex": -1}`),
 		json.RawMessage(`{"path": "../../nonexistent.sqlite", "dsn": "ftp://evil"}`),
+		json.RawMessage(`{"path": "../../etc/passwd", "wasmBase64": "!!!not-base64!!!"}`),
+		json.RawMessage(`{"id": "missing.plugin", "timeoutMs": -50}`),
+		json.RawMessage(`{"client": "evil-client", "readRoot": ""}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

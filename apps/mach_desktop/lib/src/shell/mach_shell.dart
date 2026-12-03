@@ -9,6 +9,7 @@ import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
 import 'keymap_dialog.dart';
+import 'plugins_ai_dialog.dart';
 import 'three_way_merge_dialog.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
@@ -431,6 +432,17 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _openPluginsAndAIDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => PluginsAndAIDialog(
+        client: widget.client,
+        activeDocId: _activeSnapshot.docId,
+        workspaceDir: widget.workspaceDir,
+      ),
+    );
+  }
+
   Future<void> _openKeymapDialog() async {
     KeymapProfileDto? profile = _keymapProfile;
     if (profile == null) {
@@ -813,6 +825,11 @@ class MachShellState extends State<MachShell> {
             tooltip: 'Keymap Editor (Ctrl+Alt+K)',
             icon: Icon(Icons.keyboard_outlined, size: 17, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.openKeymap'),
+          ),
+          IconButton(
+            tooltip: 'Plug-ins & AI Integrations (Wasm · MCP)',
+            icon: Icon(Icons.extension_outlined, size: 17, color: tokens.textSecondary),
+            onPressed: _openPluginsAndAIDialog,
           ),
           IconButton(
             tooltip: 'Search Everywhere (Ctrl+Shift+A)',

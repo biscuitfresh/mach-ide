@@ -178,8 +178,8 @@ status = "done"
 [[item]]
 id = "AUTO-003"
 area = "Automation & Agents"
-title = "Sandboxed zero-import WebAssembly plugin host (wazero ABI v1)"
-status = "partial"
+title = "Sandboxed zero-import WebAssembly plugin host (wazero ABI v1) & 1-click MCP Agent Hub"
+status = "done"
 
 [[item]]
 id = "REL-001"

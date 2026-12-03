@@ -16,7 +16,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, JSON-RPC, OpenAPI, Dart FFI) & Compound multiplexer | polyglot | **done (`M8`)** | 0 h |
 | G7 | Git staging, 3-way conflict merge dialog & integrated terminal with stack links | VCS / tools | **done (`M9`)** | 0 h |
 | G8 | Go `pprof` flamegraphs, Dart timeline, inline coverage gutters & HTTP/DB tools | profiling | **done (`M10`)** | 0 h |
-| G9 | Pure-Go `wazero` WebAssembly plug-in execution host | ecosystem | medium | 50–90 h |
+| G9 | Pure-Go `wazero` WebAssembly plug-in execution host & 1-click MCP Agent Hub | ecosystem | **done (`M11`)** | 0 h |
 | G10 | Cross-OS signed packaging (`.deb`, Flatpak, AppImage, `.dmg`, MSIX) | distribution | blocks beta | 40–70 h |
 
 ---
@@ -46,3 +46,9 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 
 ### G8. Go `pprof` flamegraphs, Dart timeline, and coverage (`PROF-001`, `PROF-002`) — **DONE (`M10`)**
 - **Done 2026-12-03 (`M10`):** `engine/langgo` runs live `go test -bench -cpuprofile -memprofile` + `go tool pprof -lines -top -cum` (`profile.goBenchmark`) and `go test -coverprofile` (`coverage.run`), streaming coverage gutter stripes (`covered`/`uncovered`) and inline `pprof` CPU/alloc hint pills directly into `editorview.DisplayLine` and `CodeCanvasRenderBox`; `engine/langflutter` parses Flutter `lcov.info` and Dart VM frame timelines (`profile.dartTimeline`); `engine/runengine` adds an IntelliJ-style `.http` client runner (`tools.runHttp`) and pure-Go SQLite/Postgres/SQL schema browser (`tools.dbSchema`), surfaced in Flutter Desktop's `PROFILER` and `HTTP / DB` docks.
+
+### G9. Pure-Go `wazero` WebAssembly plug-in execution host (`AUTO-003`) — **DONE (`M11`)**
+- **Done 2026-12-03 (`M11`):** `engine/plugins.Host` runs pure-Go `wazero v1.12.0` (`CGO_ENABLED=0`) enforcing zero host imports (`AllowHostImport: false`), linear memory page caps (`WithMemoryLimitPages`), and context-deadline preemption (`WithCloseOnContextDone`) verified against hostile WASI imports, infinite loops, and OOM allocations; `engine/session` registers `plugin.install`, `plugin.list`, `plugin.run`, `plugin.reload`, `plugin.uninstall`, and `ai.mcpConfig` (surfaced in `PluginsAndAIDialog`); `engine/automation/m11_mcp_agent_test.go` verifies an external AI agent completing 10 refactoring tasks over real MCP stdio while path escapes fail closed.
+
+### G10. Cross-OS signed packaging
+- **Remaining (`M12`):** `500k LOC` corpus + `P9` idle RSS measurement, optional `L4` Vim modal layer, `i18n` catalog, and Linux (`.deb`/Flatpak/AppImage), macOS (`.dmg`), and Windows installer packaging.
