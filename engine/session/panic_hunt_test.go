@@ -65,6 +65,11 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"sessionId": "missing-term", "cols": -5, "rows": 9999}`),
 		json.RawMessage(`{"sessionId": "missing-term", "input": "echo hi\n"}`),
 		json.RawMessage(`{"path": "package:evil/../../etc/passwd", "line": -3}`),
+		json.RawMessage(`{"benchmark": "", "mode": "quantum"}`),
+		json.RawMessage(`{"kind": "cobol", "profilePath": "../../etc/passwd"}`),
+		json.RawMessage(`{"traceJson": "{not-json", "budgetMs": -10}`),
+		json.RawMessage(`{"source": "GET file:///etc/passwd", "requestIndex": -1}`),
+		json.RawMessage(`{"path": "../../nonexistent.sqlite", "dsn": "ftp://evil"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

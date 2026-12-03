@@ -15,7 +15,7 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 | G5 | Transactional refactorings (Rename, Extract Function/Widget, Implement Interface) | refactoring | **done (`M7`)** | 0 h |
 | G6 | Polyglot Go ↔ Flutter symbol bridge (Protobuf/gRPC, JSON-RPC, OpenAPI, Dart FFI) & Compound multiplexer | polyglot | **done (`M8`)** | 0 h |
 | G7 | Git staging, 3-way conflict merge dialog & integrated terminal with stack links | VCS / tools | **done (`M9`)** | 0 h |
-| G8 | Go `pprof` flamegraphs, Dart timeline & inline test coverage gutters | profiling | medium | 80–130 h |
+| G8 | Go `pprof` flamegraphs, Dart timeline, inline coverage gutters & HTTP/DB tools | profiling | **done (`M10`)** | 0 h |
 | G9 | Pure-Go `wazero` WebAssembly plug-in execution host | ecosystem | medium | 50–90 h |
 | G10 | Cross-OS signed packaging (`.deb`, Flatpak, AppImage, `.dmg`, MSIX) | distribution | blocks beta | 40–70 h |
 
@@ -43,3 +43,6 @@ Every known shortfall between Mach and daily-driver parity, ranked by impact on 
 
 ### G7. Git, 3-way merge, and integrated PTY terminal (`vcs.threeWayMerge`) — **DONE (`M9`)**
 - **Done 2026-12-02 (`M9`):** `engine/vcs` + `engine/session` implement Git status (`vcs.status`), inline diff & gutter markers (`vcs.diff`), file & single-hunk staging (`vcs.stage`), inline hunk rollback (`vcs.rollbackHunk`), commit (`vcs.commit`), commit log graph (`vcs.log`), and IntelliJ-style 3-way conflict resolution (`vcs.threeWayMerge` + `ThreeWayMergeDialog`, bringing catalog parity to 100.0% / 105 of 105 actions); `engine/terminal` + `engine/session` implement live interactive shell sessions (`terminal.open`/`write`/`read`/`resize`/`close`/`resolveLink`) with VT ANSI cleaning and clickable Go panic & Dart `package:` stack links surfaced in Flutter Desktop's `GIT` and `TERMINAL` (`Alt+F12`) docks.
+
+### G8. Go `pprof` flamegraphs, Dart timeline, and coverage (`PROF-001`, `PROF-002`) — **DONE (`M10`)**
+- **Done 2026-12-03 (`M10`):** `engine/langgo` runs live `go test -bench -cpuprofile -memprofile` + `go tool pprof -lines -top -cum` (`profile.goBenchmark`) and `go test -coverprofile` (`coverage.run`), streaming coverage gutter stripes (`covered`/`uncovered`) and inline `pprof` CPU/alloc hint pills directly into `editorview.DisplayLine` and `CodeCanvasRenderBox`; `engine/langflutter` parses Flutter `lcov.info` and Dart VM frame timelines (`profile.dartTimeline`); `engine/runengine` adds an IntelliJ-style `.http` client runner (`tools.runHttp`) and pure-Go SQLite/Postgres/SQL schema browser (`tools.dbSchema`), surfaced in Flutter Desktop's `PROFILER` and `HTTP / DB` docks.

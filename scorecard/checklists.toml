@@ -116,6 +116,18 @@ title = "Integrated terminal shell with VT ANSI cleaning & clickable Go/Dart pac
 status = "done"
 
 [[item]]
+id = "PROF-001"
+area = "Profilers & Tools"
+title = "Go pprof CPU/alloc flamegraphs + inline per-line annotations & Go/Flutter coverage gutters"
+status = "done"
+
+[[item]]
+id = "PROF-002"
+area = "Profilers & Tools"
+title = "Dart frame timeline jank analyzer, .http client runner & pure-Go SQLite/Postgres schema browser"
+status = "done"
+
+[[item]]
 id = "UI-001"
 area = "Workspace & UI"
 title = "Tokenized themes (Islands Dark, Darcula, Islands Light, High Contrast) with >= 4.5:1 contrast tests"

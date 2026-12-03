@@ -114,6 +114,8 @@ type Session struct {
 	vmInspector       *langflutter.VMInspectorClient
 	dapClient         *dap.Client
 	breakpoints       map[string][]dap.Breakpoint
+	coverageLines     map[string]map[int]string
+	profileHints      map[string]map[int]string
 	delveOverrideBin  string
 	delveOverrideArgs []string
 	delveOverrideEnv  []string
@@ -150,6 +152,8 @@ func New(fsys vfs.FS) *Session {
 		vmInspector:    langflutter.NewVMInspectorClient(),
 		dapClient:      dap.NewClient(),
 		breakpoints:    make(map[string][]dap.Breakpoint),
+		coverageLines:  make(map[string]map[int]string),
+		profileHints:   make(map[string]map[int]string),
 	}
 	return s
 }
@@ -984,8 +988,12 @@ func NewDefaultRegistry() *CommandRegistry {
 			defaultMax := s.prefs.ViewportMaxLines
 			softWrap := s.prefs.SoftWrapColumn
 			var bpLines map[int]string
+			var covLines map[int]string
+			var profHints map[int]string
 			if ok {
 				bpLines = s.breakpointLinesForDocLocked(snap.Path)
+				covLines = s.coverageForDocLocked(snap.Path)
+				profHints = s.profileHintsForDocLocked(snap.Path)
 			}
 			s.mu.RUnlock()
 			if !ok {
@@ -1000,7 +1008,12 @@ func NewDefaultRegistry() *CommandRegistry {
 				inc.Snapshot(),
 				p.StartLine,
 				maxLines,
-				editorview.Options{SoftWrapColumn: softWrap, BreakpointLines: bpLines},
+				editorview.Options{
+					SoftWrapColumn:  softWrap,
+					BreakpointLines: bpLines,
+					CoverageLines:   covLines,
+					ProfileHints:    profHints,
+				},
 			), nil
 		},
 	})
@@ -1205,6 +1218,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM7RefactorCommands(reg)
 	registerM8PolyglotAndCompoundCommands(reg)
 	registerM9VCSAndTerminalCommands(reg)
+	registerM10ProfilerAndToolsCommands(reg)
 
 	return reg
 }

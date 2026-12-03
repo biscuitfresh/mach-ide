@@ -87,6 +87,8 @@ class DisplayLineDto {
     this.hasError = false,
     this.hasBreakpoint = false,
     this.breakpointCondition = '',
+    this.coverage = '',
+    this.inlineHint = '',
     this.foldable = false,
     this.folded = false,
     this.foldHiddenLines = 0,
@@ -103,6 +105,8 @@ class DisplayLineDto {
   final bool hasError;
   final bool hasBreakpoint;
   final String breakpointCondition;
+  final String coverage;
+  final String inlineHint;
   final bool foldable;
   final bool folded;
   final int foldHiddenLines;
@@ -124,6 +128,8 @@ class DisplayLineDto {
       hasError: (json['hasError'] as bool?) ?? false,
       hasBreakpoint: (json['hasBreakpoint'] as bool?) ?? false,
       breakpointCondition: (json['breakpointCondition'] as String?) ?? '',
+      coverage: (json['coverage'] as String?) ?? '',
+      inlineHint: (json['inlineHint'] as String?) ?? '',
       foldable: (json['foldable'] as bool?) ?? false,
       folded: (json['folded'] as bool?) ?? false,
       foldHiddenLines: (json['foldHiddenLines'] as num?)?.toInt() ?? 0,
@@ -142,6 +148,8 @@ class DisplayLineDto {
         'hasError': hasError,
         'hasBreakpoint': hasBreakpoint,
         'breakpointCondition': breakpointCondition,
+        'coverage': coverage,
+        'inlineHint': inlineHint,
         'foldable': foldable,
         'folded': folded,
         'foldHiddenLines': foldHiddenLines,
@@ -587,6 +595,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   ];
   String _previewTermSessionId = '';
   final List<Map<String, dynamic>> _previewTermLines = <Map<String, dynamic>>[];
+  final Map<int, String> _previewCoverage = <int, String>{};
+  final Map<int, String> _previewProfileHints = <int, String>{};
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -971,6 +981,155 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'col': params['col'] ?? 1,
           'exists': true,
           'opened': true,
+        };
+      case 'profile.goBenchmark':
+        final String bench = (params['benchmark'] as String?) ?? 'BenchmarkSessionDispatch';
+        _previewProfileHints[9] = 'CPU 64.2% · alloc 512 KB';
+        _previewProfileHints[10] = 'CPU 21.5%';
+        return <String, dynamic>{
+          'mode': params['mode'] ?? 'both',
+          'package': params['package'] ?? '.',
+          'benchmark': bench,
+          'command': 'go test -run=^\$ -bench=$bench -benchmem -cpuprofile -memprofile',
+          'cpuFlame': <String, dynamic>{
+            'name': 'CPU ($bench)',
+            'totalPct': 100.0,
+            'children': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'name': 'mach.dev/engine/session.(*Session).Dispatch',
+                'file': _defaultDocId,
+                'line': 9,
+                'selfPct': 42.0,
+                'totalPct': 64.2,
+                'totalValue': '128ms',
+              },
+              <String, dynamic>{
+                'name': 'mach.dev/engine/syntax.(*IncrementalTree).ApplyEdit',
+                'file': 'engine/syntax/parser.go',
+                'line': 44,
+                'selfPct': 19.5,
+                'totalPct': 28.4,
+                'totalValue': '56ms',
+              },
+            ],
+          },
+          'memFlame': <String, dynamic>{
+            'name': 'Alloc ($bench)',
+            'totalPct': 100.0,
+            'children': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'name': 'mach.dev/engine/session.(*Session).Dispatch',
+                'file': _defaultDocId,
+                'line': 9,
+                'selfPct': 58.0,
+                'totalPct': 72.0,
+                'totalValue': '512kB',
+              },
+            ],
+          },
+          'topCpu': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'mach.dev/engine/session.(*Session).Dispatch',
+              'file': _defaultDocId,
+              'line': 9,
+              'selfPct': 42.0,
+              'totalPct': 64.2,
+              'totalValue': '128ms',
+            },
+          ],
+          'topMem': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'mach.dev/engine/session.(*Session).Dispatch',
+              'file': _defaultDocId,
+              'line': 9,
+              'selfPct': 58.0,
+              'totalPct': 72.0,
+              'totalValue': '512kB',
+            },
+          ],
+          'annotations': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'path': _defaultDocId,
+              'line': 9,
+              'function': 'TestPanicHuntSweepsEveryRegisteredCommand',
+              'cpuCumPct': 64.2,
+              'allocValue': '512 KB',
+              'label': 'CPU 64.2% · alloc 512 KB',
+            },
+          ],
+          'benchOutput': <String>['$bench-16  12000  9842 ns/op  4096 B/op  12 allocs/op'],
+        };
+      case 'coverage.run':
+        _previewCoverage[9] = 'covered';
+        _previewCoverage[10] = 'covered';
+        _previewCoverage[11] = 'uncovered';
+        return <String, dynamic>{
+          'kind': params['kind'] ?? 'go',
+          'mode': 'set',
+          'package': params['package'] ?? './...',
+          'totalStatements': 12,
+          'coveredStatements': 10,
+          'coveragePct': 83.3,
+          'files': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'path': _defaultDocId,
+              'coveredLines': <int>[9, 10],
+              'uncoveredLines': <int>[11],
+              'coveragePct': 83.3,
+            },
+          ],
+        };
+      case 'profile.dartTimeline':
+        return <String, dynamic>{
+          'attached': false,
+          'source': 'preview-trace',
+          'budgetMs': 8.33,
+          'frameCount': 3,
+          'jankFrames': 1,
+          'p50Ms': 3.4,
+          'p95Ms': 11.2,
+          'maxMs': 11.2,
+          'frames': <Map<String, dynamic>>[
+            <String, dynamic>{'frameNumber': 1, 'name': 'Frame', 'buildMs': 1.4, 'rasterMs': 1.8, 'totalMs': 3.2, 'jank': false},
+            <String, dynamic>{'frameNumber': 2, 'name': 'Frame', 'buildMs': 1.6, 'rasterMs': 1.8, 'totalMs': 3.4, 'jank': false},
+            <String, dynamic>{'frameNumber': 3, 'name': 'Frame', 'buildMs': 5.8, 'rasterMs': 5.4, 'totalMs': 11.2, 'jank': true},
+          ],
+        };
+      case 'tools.runHttp':
+        return <String, dynamic>{
+          'requestCount': 1,
+          'response': <String, dynamic>{
+            'request': <String, dynamic>{'method': 'GET', 'url': 'http://127.0.0.1:8080/health'},
+            'statusCode': 200,
+            'status': '200 OK',
+            'durationMs': 1.8,
+            'headers': <String, String>{'Content-Type': 'application/json'},
+            'body': '{"status":"ok","engine":"mach"}',
+          },
+        };
+      case 'tools.dbSchema':
+        return <String, dynamic>{
+          'driver': 'sql-ddl',
+          'attached': true,
+          'source': params['path'] ?? 'schema.sql',
+          'tables': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'users',
+              'columns': <Map<String, dynamic>>[
+                <String, dynamic>{'name': 'id', 'type': 'INTEGER', 'primaryKey': true, 'notNull': true},
+                <String, dynamic>{'name': 'email', 'type': 'TEXT', 'primaryKey': false, 'notNull': true},
+              ],
+              'indexes': <String>['idx_users_email'],
+            },
+            <String, dynamic>{
+              'name': 'sessions',
+              'columns': <Map<String, dynamic>>[
+                <String, dynamic>{'name': 'token', 'type': 'TEXT', 'primaryKey': true, 'notNull': true},
+                <String, dynamic>{'name': 'user_id', 'type': 'INTEGER', 'primaryKey': false, 'notNull': true},
+              ],
+              'indexes': const <String>[],
+            },
+          ],
         };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();
@@ -1553,6 +1712,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       }
       final bool hasBP = _breakpoints.containsKey(ln + 1);
       final String bpCond = _breakpoints[ln + 1] ?? '';
+      final String covState = _previewCoverage[ln + 1] ?? '';
+      final String profHint = _previewProfileHints[ln + 1] ?? '';
 
       if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
         out.add(DisplayLineDto(
@@ -1564,6 +1725,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           gutterTarget: gutterTarget,
           hasBreakpoint: hasBP,
           breakpointCondition: bpCond,
+          coverage: covState,
+          inlineHint: profHint,
           foldable: foldable,
           folded: folded,
           foldHiddenLines: hiddenCount,
@@ -1584,6 +1747,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             gutterTarget: segIdx == 0 ? gutterTarget : '',
             hasBreakpoint: segIdx == 0 && hasBP,
             breakpointCondition: segIdx == 0 ? bpCond : '',
+            coverage: segIdx == 0 ? covState : '',
+            inlineHint: segIdx == 0 ? profHint : '',
             foldable: segIdx == 0 && foldable,
             folded: segIdx == 0 && folded,
             foldHiddenLines: segIdx == 0 ? hiddenCount : 0,

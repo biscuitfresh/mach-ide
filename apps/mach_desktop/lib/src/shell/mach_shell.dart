@@ -37,7 +37,7 @@ class MachShellState extends State<MachShell> {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
-  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal'
+  String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
   String _polyglotSummary = 'Polyglot Bridge: click POLYGLOT to inspect Go <-> Flutter links';
@@ -52,6 +52,11 @@ class MachShellState extends State<MachShell> {
   Timer? _terminalPollTimer;
   final TextEditingController _terminalInputController = TextEditingController();
   final FocusNode _terminalInputFocus = FocusNode();
+  String _profilerSummary = 'Profiler: run Go pprof flamegraph, Go/Flutter coverage gutters, or Dart frame timeline';
+  List<Map<String, dynamic>> _flameFrames = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _timelineFrames = const <Map<String, dynamic>>[];
+  String _toolsSummary = 'HTTP & DB Tools: execute .http requests or browse SQLite / Postgres schemas';
+  List<Map<String, dynamic>> _dbTables = const <Map<String, dynamic>>[];
   bool _compoundRunning = false;
   Timer? _logPollTimer;
   bool _vmInspectorAttached = false;
@@ -1430,6 +1435,154 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _runGoBenchmarkProfiler() async {
+    setState(() {
+      _bottomTab = 'profiler';
+      _profilerSummary = 'Profiling Go benchmark (CPU + alloc pprof)…';
+    });
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'profile.goBenchmark',
+        <String, dynamic>{
+          'benchmark': '.',
+          'package': '.',
+          'mode': 'both',
+          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+            'workingDir': widget.workspaceDir,
+        },
+      );
+      await _refreshActiveSnapshot();
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final Map<String, dynamic>? cpuFlame = raw['cpuFlame'] as Map<String, dynamic>?;
+        final List<dynamic> children =
+            cpuFlame?['children'] as List<dynamic>? ?? const <dynamic>[];
+        final List<dynamic> anns = raw['annotations'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _flameFrames = children.whereType<Map<String, dynamic>>().toList(growable: false);
+          _timelineFrames = const <Map<String, dynamic>>[];
+          _profilerSummary =
+              'pprof (${raw['benchmark'] ?? '.'}): ${_flameFrames.length} flame frames · ${anns.length} inline editor annotations';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _profilerSummary = 'profile.goBenchmark failed: $err');
+      }
+    }
+  }
+
+  Future<void> _runCoverageGutters() async {
+    setState(() {
+      _bottomTab = 'profiler';
+      _profilerSummary = 'Running Go test coverage gutters…';
+    });
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'coverage.run',
+        <String, dynamic>{
+          'kind': 'go',
+          'package': './...',
+          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
+            'workingDir': widget.workspaceDir,
+        },
+      );
+      await _refreshActiveSnapshot();
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final double pct = (raw['coveragePct'] as num?)?.toDouble() ?? 0.0;
+        final List<dynamic> files = raw['files'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _profilerSummary =
+              'Coverage: ${pct.toStringAsFixed(1)}% across ${files.length} file(s) · editor gutters updated';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _profilerSummary = 'coverage.run failed: $err');
+      }
+    }
+  }
+
+  Future<void> _inspectDartTimeline() async {
+    setState(() => _bottomTab = 'profiler');
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'profile.dartTimeline',
+        const <String, dynamic>{'budgetMs': 8.33},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> frames = raw['frames'] as List<dynamic>? ?? const <dynamic>[];
+        final int jank = (raw['jankFrames'] as num?)?.toInt() ?? 0;
+        final double p95 = (raw['p95Ms'] as num?)?.toDouble() ?? 0.0;
+        setState(() {
+          _timelineFrames = frames.whereType<Map<String, dynamic>>().toList(growable: false);
+          _flameFrames = const <Map<String, dynamic>>[];
+          _profilerSummary =
+              'Dart Frame Timeline: ${_timelineFrames.length} frames · $jank jank (>8.33ms) · p95 ${p95.toStringAsFixed(2)} ms';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _profilerSummary = 'profile.dartTimeline failed: $err');
+      }
+    }
+  }
+
+  Future<void> _runSampleHTTPRequest() async {
+    setState(() {
+      _bottomTab = 'tools';
+      _toolsSummary = 'Executing .http request…';
+    });
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'tools.runHttp',
+        const <String, dynamic>{
+          'source': '### Local Health\nGET http://127.0.0.1:8080/health\n',
+          'requestIndex': 0,
+        },
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final Map<String, dynamic> resp =
+            raw['response'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+        setState(() {
+          _dbTables = const <Map<String, dynamic>>[];
+          _toolsSummary =
+              'HTTP ${resp['status'] ?? ''} (${resp['durationMs'] ?? 0} ms) · ${resp['body'] ?? ''}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _toolsSummary = 'tools.runHttp failed: $err');
+      }
+    }
+  }
+
+  Future<void> _inspectDBSchema() async {
+    setState(() => _bottomTab = 'tools');
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'tools.dbSchema',
+        const <String, dynamic>{'path': 'schema.sql'},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> tables = raw['tables'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _dbTables = tables.whereType<Map<String, dynamic>>().toList(growable: false);
+          _toolsSummary =
+              'DB Schema (${raw['driver'] ?? 'sql'}): ${_dbTables.length} table(s) in ${raw['source'] ?? ''}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _toolsSummary = 'tools.dbSchema failed: $err');
+      }
+    }
+  }
+
   Future<void> _refreshProblems() async {
     setState(() => _bottomTab = 'problems');
     try {
@@ -1599,7 +1752,7 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
                       InkWell(
                         onTap: _refreshProblems,
                         child: Text(
@@ -1611,7 +1764,7 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
                       InkWell(
                         onTap: () => setState(() => _bottomTab = 'debug'),
                         child: Text(
@@ -1623,7 +1776,7 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
                       InkWell(
                         onTap: _refreshPolyglotGraph,
                         child: Text(
@@ -1635,7 +1788,7 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
                       InkWell(
                         onTap: _refreshGit,
                         child: Text(
@@ -1649,7 +1802,7 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
                       InkWell(
                         onTap: _openOrRefreshTerminal,
                         child: Text(
@@ -1661,22 +1814,113 @@ class MachShellState extends State<MachShell> {
                           ),
                         ),
                       ),
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: () => setState(() => _bottomTab = 'profiler'),
+                        child: Text(
+                          'PROFILER',
+                          style: TextStyle(
+                            color: _bottomTab == 'profiler' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: () => setState(() => _bottomTab = 'tools'),
+                        child: Text(
+                          'HTTP / DB',
+                          style: TextStyle(
+                            color: _bottomTab == 'tools' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
+              if (_bottomTab == 'profiler') ...<Widget>[
+                IconButton(
+                  tooltip: 'Profile Go Benchmark (pprof)',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.local_fire_department_outlined, size: 15, color: tokens.accent),
+                  onPressed: _runGoBenchmarkProfiler,
+                ),
+                IconButton(
+                  tooltip: 'Run Test Coverage Gutters',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.verified_outlined, size: 15, color: tokens.runGreen),
+                  onPressed: _runCoverageGutters,
+                ),
+                IconButton(
+                  tooltip: 'Inspect Dart Frame Timeline',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.timeline, size: 15, color: tokens.textSecondary),
+                  onPressed: _inspectDartTimeline,
+                ),
+              ],
+              if (_bottomTab == 'tools') ...<Widget>[
+                IconButton(
+                  tooltip: 'Run .http Request',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.http, size: 16, color: tokens.accent),
+                  onPressed: _runSampleHTTPRequest,
+                ),
+                IconButton(
+                  tooltip: 'Inspect SQLite / Postgres Schema',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.storage_outlined, size: 15, color: tokens.runGreen),
+                  onPressed: _inspectDBSchema,
+                ),
+              ],
               if (_bottomTab == 'git') ...<Widget>[
                 IconButton(
                   tooltip: 'Resolve Conflicts (3-Way)',
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                   icon: Icon(Icons.merge_type, size: 15, color: tokens.accent),
                   onPressed: _openThreeWayMergeDialog,
                 ),
                 IconButton(
                   tooltip: 'Commit Staged Changes (Ctrl+K)',
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                   icon: Icon(Icons.check_circle_outline, size: 15, color: tokens.runGreen),
                   onPressed: _openCommitDialog,
                 ),
@@ -1685,14 +1929,22 @@ class MachShellState extends State<MachShell> {
                 IconButton(
                   tooltip: 'Debug Go Target (Delve)',
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                   icon: Icon(Icons.bug_report_outlined, size: 15, color: tokens.runGreen),
                   onPressed: _startDelveAndInspect,
                 ),
                 IconButton(
                   tooltip: 'Step Over (F8)',
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                   icon: Icon(Icons.redo, size: 14, color: tokens.textSecondary),
                   onPressed: () => _invokeCommand(
                     'debug.step',
@@ -1703,7 +1955,11 @@ class MachShellState extends State<MachShell> {
               IconButton(
                 tooltip: 'Detach Run Dock',
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                 icon: Icon(Icons.open_in_new, size: 14, color: tokens.textSecondary),
                 onPressed: () => _toggleDetachPanel('run'),
               ),
@@ -1717,6 +1973,129 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildBottomRunBody(MachTokens tokens) {
+    if (_bottomTab == 'profiler') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            _profilerSummary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          ),
+          const SizedBox(height: 4),
+          Expanded(
+            child: _flameFrames.isNotEmpty
+                ? ListView.builder(
+                    itemCount: _flameFrames.length,
+                    itemBuilder: (BuildContext ctx, int idx) {
+                      final Map<String, dynamic> f = _flameFrames[idx];
+                      final double pct = ((f['totalPct'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 100.0);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 1.5),
+                        child: Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 90,
+                              child: Container(
+                                height: 10,
+                                alignment: Alignment.centerLeft,
+                                color: tokens.canvasBg,
+                                child: FractionallySizedBox(
+                                  widthFactor: pct / 100.0,
+                                  child: Container(color: tokens.accent),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${pct.toStringAsFixed(1)}%  ${f['name'] ?? ''} (${f['totalValue'] ?? ''})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  )
+                : (_timelineFrames.isNotEmpty
+                    ? ListView.builder(
+                        itemCount: _timelineFrames.length,
+                        itemBuilder: (BuildContext ctx, int idx) {
+                          final Map<String, dynamic> f = _timelineFrames[idx];
+                          final bool jank = (f['jank'] as bool?) ?? false;
+                          return Text(
+                            'Frame #${f['frameNumber']}: ${f['totalMs']} ms '
+                            '(build ${f['buildMs']} ms · raster ${f['rasterMs']} ms)${jank ? ' [JANK]' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: jank ? tokens.errorRed : tokens.textPrimary,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                            ),
+                          );
+                        },
+                      )
+                    : Text(
+                        'Click flame, coverage, or timeline icons above to inspect live profiles.',
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                      )),
+          ),
+        ],
+      );
+    }
+    if (_bottomTab == 'tools') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            _toolsSummary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: tokens.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
+          ),
+          const SizedBox(height: 4),
+          Expanded(
+            child: _dbTables.isEmpty
+                ? Text(
+                    'Click HTTP or DB icon above to execute .http requests or browse table schemas.',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                  )
+                : ListView.builder(
+                    itemCount: _dbTables.length,
+                    itemBuilder: (BuildContext ctx, int idx) {
+                      final Map<String, dynamic> tbl = _dbTables[idx];
+                      final List<dynamic> cols =
+                          tbl['columns'] as List<dynamic>? ?? const <dynamic>[];
+                      final String colStr = cols
+                          .whereType<Map<String, dynamic>>()
+                          .map((Map<String, dynamic> c) =>
+                              '${c['name']}:${c['type']}${c['primaryKey'] == true ? ' PK' : ''}')
+                          .join(', ');
+                      return Text(
+                        'TABLE ${tbl['name']} ($colStr)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      );
+    }
     if (_bottomTab == 'git') {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,

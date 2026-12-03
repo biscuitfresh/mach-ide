@@ -389,6 +389,16 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
+      // 2b. Coverage gutter stripe (`covered` -> runGreen, `uncovered` -> errorRed)
+      if (row.coverage.isNotEmpty && row.wrapSegment == 0) {
+        final Color covColor =
+            row.coverage == 'covered' ? _tokens.runGreen : _tokens.errorRed;
+        canvas.drawRect(
+          Rect.fromLTWH(offset.dx + 1.0, rowTop + 1.0, 3.0, rowH - 2.0),
+          Paint()..color = covColor,
+        );
+      }
+
       // 3. Breakpoint dot in left gutter margin (red circle; accent core if conditional)
       if (row.hasBreakpoint && row.wrapSegment == 0) {
         final Offset bpCenter = Offset(offset.dx + 10.0, rowTop + rowH / 2);
@@ -443,6 +453,24 @@ class CodeCanvasRenderBox extends RenderBox {
         canvas.drawRRect(badgeRect, foldBadgePaint);
         canvas.drawParagraph(badgePara, Offset(badgeX + 2.0, rowTop + 3.0));
         badgePara.dispose();
+      }
+
+      // 7b. Inline pprof CPU/allocation hint pill
+      if (row.inlineHint.isNotEmpty && row.wrapSegment == 0) {
+        final String hintText = ' ${row.inlineHint} ';
+        final double hintX = codeStartX + codePara.longestLine + 14.0;
+        final ui.Paragraph hintPara = _buildEphemeralLeftParagraph(
+          hintText,
+          _gutterMutedStyle,
+          260.0,
+        );
+        final RRect hintRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(hintX, rowTop + 2.0, hintPara.longestLine + 4.0, rowH - 4.0),
+          Radius.circular(_tokens.cornerRadius / 2),
+        );
+        canvas.drawRRect(hintRect, foldBadgePaint);
+        canvas.drawParagraph(hintPara, Offset(hintX + 2.0, rowTop + 3.0));
+        hintPara.dispose();
       }
 
       // 8. Multi-cursor carets & IME preedit underline

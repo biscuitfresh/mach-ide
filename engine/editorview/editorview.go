@@ -54,6 +54,8 @@ type DisplayLine struct {
 	HasError            bool               `json:"hasError,omitempty"`
 	HasBreakpoint       bool               `json:"hasBreakpoint,omitempty"`
 	BreakpointCondition string             `json:"breakpointCondition,omitempty"`
+	Coverage            string             `json:"coverage,omitempty"`   // "covered" | "uncovered"
+	InlineHint          string             `json:"inlineHint,omitempty"` // e.g. pprof CPU/alloc hint
 	Foldable            bool               `json:"foldable,omitempty"`
 	Folded          bool               `json:"folded,omitempty"`
 	FoldHiddenLines int                `json:"foldHiddenLines,omitempty"`
@@ -74,10 +76,12 @@ type EditorDisplaySnapshot struct {
 	Lines          []DisplayLine   `json:"lines"`
 }
 
-// Options configures optional display planning features (soft-wrap width & breakpoints).
+// Options configures optional display planning features (soft-wrap width, breakpoints, coverage & pprof hints).
 type Options struct {
 	SoftWrapColumn  int
 	BreakpointLines map[int]string // 1-based line -> condition ("" if unconditional)
+	CoverageLines   map[int]string // 1-based line -> "covered" | "uncovered"
+	ProfileHints    map[int]string // 1-based line -> inline CPU/alloc annotation label
 }
 
 // BuildSnapshot materializes at most maxLines starting at startLine (0-based)
@@ -178,6 +182,8 @@ func BuildSnapshotWithOptions(
 		}
 
 		bpCond, hasBP := opts.BreakpointLines[ln+1]
+		covState := opts.CoverageLines[ln+1]
+		profHint := opts.ProfileHints[ln+1]
 
 		if opts.SoftWrapColumn <= 0 || len(txt) <= opts.SoftWrapColumn {
 			lines = append(lines, DisplayLine{
@@ -190,6 +196,8 @@ func BuildSnapshotWithOptions(
 				HasError:            errLines[ln],
 				HasBreakpoint:       hasBP,
 				BreakpointCondition: bpCond,
+				Coverage:            covState,
+				InlineHint:          profHint,
 				Foldable:            canFold,
 				Folded:              isFolded,
 				FoldHiddenLines:     hiddenCount,
@@ -214,6 +222,8 @@ func BuildSnapshotWithOptions(
 					row.GutterTarget = g.name
 					row.HasBreakpoint = hasBP
 					row.BreakpointCondition = bpCond
+					row.Coverage = covState
+					row.InlineHint = profHint
 					row.Foldable = canFold
 					row.Folded = isFolded
 					row.FoldHiddenLines = hiddenCount
