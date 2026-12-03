@@ -119,6 +119,9 @@ func Items() []Item {
 
 		// Run (Go & Flutter)
 		{ID: "run.listConfigurations", Menu: "Run", MenuPath: []string{"Run", "Run Configurations…"}, Label: "Run Configurations…", ExpectedReach: ReachEngine},
+		{ID: "run.saveConfiguration", Menu: "Run", MenuPath: []string{"Run", "Edit Configurations…", "Save Configuration"}, Label: "Save Run Configuration", ExpectedReach: ReachEngine},
+		{ID: "run.deleteConfiguration", Menu: "Run", MenuPath: []string{"Run", "Edit Configurations…", "Delete Configuration"}, Label: "Delete Run Configuration", ExpectedReach: ReachEngine},
+		{ID: "run.reorderConfigurations", Menu: "Run", MenuPath: []string{"Run", "Edit Configurations…", "Reorder Configurations"}, Label: "Reorder Run Configurations", ExpectedReach: ReachEngine},
 		{ID: "run.startCompound", Menu: "Run", MenuPath: []string{"Run", "Run Compound Stack (Go + Flutter)"}, Label: "Run Compound Stack (Go + Flutter)", DefaultShortcut: "Shift+F10", ExpectedReach: ReachEngine},
 		{ID: "run.logs", Menu: "Run", MenuPath: []string{"Run", "Inspect Multiplexed Run Logs"}, Label: "Inspect Multiplexed Run Logs", ExpectedReach: ReachEngine},
 		{ID: "run.stopCompound", Menu: "Run", MenuPath: []string{"Run", "Stop Active Compound Run"}, Label: "Stop Active Compound Run", DefaultShortcut: "Ctrl+F2", ExpectedReach: ReachEngine},

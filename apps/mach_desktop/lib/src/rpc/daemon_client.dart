@@ -625,6 +625,32 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _compoundActive = false;
   String _compoundConfigName = 'Full Stack: Go Engine + Flutter Desktop';
   List<Map<String, dynamic>> _compoundLogs = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> _previewRunConfigs = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'id': 'compound:go+flutter',
+      'name': 'Full Stack: Go Engine + Flutter Desktop',
+      'kind': 'compound.fullstack',
+      'workingDir': '',
+      'target': '',
+      'compoundIds': <String>['go-test:mach.dev', 'flutter-run:mach_desktop'],
+    },
+    <String, dynamic>{
+      'id': 'go-test:mach.dev',
+      'name': 'Go Tests (mach.dev) · dlv-dap',
+      'kind': 'go.test',
+      'workingDir': '',
+      'target': './...',
+      'args': <String>[],
+    },
+    <String, dynamic>{
+      'id': 'flutter-run:mach_desktop',
+      'name': 'Flutter Run (mach_desktop) · dart-dap',
+      'kind': 'flutter.app',
+      'workingDir': 'apps/mach_desktop',
+      'target': 'lib/main.dart',
+      'args': <String>[],
+    },
+  ];
   bool _previewConflictResolved = false;
   bool _previewFileStaged = false;
   final List<Map<String, dynamic>> _previewCommits = <Map<String, dynamic>>[
@@ -905,6 +931,89 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'edges': const <dynamic>[],
           'targets': const <dynamic>[],
           'count': 0,
+        };
+      case 'run.listConfigurations':
+        return _previewRunConfigs
+            .map((Map<String, dynamic> c) => Map<String, dynamic>.from(c))
+            .toList(growable: false);
+      case 'run.saveConfiguration':
+        final String name = ((params['name'] as String?) ?? '').trim();
+        final String kind = ((params['kind'] as String?) ?? 'go.binary').trim();
+        String id = ((params['id'] as String?) ?? '').trim();
+        if (id.isEmpty) {
+          id = 'custom:$kind:${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-')}';
+        }
+        final Map<String, dynamic> cfg = <String, dynamic>{
+          'id': id,
+          'name': name,
+          'kind': kind,
+          'workingDir': (params['workingDir'] as String?) ?? '',
+          'target': (params['target'] as String?) ?? '',
+          'args': (params['args'] as List<dynamic>? ?? const <dynamic>[])
+              .map((dynamic e) => e.toString())
+              .toList(growable: false),
+          'env': (params['env'] as List<dynamic>? ?? const <dynamic>[])
+              .map((dynamic e) => e.toString())
+              .toList(growable: false),
+          'compoundIds': (params['compoundIds'] as List<dynamic>? ?? const <dynamic>[])
+              .map((dynamic e) => e.toString())
+              .toList(growable: false),
+          'temporary': (params['temporary'] as bool?) ?? false,
+        };
+        final int idx = _previewRunConfigs.indexWhere((Map<String, dynamic> c) => c['id'] == id);
+        if (idx >= 0) {
+          _previewRunConfigs[idx] = cfg;
+        } else {
+          _previewRunConfigs.add(cfg);
+        }
+        return <String, dynamic>{
+          'configuration': cfg,
+          'configurations': _previewRunConfigs
+              .map((Map<String, dynamic> c) => Map<String, dynamic>.from(c))
+              .toList(growable: false),
+          'updated': idx >= 0,
+        };
+      case 'run.deleteConfiguration':
+        final String delId = ((params['id'] as String?) ?? '').trim();
+        final String delName = ((params['name'] as String?) ?? '').trim();
+        _previewRunConfigs.removeWhere(
+          (Map<String, dynamic> c) =>
+              (delId.isNotEmpty && c['id'] == delId) ||
+              (delId.isEmpty && delName.isNotEmpty && c['name'] == delName),
+        );
+        return <String, dynamic>{
+          'deletedId': delId,
+          'configurations': _previewRunConfigs
+              .map((Map<String, dynamic> c) => Map<String, dynamic>.from(c))
+              .toList(growable: false),
+        };
+      case 'run.reorderConfigurations':
+        final List<String> ids = (params['ids'] as List<dynamic>? ?? const <dynamic>[])
+            .map((dynamic e) => e.toString())
+            .toList(growable: false);
+        final Map<String, Map<String, dynamic>> byId = <String, Map<String, dynamic>>{
+          for (final Map<String, dynamic> c in _previewRunConfigs) (c['id'] as String): c,
+        };
+        final List<Map<String, dynamic>> next = <Map<String, dynamic>>[];
+        final Set<String> used = <String>{};
+        for (final String id in ids) {
+          final Map<String, dynamic>? found = byId[id];
+          if (found != null && used.add(id)) {
+            next.add(found);
+          }
+        }
+        for (final Map<String, dynamic> c in _previewRunConfigs) {
+          if (used.add(c['id'] as String)) {
+            next.add(c);
+          }
+        }
+        _previewRunConfigs
+          ..clear()
+          ..addAll(next);
+        return <String, dynamic>{
+          'configurations': _previewRunConfigs
+              .map((Map<String, dynamic> c) => Map<String, dynamic>.from(c))
+              .toList(growable: false),
         };
       case 'run.startCompound':
         _compoundActive = true;
@@ -1531,11 +1640,40 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'installHint': 'go install golang.org/x/tools/gopls@latest',
         };
       case 'go.runTarget':
+        final String targetName = ((params['target'] as String?) ?? 'TestAll').trim();
+        final String targetKind = ((params['kind'] as String?) ?? 'go.test').trim();
+        final String wd = ((params['workingDir'] as String?) ?? '').trim();
+        final String pkg = ((params['package'] as String?) ?? '.').trim();
+        final bool isMain = targetKind == 'go.main';
+        final String cfgId = 'gutter:$targetKind:${wd.isEmpty ? 'ws' : wd}:$targetName';
+        final String cfgName = isMain
+            ? 'Go Run (${wd.isEmpty ? targetName : wd.split(Platform.pathSeparator).last})'
+            : (targetKind == 'go.benchmark' ? 'Go Bench ($targetName)' : 'Go Test ($targetName)');
+        final Map<String, dynamic> autoCfg = <String, dynamic>{
+          'id': cfgId,
+          'name': cfgName,
+          'kind': isMain ? 'go.binary' : 'go.test',
+          'workingDir': wd,
+          'target': pkg.isEmpty ? '.' : pkg,
+          'args': isMain
+              ? <String>[]
+              : <String>['-v', if (targetName.isNotEmpty) ...<String>['-run', '^$targetName\$']],
+          'temporary': true,
+        };
+        final int existingIdx = _previewRunConfigs.indexWhere((Map<String, dynamic> c) => c['id'] == cfgId);
+        if (existingIdx >= 0) {
+          _previewRunConfigs[existingIdx] = autoCfg;
+        } else {
+          _previewRunConfigs.add(autoCfg);
+        }
         return <String, dynamic>{
           'passed': true,
           'exitCode': 0,
-          'command': 'go test -v -json -run ^${params['target'] ?? 'TestAll'}\$',
-          'outputLines': <String>['=== RUN   ${params['target'] ?? 'TestAll'}', '--- PASS: ${params['target'] ?? 'TestAll'} (0.00s)'],
+          'command': isMain ? 'go run .' : 'go test -v -json -run ^$targetName\$',
+          'outputLines': <String>[
+            '=== RUN   $targetName',
+            '--- PASS: $targetName (0.00s)',
+          ],
         };
       case 'navigate.goToDeclaration':
       case 'navigate.goToImplementation':

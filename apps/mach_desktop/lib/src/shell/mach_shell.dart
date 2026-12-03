@@ -15,6 +15,7 @@ import 'folder_picker_dialog.dart';
 import 'keymap_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
+import 'run_configs_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 
@@ -134,11 +135,144 @@ class MachShellState extends State<MachShell> {
   String get editorSplitMode => _layout.editorSplitMode;
   String? get _currentWorkspaceDir => _activeWorkspaceDir ?? widget.workspaceDir;
 
-  List<String> _runConfigs = <String>[
-    'Full Stack: Go Engine + Flutter Desktop',
-    'Go Tests (mach.dev) · dlv-dap',
-    'Flutter Run (mach_desktop) · dart-dap',
+  static const String _editRunConfigsSentinel = '__mach_edit_run_configs__';
+
+  List<Map<String, dynamic>> _runConfigItems = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'id': 'compound:go+flutter',
+      'name': 'Full Stack: Go Engine + Flutter Desktop',
+      'kind': 'compound.fullstack',
+      'workingDir': '',
+      'target': '',
+      'compoundIds': <String>['go-test:mach.dev', 'flutter-run:mach_desktop'],
+    },
+    <String, dynamic>{
+      'id': 'go-test:mach.dev',
+      'name': 'Go Tests (mach.dev) · dlv-dap',
+      'kind': 'go.test',
+      'workingDir': '',
+      'target': './...',
+    },
+    <String, dynamic>{
+      'id': 'flutter-run:mach_desktop',
+      'name': 'Flutter Run (mach_desktop) · dart-dap',
+      'kind': 'flutter.app',
+      'workingDir': 'apps/mach_desktop',
+      'target': 'lib/main.dart',
+    },
   ];
+
+  void _applyRunConfigurationsList(
+    List<dynamic> rawCfgs, {
+    String? selectName,
+    String? selectId,
+    bool preferLast = false,
+  }) {
+    final List<Map<String, dynamic>> parsed = <Map<String, dynamic>>[];
+    final Set<String> seenIds = <String>{};
+    for (int i = 0; i < rawCfgs.length; i++) {
+      final dynamic item = rawCfgs[i];
+      if (item is! Map<String, dynamic>) continue;
+      final String name = ((item['name'] as String?) ?? '').trim();
+      if (name.isEmpty) continue;
+      String id = ((item['id'] as String?) ?? '').trim();
+      if (id.isEmpty) id = 'cfg-$i-$name';
+      if (!seenIds.add(id)) continue;
+      final Map<String, dynamic> copy = Map<String, dynamic>.from(item);
+      copy['id'] = id;
+      parsed.add(copy);
+    }
+
+    _runConfigItems = parsed;
+    if (parsed.isEmpty) {
+      _selectedRunConfig = '';
+      return;
+    }
+    if (selectId != null && selectId.isNotEmpty) {
+      final Map<String, dynamic>? byId = parsed.cast<Map<String, dynamic>?>().firstWhere(
+        (Map<String, dynamic>? c) => c?['id'] == selectId,
+        orElse: () => null,
+      );
+      if (byId != null) {
+        _selectedRunConfig = (byId['name'] as String?) ?? _selectedRunConfig;
+        return;
+      }
+    }
+    if (selectName != null && selectName.isNotEmpty) {
+      if (parsed.any((Map<String, dynamic> c) => c['name'] == selectName)) {
+        _selectedRunConfig = selectName;
+        return;
+      }
+    }
+    if (!parsed.any((Map<String, dynamic> c) => c['name'] == _selectedRunConfig)) {
+      _selectedRunConfig = ((preferLast ? parsed.last : parsed.first)['name'] as String?) ?? '';
+    }
+  }
+
+  Map<String, dynamic>? _selectedRunConfigItem() {
+    for (final Map<String, dynamic> c in _runConfigItems) {
+      if (c['name'] == _selectedRunConfig) return c;
+    }
+    return _runConfigItems.isNotEmpty ? _runConfigItems.first : null;
+  }
+
+  Future<void> _refreshRunConfigurations({
+    String? selectName,
+    String? selectId,
+    Set<String>? previousIds,
+    bool preferLast = false,
+  }) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'run.listConfigurations',
+        const <String, dynamic>{},
+      );
+      if (!mounted || raw is! List<dynamic>) return;
+      String? newlyAddedId = selectId;
+      if (newlyAddedId == null && previousIds != null) {
+        for (final dynamic item in raw) {
+          if (item is Map<String, dynamic>) {
+            final String id = (item['id'] as String?) ?? '';
+            if (id.isNotEmpty && !previousIds.contains(id)) {
+              newlyAddedId = id;
+            }
+          }
+        }
+      }
+      setState(() {
+        _applyRunConfigurationsList(
+          raw,
+          selectName: selectName,
+          selectId: newlyAddedId,
+          preferLast: preferLast,
+        );
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openEditRunConfigurationsDialog() async {
+    await _refreshRunConfigurations();
+    if (!mounted) return;
+    final RunConfigsDialogResult? result = await showDialog<RunConfigsDialogResult>(
+      context: context,
+      builder: (BuildContext ctx) => RunConfigurationsDialog(
+        client: widget.client,
+        initialConfigurations: _runConfigItems,
+        initialSelectedName: _selectedRunConfig,
+        defaultWorkingDir: _currentWorkspaceDir ?? '',
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _applyRunConfigurationsList(
+        result.configurations,
+        selectName: result.selectedName,
+      );
+    });
+    if (result.runImmediately && _selectedRunConfig.isNotEmpty) {
+      await _startSelectedRunConfig();
+    }
+  }
 
   @override
   void initState() {
@@ -204,17 +338,9 @@ class MachShellState extends State<MachShell> {
           symbols = (opened['indexedSymbols'] as num?)?.toInt() ?? 0;
           final List<dynamic> rawCfgs =
               opened['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
-          final List<String> names = rawCfgs
-              .whereType<Map<String, dynamic>>()
-              .map((Map<String, dynamic> c) => (c['name'] as String?) ?? '')
-              .where((String n) => n.isNotEmpty)
-              .toList(growable: false);
-          if (names.isNotEmpty && mounted) {
+          if (rawCfgs.isNotEmpty && mounted) {
             setState(() {
-              _runConfigs = names;
-              if (!_runConfigs.contains(_selectedRunConfig)) {
-                _selectedRunConfig = _runConfigs.last;
-              }
+              _applyRunConfigurationsList(rawCfgs, preferLast: true);
             });
           }
         }
@@ -439,17 +565,9 @@ class MachShellState extends State<MachShell> {
       symbols = (openedPayload['indexedSymbols'] as num?)?.toInt() ?? 0;
       final List<dynamic> rawCfgs =
           openedPayload['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
-      final List<String> names = rawCfgs
-          .whereType<Map<String, dynamic>>()
-          .map((Map<String, dynamic> c) => (c['name'] as String?) ?? '')
-          .where((String n) => n.isNotEmpty)
-          .toList(growable: false);
-      if (names.isNotEmpty && mounted) {
+      if (mounted) {
         setState(() {
-          _runConfigs = names;
-          if (!_runConfigs.contains(_selectedRunConfig)) {
-            _selectedRunConfig = _runConfigs.first;
-          }
+          _applyRunConfigurationsList(rawCfgs);
         });
       }
     }
@@ -1402,6 +1520,9 @@ class MachShellState extends State<MachShell> {
           return;
         }
         break;
+      case 'run.listConfigurations':
+        await _openEditRunConfigurationsDialog();
+        return;
       case 'window.toggleProjectDock':
         await _updateLayout(_layout.copyWith(showProject: !_layout.showProject));
         return;
@@ -2139,28 +2260,90 @@ class MachShellState extends State<MachShell> {
           const SizedBox(width: 6),
           Flexible(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 210),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  isDense: true,
-                  isExpanded: true,
-                  value: _selectedRunConfig,
-                  dropdownColor: tokens.panelBg,
-                  style: TextStyle(color: tokens.textPrimary, fontSize: 12),
-                  items: _runConfigs
-                      .map(
-                        (String cfg) => DropdownMenuItem<String>(
-                          value: cfg,
-                          child: Text(cfg, maxLines: 1, overflow: TextOverflow.ellipsis),
+              constraints: const BoxConstraints(maxWidth: 230),
+              child: Builder(
+                builder: (BuildContext dropCtx) {
+                  final Map<String, dynamic>? activeCfg = _selectedRunConfigItem();
+                  final String? activeId = activeCfg?['id'] as String?;
+                  return DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('mach_run_config_dropdown'),
+                      isDense: true,
+                      isExpanded: true,
+                      value: activeId,
+                      hint: Text(
+                        'Edit Configurations…',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                      ),
+                      dropdownColor: tokens.panelBg,
+                      style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                      items: <DropdownMenuItem<String>>[
+                        for (final Map<String, dynamic> cfg in _runConfigItems)
+                          DropdownMenuItem<String>(
+                            value: (cfg['id'] as String?) ?? '',
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  RunConfigurationsDialog.iconForKind(
+                                    (cfg['kind'] as String?) ?? '',
+                                  ),
+                                  size: 13,
+                                  color: tokens.textSecondary,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    (cfg['name'] as String?) ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        DropdownMenuItem<String>(
+                          value: _editRunConfigsSentinel,
+                          child: Row(
+                            children: <Widget>[
+                              Icon(Icons.tune, size: 13, color: tokens.accent),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  'Edit Configurations…',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.accent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      )
-                      .toList(growable: false),
-                  onChanged: (String? next) {
-                    if (next != null) {
-                      setState(() => _selectedRunConfig = next);
-                    }
-                  },
-                ),
+                      ],
+                      onChanged: (String? nextId) {
+                        if (nextId == null) return;
+                        if (nextId == _editRunConfigsSentinel) {
+                          _openEditRunConfigurationsDialog();
+                          return;
+                        }
+                        final Map<String, dynamic>? picked =
+                            _runConfigItems.cast<Map<String, dynamic>?>().firstWhere(
+                                  (Map<String, dynamic>? c) => c?['id'] == nextId,
+                                  orElse: () => null,
+                                );
+                        if (picked != null) {
+                          setState(
+                            () => _selectedRunConfig = (picked['name'] as String?) ?? '',
+                          );
+                        }
+                      },
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -2434,6 +2617,23 @@ class MachShellState extends State<MachShell> {
                             ),
                           ),
                         ),
+                        if (!isDir && _isRunnableSidebarFile(name))
+                          Tooltip(
+                            message: 'Run $name',
+                            child: InkWell(
+                              key: Key('mach_sidebar_run_$relPath'),
+                              borderRadius: BorderRadius.circular(3),
+                              onTap: () => _runProjectSidebarFile(fullPath, name),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                                child: Icon(
+                                  Icons.play_arrow,
+                                  size: 14,
+                                  color: tokens.runGreen,
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -2597,7 +2797,121 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  bool _isRunnableSidebarFile(String name) {
+    return name == 'main.go' ||
+        name.endsWith('_test.go') ||
+        name == 'main.dart' ||
+        name.endsWith('_test.dart');
+  }
+
+  Future<void> _runProjectSidebarFile(String fullPath, String fileName) async {
+    final String parentDir = File(fullPath).parent.path;
+    final String workDir =
+        parentDir.isNotEmpty && parentDir != '.' ? parentDir : (_currentWorkspaceDir ?? '');
+
+    if (fileName.endsWith('.dart')) {
+      final bool isTest = fileName.endsWith('_test.dart');
+      final String cfgName = isTest ? 'Flutter Test ($fileName)' : 'Flutter Run ($fileName)';
+      final String cfgId = 'sidebar:dart:${fullPath.replaceAll('\\', '/')}';
+      try {
+        final dynamic saved = await widget.client.dispatchCommand(
+          'run.saveConfiguration',
+          <String, dynamic>{
+            'id': cfgId,
+            'name': cfgName,
+            'kind': isTest ? 'flutter.test' : 'flutter.app',
+            'workingDir': _currentWorkspaceDir ?? workDir,
+            'target': fullPath,
+            'temporary': true,
+          },
+        );
+        if (mounted && saved is Map<String, dynamic>) {
+          final List<dynamic> list =
+              saved['configurations'] as List<dynamic>? ?? const <dynamic>[];
+          setState(() {
+            _applyRunConfigurationsList(list, selectId: cfgId, selectName: cfgName);
+          });
+        }
+        await _startSelectedRunConfig();
+      } catch (err) {
+        if (mounted) {
+          setState(() => _statusMessage = 'Run $fileName failed: $err');
+        }
+      }
+      return;
+    }
+
+    final bool isMain = fileName == 'main.go';
+    final Set<String> prevIds = _runConfigItems
+        .map((Map<String, dynamic> c) => (c['id'] as String?) ?? '')
+        .where((String id) => id.isNotEmpty)
+        .toSet();
+    final Map<String, dynamic> params = <String, dynamic>{
+      'target': isMain ? 'main' : '',
+      'kind': isMain ? 'go.main' : 'go.test',
+      'package': '.',
+      if (workDir.isNotEmpty) 'workingDir': workDir,
+    };
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    setState(() {
+      _bottomTab = 'run';
+      _statusMessage = 'Running $fileName…';
+    });
+    try {
+      final dynamic res = await widget.client.dispatchCommand('go.runTarget', params);
+      if (!mounted) return;
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      if (res is Map<String, dynamic> && mounted) {
+        final bool passed = (res['passed'] as bool?) ?? false;
+        final List<dynamic> lines = res['outputLines'] as List<dynamic>? ?? const <dynamic>[];
+        setState(() {
+          _statusMessage = '${passed ? 'PASS' : 'FAIL'}: ${res['command'] ?? fileName}\n'
+              '${lines.take(40).join('\n')}';
+        });
+      }
+    } catch (err) {
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      if (mounted) {
+        setState(() => _statusMessage = 'go.runTarget failed: $err');
+      }
+    }
+  }
+
   Future<void> _runGutterTarget(String iconKind, String targetName) async {
+    if (iconKind == 'flutter.widget') {
+      final String targetPath = _activeSnapshot.path.isNotEmpty ? _activeSnapshot.path : 'lib/main.dart';
+      final String cfgName = 'Flutter Run ($targetName)';
+      final String cfgId = 'gutter:flutter:$targetName';
+      try {
+        final dynamic saved = await widget.client.dispatchCommand(
+          'run.saveConfiguration',
+          <String, dynamic>{
+            'id': cfgId,
+            'name': cfgName,
+            'kind': 'flutter.app',
+            'workingDir': _currentWorkspaceDir ?? '',
+            'target': targetPath,
+            'temporary': true,
+          },
+        );
+        if (mounted && saved is Map<String, dynamic>) {
+          final List<dynamic> list =
+              saved['configurations'] as List<dynamic>? ?? const <dynamic>[];
+          setState(() {
+            _applyRunConfigurationsList(list, selectId: cfgId, selectName: cfgName);
+          });
+        }
+        await _startSelectedRunConfig();
+      } catch (err) {
+        if (mounted) {
+          setState(() => _statusMessage = 'Flutter run failed: $err');
+        }
+      }
+      return;
+    }
+
     final String kind = iconKind == 'run.main'
         ? 'go.main'
         : (iconKind == 'run.benchmark'
@@ -2611,6 +2925,10 @@ class MachShellState extends State<MachShell> {
         workDir = f.parent.path;
       }
     }
+    final Set<String> prevIds = _runConfigItems
+        .map((Map<String, dynamic> c) => (c['id'] as String?) ?? '')
+        .where((String id) => id.isNotEmpty)
+        .toSet();
     final Map<String, dynamic> params = <String, dynamic>{
       'target': targetName,
       'kind': kind,
@@ -2627,7 +2945,8 @@ class MachShellState extends State<MachShell> {
     try {
       final dynamic res = await widget.client.dispatchCommand('go.runTarget', params);
       if (!mounted) return;
-      if (res is Map<String, dynamic>) {
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      if (res is Map<String, dynamic> && mounted) {
         final bool passed = (res['passed'] as bool?) ?? false;
         final List<dynamic> lines = res['outputLines'] as List<dynamic>? ?? const <dynamic>[];
         setState(() {
@@ -2636,6 +2955,7 @@ class MachShellState extends State<MachShell> {
         });
       }
     } catch (err) {
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
       if (mounted) {
         setState(() => _statusMessage = 'go.runTarget failed: $err');
       }
@@ -2683,14 +3003,27 @@ class MachShellState extends State<MachShell> {
   }
 
   Future<void> _startSelectedRunConfig() async {
+    final Map<String, dynamic>? activeCfg = _selectedRunConfigItem();
+    if (activeCfg == null) {
+      await _openEditRunConfigurationsDialog();
+      return;
+    }
+    final String cfgId = (activeCfg['id'] as String?) ?? '';
+    final String cfgName = (activeCfg['name'] as String?) ?? _selectedRunConfig;
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
     setState(() {
       _bottomTab = 'run';
-      _statusMessage = 'Launching "$_selectedRunConfig"…';
+      _statusMessage = 'Launching "$cfgName"…';
     });
     try {
       final dynamic res = await widget.client.dispatchCommand(
         'run.startCompound',
-        <String, dynamic>{'configName': _selectedRunConfig},
+        <String, dynamic>{
+          if (cfgId.isNotEmpty) 'configId': cfgId,
+          'configName': cfgName,
+        },
       );
       if (!mounted) return;
       final bool active = res is Map<String, dynamic> && (res['active'] as bool? ?? false);

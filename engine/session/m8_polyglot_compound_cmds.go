@@ -78,7 +78,13 @@ func polyglotTargetsForEdges(fromLang doc.LanguageID, edges []polyglot.CrossLang
 	return locs
 }
 
-func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID map[string]runengine.Configuration) []runengine.ProcessSpec {
+func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID map[string]runengine.Configuration, seen map[string]bool) []runengine.ProcessSpec {
+	if seen[cfg.ID] && cfg.ID != "" {
+		return nil
+	}
+	if cfg.ID != "" {
+		seen[cfg.ID] = true
+	}
 	goBin := s.goToolchain.GoBinary
 	if goBin == "" {
 		goBin = "go"
@@ -93,7 +99,7 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 		var specs []runengine.ProcessSpec
 		for _, subID := range cfg.CompoundIDs {
 			if sub, ok := byID[subID]; ok {
-				specs = append(specs, s.resolveConfigToSpecsLocked(sub, byID)...)
+				specs = append(specs, s.resolveConfigToSpecsLocked(sub, byID, seen)...)
 			}
 		}
 		return specs
@@ -110,6 +116,7 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			Binary:     goBin,
 			Args:       args,
 			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
 		}}
 	case runengine.ConfigGoBinary:
 		target := cfg.Target
@@ -124,6 +131,7 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			Binary:     goBin,
 			Args:       args,
 			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
 		}}
 	case runengine.ConfigFlutterApp:
 		args := []string{"run"}
@@ -138,6 +146,7 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			Binary:     flutterBin,
 			Args:       args,
 			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
 		}}
 	case runengine.ConfigFlutterTest:
 		args := []string{"test"}
@@ -152,6 +161,24 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			Binary:     flutterBin,
 			Args:       args,
 			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
+		}}
+	case runengine.ConfigShellCommand:
+		cmdLine := strings.TrimSpace(cfg.Target)
+		if cmdLine == "" {
+			return nil
+		}
+		if len(cfg.Args) > 0 {
+			cmdLine = cmdLine + " " + strings.Join(cfg.Args, " ")
+		}
+		return []runengine.ProcessSpec{{
+			ID:         cfg.ID,
+			Name:       cfg.Name,
+			Kind:       cfg.Kind,
+			Binary:     "sh",
+			Args:       []string{"-c", cmdLine},
+			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
 		}}
 	default:
 		return nil
@@ -199,7 +226,7 @@ func (s *Session) resolveCompoundSpecs(configID, configName string) (string, []r
 		}
 	}
 
-	specs := s.resolveConfigToSpecsLocked(*chosen, byID)
+	specs := s.resolveConfigToSpecsLocked(*chosen, byID, make(map[string]bool))
 	if len(specs) == 0 {
 		return "", nil, fmt.Errorf("%w: configuration %q produced zero runnable processes", ErrInvalidParams, chosen.Name)
 	}

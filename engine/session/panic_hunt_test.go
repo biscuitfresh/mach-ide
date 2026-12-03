@@ -90,6 +90,11 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"docId": "scratch.go", "direction": "sideways"}`),
 		json.RawMessage(`{"docId": "scratch.go", "mode": "quantum"}`),
 		json.RawMessage(`{"docId": "../../etc/passwd", "direction": "unindent"}`),
+		json.RawMessage(`{"name": "", "kind": "rootkit"}`),
+		json.RawMessage(`{"name": "Bad\u0000Cfg", "kind": "shell.command", "target": ""}`),
+		json.RawMessage(`{"name": "BadEnv", "kind": "go.binary", "env": ["NO_EQUALS_SIGN"]}`),
+		json.RawMessage(`{"id": "missing-run-cfg-id"}`),
+		json.RawMessage(`{"ids": []}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

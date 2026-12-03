@@ -263,6 +263,9 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			default:
 				return nil, fmt.Errorf("%w: unsupported kind %q", ErrInvalidParams, p.Kind)
 			}
+			// Auto-add/update a matching IntelliJ-style Run Configuration so the
+			// top Run dropdown always remembers targets launched from the gutter/sidebar.
+			s.upsertRunConfigForGoTarget(workDir, p.Package, p.Target, kind, p.Race)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			return langgo.ExecuteTarget(ctx, langgo.RunRequest{

@@ -6,7 +6,10 @@
 package runengine
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"mach.dev/engine/dap"
 	"mach.dev/engine/project"
@@ -20,18 +23,58 @@ const (
 	ConfigFlutterApp    ConfigKind = "flutter.app"
 	ConfigFlutterTest   ConfigKind = "flutter.test"
 	ConfigCompoundStack ConfigKind = "compound.fullstack"
+	ConfigShellCommand  ConfigKind = "shell.command"
 )
 
 // Configuration is a typed Run/Debug configuration synthesized from or saved in a Workspace.
 type Configuration struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Kind        ConfigKind     `json:"kind"`
-	WorkingDir  string         `json:"workingDir"`
-	Target      string         `json:"target"`
-	Args        []string       `json:"args,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Kind        ConfigKind      `json:"kind"`
+	WorkingDir  string          `json:"workingDir"`
+	Target      string          `json:"target"`
+	Args        []string        `json:"args,omitempty"`
+	Env         []string        `json:"env,omitempty"`
 	Debugger    dap.AdapterKind `json:"debugger,omitempty"`
-	CompoundIDs []string       `json:"compoundIds,omitempty"`
+	CompoundIDs []string        `json:"compoundIds,omitempty"`
+	Temporary   bool            `json:"temporary,omitempty"`
+}
+
+// ValidateConfiguration verifies a user-created or persisted Run Configuration.
+func ValidateConfiguration(cfg Configuration) error {
+	if strings.TrimSpace(cfg.Name) == "" {
+		return errors.New("run configuration name is required")
+	}
+	if len(cfg.Name) > 120 {
+		return errors.New("run configuration name must be <= 120 characters")
+	}
+	for _, s := range []string{cfg.ID, cfg.Name, cfg.WorkingDir, cfg.Target} {
+		if strings.ContainsRune(s, '\x00') {
+			return errors.New("run configuration contains invalid NUL byte")
+		}
+	}
+	switch cfg.Kind {
+	case ConfigGoBinary, ConfigGoTest, ConfigFlutterApp, ConfigFlutterTest, ConfigCompoundStack, ConfigShellCommand:
+	default:
+		return fmt.Errorf("unsupported run configuration kind %q", cfg.Kind)
+	}
+	if cfg.Kind == ConfigShellCommand && strings.TrimSpace(cfg.Target) == "" {
+		return errors.New("shell.command configuration requires a non-empty target command")
+	}
+	for _, a := range cfg.Args {
+		if strings.ContainsRune(a, '\x00') {
+			return errors.New("run configuration arg contains invalid NUL byte")
+		}
+	}
+	for _, e := range cfg.Env {
+		if strings.ContainsRune(e, '\x00') {
+			return errors.New("run configuration env contains invalid NUL byte")
+		}
+		if e != "" && !strings.Contains(e, "=") {
+			return fmt.Errorf("run configuration env %q must be KEY=VALUE", e)
+		}
+	}
+	return nil
 }
 
 // SynthesizeDefaults generates ready-to-run IntelliJ-style configurations from

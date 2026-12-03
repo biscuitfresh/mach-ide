@@ -100,9 +100,10 @@ type Session struct {
 	selectionStack map[doc.DocID][]doc.Selection
 	history        *ops.History
 	stubIndex         *index.StubIndex
-	polyglotGraph     polyglot.Graph
-	runConfigs        []runengine.Configuration
-	multiplexer       *runengine.Multiplexer
+	polyglotGraph      polyglot.Graph
+	runConfigs         []runengine.Configuration
+	hiddenRunConfigIDs map[string]bool
+	multiplexer        *runengine.Multiplexer
 	terminals         *terminal.Manager
 	pluginHost        *plugins.Host
 	vimState          editorview.VimState
@@ -377,15 +378,20 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.loadDockLayoutFromDisk(ws.RootDir)
 			s.loadKeymapFromDisk(ws.RootDir)
 			s.loadPrefsFromDisk(ws.RootDir)
+			s.loadRunConfigsFromDisk(ws.RootDir, configs)
 			s.recordRecentProject(ws)
 			polyGraph := s.rebuildPolyglotGraph()
+
+			s.mu.RLock()
+			activeConfigs := append([]runengine.Configuration(nil), s.runConfigs...)
+			s.mu.RUnlock()
 
 			return map[string]any{
 				"workspace":         ws,
 				"indexedSymbols":    stats.TotalSymbols,
 				"indexStats":        stats,
 				"warmIndexLoaded":   warmLoaded,
-				"runConfigurations": configs,
+				"runConfigurations": activeConfigs,
 				"polyglotEdges":     len(polyGraph.Edges),
 				"recoverableDocs":   recoverySummaries(s.fsys),
 			}, nil
@@ -1282,6 +1288,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM13DailyDriverCommands(reg)
 	registerM14IDEUXCommands(reg)
 	registerProjectWizardCommands(reg)
+	registerRunConfigCommands(reg)
 
 	return reg
 }
