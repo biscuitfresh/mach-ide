@@ -1,7 +1,11 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mach_desktop/main.dart';
+import 'package:mach_desktop/src/editor/code_canvas.dart';
+import 'package:mach_desktop/src/editor/interactive_editor.dart';
 import 'package:mach_desktop/src/rpc/daemon_client.dart';
+import 'package:mach_desktop/src/theme/mach_tokens.dart';
 
 void main() {
   testWidgets(
@@ -88,5 +92,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('prefs.setZoom'));
     expect(find.text('145%'), findsOneWidget);
+  });
+
+  testWidgets(
+      'M13: Two-finger trackpad pan/zoom scrolls smoothly without selecting text, while mouse drag selects text',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 420));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    // Grow buffer to 120 lines so trackpad scroll advances startLine.
+    final StringBuffer big = StringBuffer('package main\n');
+    for (int i = 0; i < 120; i++) {
+      big.writeln('func line$i() int { return $i }');
+    }
+    await client.dispatchCommand(
+      'editor.selectAll',
+      const <String, dynamic>{'docId': 'engine/session/session.go'},
+    );
+    await client.dispatchCommand(
+      'editor.typeText',
+      <String, dynamic>{'docId': 'engine/session/session.go', 'text': big.toString()},
+    );
+    EditorDisplaySnapshotDto snap = client.buildSnapshot(startLine: 0, maxLines: 80);
+    client.dispatchedCommands.clear();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MachTokens.islandsDark.toThemeData(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext ctx, StateSetter setState) => InteractiveCodeEditor(
+              client: client,
+              snapshot: snap,
+              onSnapshotUpdated: (EditorDisplaySnapshotDto next) => setState(() => snap = next),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Offset canvasCenter = tester.getCenter(find.byType(CodeCanvas));
+
+    // Simulate a two-finger laptop touchpad scroll (PointerPanZoomStart -> Update -> End).
+    final TestGesture trackpad = await tester.createGesture(
+      kind: PointerDeviceKind.trackpad,
+      pointer: 42,
+    );
+    await trackpad.panZoomStart(canvasCenter);
+    await tester.pump();
+    await trackpad.panZoomUpdate(canvasCenter, pan: const Offset(0, -120));
+    await tester.pumpAndSettle();
+    await trackpad.panZoomUpdate(canvasCenter, pan: const Offset(0, -240));
+    await tester.pumpAndSettle();
+    await trackpad.panZoomEnd();
+    await tester.pumpAndSettle();
+
+    // Must have scrolled down with ZERO selection commands dispatched!
+    expect(snap.startLine, greaterThan(0));
+    expect(client.dispatchedCommands, isNot(contains('editor.setSelections')));
+    expect(client.dispatchedCommands, isNot(contains('editor.rectangularSelect')));
+
+    // Normal mouse click-and-drag MUST still select text cleanly.
+    final TestGesture mouse = await tester.startGesture(
+      canvasCenter,
+      kind: PointerDeviceKind.mouse,
+      buttons: kPrimaryMouseButton,
+    );
+    await mouse.moveBy(const Offset(40, 12));
+    await tester.pump();
+    await mouse.moveBy(const Offset(40, 12));
+    await tester.pumpAndSettle();
+    await mouse.up();
+    await tester.pumpAndSettle();
+
+    expect(client.dispatchedCommands, contains('editor.setSelections'));
   });
 }

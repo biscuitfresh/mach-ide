@@ -72,6 +72,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
 
   CanvasHitPosition? _dragAnchor;
   bool _dragRectangular = false;
+  bool _trackpadPanZoomActive = false;
+  double _trackpadZoomAccumPx = 0.0;
 
   @override
   void initState() {
@@ -673,6 +675,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   }
 
   void _handlePanStart(DragStartDetails details) {
+    if (_trackpadPanZoomActive || details.kind == PointerDeviceKind.trackpad) {
+      _dragAnchor = null;
+      _dragRectangular = false;
+      return;
+    }
     _focusNode.requestFocus();
     final CodeCanvasRenderBox? box = _renderBox;
     if (box == null) return;
@@ -682,6 +689,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   }
 
   void _handlePanUpdate(DragUpdateDetails details) {
+    if (_trackpadPanZoomActive) {
+      _dragAnchor = null;
+      _dragRectangular = false;
+      return;
+    }
     final CanvasHitPosition? anchor = _dragAnchor;
     final CodeCanvasRenderBox? box = _renderBox;
     if (anchor == null || box == null) return;
@@ -719,6 +731,24 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     _dragRectangular = false;
   }
 
+  void _handlePanCancel() {
+    _dragAnchor = null;
+    _dragRectangular = false;
+  }
+
+  void _handlePointerPanZoomStart(PointerPanZoomStartEvent event) {
+    _trackpadPanZoomActive = true;
+    _dragAnchor = null;
+    _dragRectangular = false;
+    _trackpadZoomAccumPx = 0.0;
+  }
+
+  void _handlePointerPanZoomEnd(PointerPanZoomEndEvent event) {
+    _trackpadPanZoomActive = false;
+    _scrollAccumPx = 0.0;
+    _trackpadZoomAccumPx = 0.0;
+  }
+
   void _scrollByPixels(double dy) {
     final double linePx = _renderBox?.lineHeight ?? 21.0;
     _scrollAccumPx += dy;
@@ -752,7 +782,18 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   }
 
   void _handlePointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    _trackpadPanZoomActive = true;
+    _dragAnchor = null;
+    _dragRectangular = false;
     if (event.panDelta.dy != 0.0) {
+      if (HardwareKeyboard.instance.isControlPressed && widget.onZoomDelta != null) {
+        _trackpadZoomAccumPx += event.panDelta.dy;
+        if (_trackpadZoomAccumPx.abs() >= 48.0) {
+          widget.onZoomDelta!(_trackpadZoomAccumPx > 0 ? 0.10 : -0.10);
+          _trackpadZoomAccumPx = 0.0;
+        }
+        return;
+      }
       // Natural trackpad drag: dragging fingers up (negative panDelta.dy) scrolls down.
       _scrollByPixels(-event.panDelta.dy);
     }
@@ -830,13 +871,23 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
               child: Listener(
                 behavior: HitTestBehavior.opaque,
                 onPointerSignal: _handlePointerSignal,
+                onPointerPanZoomStart: _handlePointerPanZoomStart,
                 onPointerPanZoomUpdate: _handlePointerPanZoomUpdate,
+                onPointerPanZoomEnd: _handlePointerPanZoomEnd,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  dragStartBehavior: DragStartBehavior.down,
+                  supportedDevices: const <PointerDeviceKind>{
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.stylus,
+                    PointerDeviceKind.invertedStylus,
+                  },
                   onTapDown: _handleTapDown,
                   onPanStart: _handlePanStart,
                   onPanUpdate: _handlePanUpdate,
                   onPanEnd: _handlePanEnd,
+                  onPanCancel: _handlePanCancel,
                   child: CodeCanvas(
                     key: _canvasKey,
                     snapshot: widget.snapshot,
