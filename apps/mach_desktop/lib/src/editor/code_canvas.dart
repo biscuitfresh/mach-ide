@@ -22,6 +22,21 @@ class CanvasHitPosition {
   final int byteOffset; // document byte offset
 }
 
+/// Clickable gutter target hit-tested under the mouse pointer.
+class GutterHoverHit {
+  const GutterHoverHit({required this.kind, required this.lineNumber});
+
+  final String kind; // 'run' | 'fold' | 'breakpoint'
+  final int lineNumber; // 1-based logical line
+
+  @override
+  bool operator ==(Object other) =>
+      other is GutterHoverHit && other.kind == kind && other.lineNumber == lineNumber;
+
+  @override
+  int get hashCode => Object.hash(kind, lineNumber);
+}
+
 /// Mach's custom 120 Hz virtualized code editor viewport (`UI-002` / `UI-004`).
 ///
 /// Architectural invariant (`AGENTS.md` #7 & `docs/architecture.md`):
@@ -38,6 +53,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
     this.fontSize = 13.5,
     this.composingText = '',
     this.hasFocus = false,
+    this.hoveredGutter,
+    this.gutterPressed = false,
   });
 
   final EditorDisplaySnapshotDto snapshot;
@@ -45,6 +62,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final double fontSize;
   final String composingText;
   final bool hasFocus;
+  final GutterHoverHit? hoveredGutter;
+  final bool gutterPressed;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -54,6 +73,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
       fontSize: fontSize,
       composingText: composingText,
       hasFocus: hasFocus,
+      hoveredGutter: hoveredGutter,
+      gutterPressed: gutterPressed,
     );
   }
 
@@ -67,7 +88,9 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..tokens = tokens
       ..fontSize = fontSize
       ..composingText = composingText
-      ..hasFocus = hasFocus;
+      ..hasFocus = hasFocus
+      ..hoveredGutter = hoveredGutter
+      ..gutterPressed = gutterPressed;
   }
 }
 
@@ -78,12 +101,16 @@ class CodeCanvasRenderBox extends RenderBox {
     required double fontSize,
     String composingText = '',
     bool hasFocus = false,
+    GutterHoverHit? hoveredGutter,
+    bool gutterPressed = false,
   }) {
     _snapshot = snapshot;
     _tokens = tokens;
     _fontSize = fontSize;
     _composingText = composingText;
     _hasFocus = hasFocus;
+    _hoveredGutter = hoveredGutter;
+    _gutterPressed = gutterPressed;
     _rebuildCachedStyles();
   }
 
@@ -92,6 +119,8 @@ class CodeCanvasRenderBox extends RenderBox {
   late double _fontSize;
   late String _composingText;
   late bool _hasFocus;
+  GutterHoverHit? _hoveredGutter;
+  bool _gutterPressed = false;
   double? _cachedCharWidth;
 
   // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
@@ -215,9 +244,41 @@ class CodeCanvasRenderBox extends RenderBox {
     markNeedsPaint();
   }
 
+  set hoveredGutter(GutterHoverHit? value) {
+    if (_hoveredGutter == value) return;
+    _hoveredGutter = value;
+    markNeedsPaint();
+  }
+
+  set gutterPressed(bool value) {
+    if (_gutterPressed == value) return;
+    _gutterPressed = value;
+    markNeedsPaint();
+  }
+
+  /// Returns a [GutterHoverHit] when [localPosition] hovers over a clickable
+  /// gutter control (run play icon, fold chevron, or breakpoint margin).
+  GutterHoverHit? hitTestGutterAction(Offset localPosition) {
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    if (hitTestRunGutter(localPosition) != null) {
+      return GutterHoverHit(kind: 'run', lineNumber: row.lineNumber);
+    }
+    if (hitTestFoldChevron(localPosition) != null) {
+      return GutterHoverHit(kind: 'fold', lineNumber: row.lineNumber);
+    }
+    if (hitTestBreakpointGutter(localPosition) != null) {
+      return GutterHoverHit(kind: 'breakpoint', lineNumber: row.lineNumber);
+    }
+    return null;
+  }
+
   /// Returns 0-based logical line if [localPosition] hits a foldable gutter chevron.
   int? hitTestFoldChevron(Offset localPosition) {
-    if (localPosition.dx < gutterWidth - 30.0 || localPosition.dx > gutterWidth - 15.0) {
+    if (localPosition.dx < gutterWidth - 31.0 || localPosition.dx > gutterWidth - 15.0) {
       return null;
     }
     final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
@@ -233,7 +294,7 @@ class CodeCanvasRenderBox extends RenderBox {
 
   /// Returns (gutterIcon, gutterTarget) if [localPosition] hits an actionable Go/Flutter run icon.
   (String, String)? hitTestRunGutter(Offset localPosition) {
-    if (localPosition.dx < gutterWidth - 15.0 || localPosition.dx > gutterWidth) {
+    if (localPosition.dx < gutterWidth - 15.0 || localPosition.dx > gutterWidth + 2.0) {
       return null;
     }
     final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
@@ -448,12 +509,30 @@ class CodeCanvasRenderBox extends RenderBox {
         );
       }
 
-      // 3. Breakpoint dot in left gutter margin (red circle; accent core if conditional)
-      if (row.hasBreakpoint && row.wrapSegment == 0) {
+      // 3. Breakpoint dot in left gutter margin (with subtle hover ghost/ring)
+      final bool bpHovered = row.wrapSegment == 0 &&
+          _hoveredGutter?.kind == 'breakpoint' &&
+          _hoveredGutter?.lineNumber == row.lineNumber;
+      if ((row.hasBreakpoint || bpHovered) && row.wrapSegment == 0) {
         final Offset bpCenter = Offset(offset.dx + 10.0, rowTop + rowH / 2);
-        canvas.drawCircle(bpCenter, 4.5, Paint()..color = _tokens.errorRed);
-        if (row.breakpointCondition.isNotEmpty) {
-          canvas.drawCircle(bpCenter, 1.8, Paint()..color = _tokens.canvasBg);
+        if (bpHovered) {
+          canvas.drawCircle(
+            bpCenter,
+            6.5,
+            Paint()..color = _gutterPressed ? _tokens.selectionBg : _tokens.foldBadgeBg,
+          );
+        }
+        if (row.hasBreakpoint) {
+          canvas.drawCircle(bpCenter, 4.5, Paint()..color = _tokens.errorRed);
+          if (row.breakpointCondition.isNotEmpty) {
+            canvas.drawCircle(bpCenter, 1.8, Paint()..color = _tokens.canvasBg);
+          }
+        } else if (bpHovered) {
+          canvas.drawCircle(
+            bpCenter,
+            4.0,
+            Paint()..color = _tokens.errorRed.withValues(alpha: 0.45),
+          );
         }
       }
 
@@ -463,22 +542,65 @@ class CodeCanvasRenderBox extends RenderBox {
       final ui.Paragraph lineNumPara = _getGutterParagraph(gutterLabel, isActive);
       canvas.drawParagraph(lineNumPara, Offset(offset.dx + 4.0, rowTop + 2.0));
 
-      // 4. Crisp vector fold chevron (`▸` collapsed / `▾` expanded) — zero text shaping
+      // 4. Crisp vector fold chevron (`▸` collapsed / `▾` expanded) with hover/click pill
       if (row.foldable || row.folded) {
+        final Offset foldCenter = Offset(offset.dx + gutterWidth - 22.0, rowTop + rowH / 2);
+        final bool foldHovered = _hoveredGutter?.kind == 'fold' &&
+            _hoveredGutter?.lineNumber == row.lineNumber;
+        if (foldHovered) {
+          final RRect pill = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: foldCenter, width: 15.0, height: 15.0),
+            const Radius.circular(3.5),
+          );
+          canvas.drawRRect(
+            pill,
+            Paint()..color = _gutterPressed ? _tokens.selectionBg : _tokens.foldBadgeBg,
+          );
+          canvas.drawRRect(
+            pill,
+            Paint()
+              ..color = _gutterPressed ? _tokens.accent : _tokens.borderSubtle
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 0.9,
+          );
+        }
         _paintFoldChevron(
           canvas,
-          Offset(offset.dx + gutterWidth - 22.0, rowTop + rowH / 2),
+          foldCenter,
           row.folded,
-          row.folded ? foldCollapsedPaint : foldExpandedPaint,
+          foldHovered
+              ? (Paint()..color = _tokens.textPrimary)
+              : (row.folded ? foldCollapsedPaint : foldExpandedPaint),
         );
       }
 
-      // 5. Actionable gutter icon (Go `main()` / `TestX` / `t.Run` / Flutter `Widget`)
+      // 5. Actionable gutter icon (Go `main()` / `TestX` / `t.Run` / Flutter `Widget`) with hover/click pill
       if (row.gutterIcon.isNotEmpty) {
+        final Offset runCenter = Offset(offset.dx + gutterWidth - 8.5, rowTop + rowH / 2);
+        final bool runHovered = _hoveredGutter?.kind == 'run' &&
+            _hoveredGutter?.lineNumber == row.lineNumber;
+        if (runHovered) {
+          final RRect pill = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: runCenter, width: 16.0, height: 16.0),
+            const Radius.circular(3.5),
+          );
+          canvas.drawRRect(
+            pill,
+            Paint()..color = _gutterPressed ? _tokens.selectionBg : _tokens.foldBadgeBg,
+          );
+          canvas.drawRRect(
+            pill,
+            Paint()
+              ..color = _gutterPressed ? _tokens.runGreen : _tokens.borderSubtle
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 0.9,
+          );
+        }
         _paintGutterIcon(
           canvas,
-          Offset(offset.dx + gutterWidth - 10.0, rowTop + rowH / 2),
+          runCenter,
           row.gutterIcon,
+          highlighted: runHovered,
         );
       }
 
@@ -609,15 +731,16 @@ class CodeCanvasRenderBox extends RenderBox {
     canvas.drawPath(chevron, paint);
   }
 
-  void _paintGutterIcon(Canvas canvas, Offset center, String iconKind) {
+  void _paintGutterIcon(Canvas canvas, Offset center, String iconKind, {bool highlighted = false}) {
     if (iconKind == 'flutter.widget') {
-      canvas.drawCircle(center, 4.0, Paint()..color = _tokens.accent);
+      canvas.drawCircle(center, highlighted ? 4.5 : 4.0, Paint()..color = _tokens.accent);
       return;
     }
+    final double s = highlighted ? 1.15 : 1.0;
     final Path play = Path()
-      ..moveTo(center.dx - 3.0, center.dy - 4.0)
-      ..lineTo(center.dx + 4.0, center.dy)
-      ..lineTo(center.dx - 3.0, center.dy + 4.0)
+      ..moveTo(center.dx - 3.0 * s, center.dy - 4.0 * s)
+      ..lineTo(center.dx + 4.0 * s, center.dy)
+      ..lineTo(center.dx - 3.0 * s, center.dy + 4.0 * s)
       ..close();
     canvas.drawPath(play, Paint()..color = _tokens.runGreen);
   }

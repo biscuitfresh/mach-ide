@@ -611,6 +611,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       '}\n';
 
   final List<String> dispatchedCommands = <String>[];
+  final Map<String, Map<String, dynamic>> lastCommandParams = <String, Map<String, dynamic>>{};
   late String _buffer;
   int _revision = 1;
   bool _dirty = false;
@@ -674,6 +675,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   @override
   Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params) async {
     dispatchedCommands.add(id);
+    lastCommandParams[id] = Map<String, dynamic>.from(params);
     switch (id) {
       case 'flutter.hotReload':
         return <String, dynamic>{
@@ -2273,7 +2275,10 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       final int hiddenCount = folded ? (_foldedRanges[ln]! - ln) : 0;
       String gutterIcon = '';
       String gutterTarget = '';
-      if (txt.startsWith('func Test')) {
+      if (txt.startsWith('func main(')) {
+        gutterIcon = 'run.main';
+        gutterTarget = 'main';
+      } else if (txt.startsWith('func Test')) {
         gutterIcon = 'run.test';
         gutterTarget = 'TestPanicHuntSweepsEveryRegisteredCommand';
       } else if (txt.contains('t.Run(')) {

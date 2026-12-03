@@ -90,6 +90,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   bool _dragRectangular = false;
   bool _trackpadPanZoomActive = false;
   double _trackpadZoomAccumPx = 0.0;
+  GutterHoverHit? _hoveredGutter;
+  bool _gutterPressed = false;
+  MouseCursor _cursor = SystemMouseCursors.text;
 
   @override
   void initState() {
@@ -675,10 +678,51 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
 
   // ---- Pointer, Multi-Click & Scroll Interaction ----
 
+  void _handleHover(PointerHoverEvent event) {
+    final CodeCanvasRenderBox? box = _renderBox;
+    if (box == null) return;
+    final GutterHoverHit? hit = box.hitTestGutterAction(event.localPosition);
+    final MouseCursor nextCursor = hit != null
+        ? SystemMouseCursors.click
+        : (event.localPosition.dx <= CodeCanvasRenderBox.gutterWidth
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.text);
+    if (hit != _hoveredGutter || nextCursor != _cursor) {
+      setState(() {
+        _hoveredGutter = hit;
+        _cursor = nextCursor;
+      });
+    }
+  }
+
+  void _handleHoverExit(PointerExitEvent event) {
+    if (_hoveredGutter != null || _gutterPressed || _cursor != SystemMouseCursors.text) {
+      setState(() {
+        _hoveredGutter = null;
+        _gutterPressed = false;
+        _cursor = SystemMouseCursors.text;
+      });
+    }
+  }
+
+  void _clearGutterPressed() {
+    if (_gutterPressed) {
+      setState(() => _gutterPressed = false);
+    }
+  }
+
   void _handleTapDown(TapDownDetails details) {
     _focusNode.requestFocus();
     final CodeCanvasRenderBox? box = _renderBox;
     if (box == null) return;
+
+    final GutterHoverHit? gutterHit = box.hitTestGutterAction(details.localPosition);
+    if (gutterHit != null) {
+      setState(() {
+        _hoveredGutter = gutterHit;
+        _gutterPressed = true;
+      });
+    }
 
     final int? bpLine = box.hitTestBreakpointGutter(details.localPosition);
     if (bpLine != null) {
@@ -965,7 +1009,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         children: <Widget>[
           Expanded(
             child: MouseRegion(
-              cursor: SystemMouseCursors.text,
+              cursor: _cursor,
+              onHover: _handleHover,
+              onExit: _handleHoverExit,
               child: Listener(
                 behavior: HitTestBehavior.opaque,
                 onPointerSignal: _handlePointerSignal,
@@ -982,6 +1028,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     PointerDeviceKind.invertedStylus,
                   },
                   onTapDown: _handleTapDown,
+                  onTapUp: (_) => _clearGutterPressed(),
+                  onTapCancel: _clearGutterPressed,
                   onSecondaryTapDown: (TapDownDetails details) {
                     final CodeCanvasRenderBox? box = _renderBox;
                     if (box == null) return;
@@ -1004,6 +1052,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     fontSize: widget.fontSize,
                     composingText: _composingText,
                     hasFocus: _focusNode.hasFocus,
+                    hoveredGutter: _hoveredGutter,
+                    gutterPressed: _gutterPressed,
                   ),
                 ),
               ),

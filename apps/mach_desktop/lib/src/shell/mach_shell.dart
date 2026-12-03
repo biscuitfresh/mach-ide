@@ -122,6 +122,7 @@ class MachShellState extends State<MachShell> {
 
   String get activeDocPath => _activeSnapshot.path;
   String get editorSplitMode => _layout.editorSplitMode;
+  String? get _currentWorkspaceDir => _activeWorkspaceDir ?? widget.workspaceDir;
 
   List<String> _runConfigs = <String>[
     'Full Stack: Go Engine + Flutter Desktop',
@@ -933,8 +934,8 @@ class MachShellState extends State<MachShell> {
       }
       return;
     }
-    final Map<String, dynamic> params = widget.workspaceDir != null
-        ? <String, dynamic>{'rootDir': widget.workspaceDir}
+    final Map<String, dynamic> params = _currentWorkspaceDir != null
+        ? <String, dynamic>{'rootDir': _currentWorkspaceDir}
         : const <String, dynamic>{};
     await widget.client.dispatchCommand('jobs.startIndex', params);
     await _loadKeymapAndJobs();
@@ -1007,7 +1008,7 @@ class MachShellState extends State<MachShell> {
       builder: (BuildContext ctx) => PluginsAndAIDialog(
         client: widget.client,
         activeDocId: _activeSnapshot.docId,
-        workspaceDir: widget.workspaceDir,
+        workspaceDir: _currentWorkspaceDir,
       ),
     );
   }
@@ -2192,13 +2193,23 @@ class MachShellState extends State<MachShell> {
         : (iconKind == 'run.benchmark'
             ? 'go.benchmark'
             : (targetName.contains('/') ? 'go.subtest' : 'go.test'));
+    String? workDir = _currentWorkspaceDir;
+    final String activePath = _activeSnapshot.path;
+    if (activePath.isNotEmpty) {
+      final File f = File(activePath);
+      if (f.existsSync()) {
+        workDir = f.parent.path;
+      }
+    }
     final Map<String, dynamic> params = <String, dynamic>{
       'target': targetName,
       'kind': kind,
       'package': '.',
-      if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-        'workingDir': widget.workspaceDir,
+      if (workDir != null && workDir.isNotEmpty) 'workingDir': workDir,
     };
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
     setState(() {
       _bottomTab = 'run';
       _statusMessage = 'Running $kind "$targetName"…';
@@ -2211,7 +2222,7 @@ class MachShellState extends State<MachShell> {
         final List<dynamic> lines = res['outputLines'] as List<dynamic>? ?? const <dynamic>[];
         setState(() {
           _statusMessage = '${passed ? 'PASS' : 'FAIL'}: ${res['command'] ?? targetName}\n'
-              '${lines.take(8).join('\n')}';
+              '${lines.take(40).join('\n')}';
         });
       }
     } catch (err) {
@@ -2228,8 +2239,8 @@ class MachShellState extends State<MachShell> {
         'debug.startDelve',
         <String, dynamic>{
           'mode': 'test',
-          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-            'workingDir': widget.workspaceDir,
+          if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+            'workingDir': _currentWorkspaceDir,
         },
       );
       final dynamic inspRes = await widget.client.dispatchCommand(
@@ -2537,8 +2548,8 @@ class MachShellState extends State<MachShell> {
         final dynamic opened = await widget.client.dispatchCommand(
           'terminal.open',
           <String, dynamic>{
-            if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-              'workingDir': widget.workspaceDir,
+            if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+              'workingDir': _currentWorkspaceDir,
             'cols': 120,
             'rows': 24,
           },
@@ -2633,8 +2644,8 @@ class MachShellState extends State<MachShell> {
           'benchmark': '.',
           'package': '.',
           'mode': 'both',
-          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-            'workingDir': widget.workspaceDir,
+          if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+            'workingDir': _currentWorkspaceDir,
         },
       );
       await _refreshActiveSnapshot();
@@ -2669,8 +2680,8 @@ class MachShellState extends State<MachShell> {
         <String, dynamic>{
           'kind': 'go',
           'package': './...',
-          if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-            'workingDir': widget.workspaceDir,
+          if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+            'workingDir': _currentWorkspaceDir,
         },
       );
       await _refreshActiveSnapshot();
@@ -3718,8 +3729,8 @@ class MachShellState extends State<MachShell> {
                   'debug.startDart',
                   <String, dynamic>{
                     'mode': 'debug',
-                    if (widget.workspaceDir != null && widget.workspaceDir!.isNotEmpty)
-                      'workingDir': widget.workspaceDir,
+                    if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+                      'workingDir': _currentWorkspaceDir,
                   },
                 ),
               ),

@@ -1,6 +1,8 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mach_desktop/main.dart';
+import 'package:mach_desktop/src/editor/code_canvas.dart';
 import 'package:mach_desktop/src/rpc/daemon_client.dart';
 
 void main() {
@@ -35,6 +37,52 @@ void main() {
     expect(client.dispatchedCommands, contains('workspace.createProject'));
     expect(find.textContaining('billing_api'), findsWidgets);
     expect(client.currentBufferText, contains('Hello from billing_api!'));
+
+    // 2b. Hover play icon & fold chevron on `func main() {` (line 5) -> cursor becomes click + hover pill activates,
+    // and clicking Play runs `go.runTarget` in the NEW project directory (`/projects/billing_api`).
+    final Offset canvasTopLeft = tester.getTopLeft(find.byType(CodeCanvas));
+    final CodeCanvasRenderBox box =
+        tester.renderObject<CodeCanvasRenderBox>(find.byType(CodeCanvas));
+    final double line5Y = CodeCanvasRenderBox.topPadding + 4 * box.lineHeight + box.lineHeight / 2;
+    final Offset playPos = canvasTopLeft + Offset(CodeCanvasRenderBox.gutterWidth - 8.5, line5Y);
+    final Offset foldPos = canvasTopLeft + Offset(CodeCanvasRenderBox.gutterWidth - 22.0, line5Y);
+    final Offset codePos = canvasTopLeft + Offset(CodeCanvasRenderBox.gutterWidth + 40.0, line5Y);
+
+    final TestGesture mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: codePos);
+    await tester.pump();
+    expect(tester.widget<CodeCanvas>(find.byType(CodeCanvas)).hoveredGutter, isNull);
+
+    await mouse.moveTo(playPos);
+    await tester.pump();
+    expect(
+      tester.widget<CodeCanvas>(find.byType(CodeCanvas)).hoveredGutter,
+      equals(const GutterHoverHit(kind: 'run', lineNumber: 5)),
+    );
+    final MouseRegion editorMouse = tester.widget<MouseRegion>(
+      find.ancestor(of: find.byType(CodeCanvas), matching: find.byType(MouseRegion)).first,
+    );
+    expect(editorMouse.cursor, equals(SystemMouseCursors.click));
+
+    await mouse.moveTo(foldPos);
+    await tester.pump();
+    expect(
+      tester.widget<CodeCanvas>(find.byType(CodeCanvas)).hoveredGutter,
+      equals(const GutterHoverHit(kind: 'fold', lineNumber: 5)),
+    );
+
+    await mouse.moveTo(codePos);
+    await tester.pump();
+    final MouseRegion editorMouseText = tester.widget<MouseRegion>(
+      find.ancestor(of: find.byType(CodeCanvas), matching: find.byType(MouseRegion)).first,
+    );
+    expect(editorMouseText.cursor, equals(SystemMouseCursors.text));
+
+    await tester.tapAt(playPos);
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('go.runTarget'));
+    expect(client.lastCommandParams['go.runTarget']?['kind'], equals('go.main'));
+    expect(client.lastCommandParams['go.runTarget']?['workingDir'], equals('/projects/billing_api'));
 
     // 3. Open Workspace Folder dialog dispatches workspace.open.
     await tester.tap(find.byTooltip('Open Workspace Folder… (Ctrl+O)'));
