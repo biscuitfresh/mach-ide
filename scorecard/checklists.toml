@@ -198,3 +198,15 @@ id = "REL-003"
 area = "Reliability"
 title = "Cancellable background JobPool with cooperative CancelToken (P10 <= 50 ms p95)"
 status = "done"
+
+[[item]]
+id = "DIST-001"
+area = "Beta & Distribution"
+title = "Optional L4 Vim modal layer & 5-locale clean-room i18n catalog (en, es, de, ja, zh-Hans)"
+status = "done"
+
+[[item]]
+id = "DIST-002"
+area = "Beta & Distribution"
+title = "500k LOC Beta corpus P9 RSS verification (41 MB <= 250 MB) & cross-OS Linux/macOS/Windows packaging"
+status = "done"

@@ -84,7 +84,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Println("Usage: go run ./cmd/xtask <layers|parity|scorecard|ci> [--check]")
+		fmt.Println("Usage: go run ./cmd/xtask <layers|parity|scorecard|crossbuild|ci> [--check]")
 		return nil
 	}
 	switch args[0] {
@@ -94,6 +94,8 @@ func run(args []string) error {
 		return runParity(args[1:])
 	case "scorecard":
 		return runScorecard(args[1:])
+	case "crossbuild":
+		return runCrossBuild()
 	case "ci":
 		return runCI()
 	default:
@@ -656,6 +658,37 @@ func runCI() error {
 		}
 	}
 	fmt.Println("xtask ci: ALL CHECKS PASSED")
+	return nil
+}
+
+func runCrossBuild() error {
+	targets := [][2]string{
+		{"linux", "amd64"},
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+	}
+	tmpDir, err := os.MkdirTemp("", "mach-crossbuild-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	for _, t := range targets {
+		goos, goarch := t[0], t[1]
+		outName := fmt.Sprintf("mach-cli-%s-%s", goos, goarch)
+		if goos == "windows" {
+			outName += ".exe"
+		}
+		outPath := filepath.Join(tmpDir, outName)
+		if err := runCmd("", map[string]string{
+			"CGO_ENABLED": "0",
+			"GOOS":        goos,
+			"GOARCH":      goarch,
+		}, "go", "build", "-trimpath", "-o", outPath, "./cmd/mach-cli"); err != nil {
+			return fmt.Errorf("crossbuild %s/%s failed: %w", goos, goarch, err)
+		}
+	}
+	fmt.Println("xtask crossbuild: OK (linux/amd64, darwin/arm64, windows/amd64 built with CGO_ENABLED=0)")
 	return nil
 }
 

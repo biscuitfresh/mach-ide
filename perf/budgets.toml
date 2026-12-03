@@ -59,10 +59,10 @@ enforced = true
 
 [[budget]]
 id = "P9"
-scenario = "Idle Mach Engine daemon RSS on 100k LOC Go + Flutter workspace"
+scenario = "Idle Mach Engine daemon RSS on 100k-500k LOC Go + Flutter workspace"
 target = "<= 250 MB RSS"
 max_p95_ms = 250.0
-enforced = false
+enforced = true
 
 [[budget]]
 id = "P10"

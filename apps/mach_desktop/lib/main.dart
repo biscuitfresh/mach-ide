@@ -14,6 +14,8 @@ void main() {
   final String? workspaceDir = Platform.environment['MACH_WORKSPACE'];
   final int? bridgePort = int.tryParse(Platform.environment['MACH_UI_BRIDGE_PORT'] ?? '');
   final String bridgeToken = Platform.environment['MACH_UI_BRIDGE_TOKEN'] ?? token;
+  final double initialZoom =
+      (double.tryParse(Platform.environment['MACH_ZOOM'] ?? '') ?? 1.35).clamp(0.8, 2.2);
 
   final bool socketExists =
       FileSystemEntity.typeSync(socketPath) != FileSystemEntityType.notFound;
@@ -32,6 +34,7 @@ void main() {
       client: client,
       workspaceDir: workspaceDir,
       uiBridge: bridge,
+      initialZoom: initialZoom,
     ),
   );
 }
@@ -43,12 +46,14 @@ class MachApp extends StatefulWidget {
     this.initialThemeId = 'islands-dark',
     this.workspaceDir,
     this.uiBridge,
+    this.initialZoom = 1.0,
   });
 
   final MachEngineClient client;
   final String initialThemeId;
   final String? workspaceDir;
   final UiControlBridge? uiBridge;
+  final double initialZoom;
 
   @override
   State<MachApp> createState() => _MachAppState();
@@ -58,13 +63,21 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
   final GlobalKey _repaintBoundaryKey = GlobalKey();
   final GlobalKey<MachShellState> _shellKey = GlobalKey<MachShellState>();
   late int _themeIndex;
+  late double _zoom;
 
   @override
   void initState() {
     super.initState();
     _themeIndex = MachTokens.all.indexWhere((MachTokens t) => t.id == widget.initialThemeId);
     if (_themeIndex < 0) _themeIndex = 0;
+    _zoom = widget.initialZoom.clamp(0.8, 2.2);
     widget.uiBridge?.attachDelegate(this);
+  }
+
+  void _setZoom(double next) {
+    final double clamped = ((next * 100).round() / 100.0).clamp(0.8, 2.2);
+    if ((clamped - _zoom).abs() < 0.001) return;
+    setState(() => _zoom = clamped);
   }
 
   @override
@@ -148,6 +161,43 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
       title: 'Mach IDE',
       debugShowCheckedModeBanner: false,
       theme: activeTokens.toThemeData(),
+      builder: (BuildContext ctx, Widget? child) {
+        if (child == null || (_zoom - 1.0).abs() < 0.001) {
+          return child ?? const SizedBox.shrink();
+        }
+        return LayoutBuilder(
+          builder: (BuildContext layoutCtx, BoxConstraints constraints) {
+            final MediaQueryData mq = MediaQuery.of(layoutCtx);
+            final double availW = constraints.hasBoundedWidth && constraints.maxWidth > 0
+                ? constraints.maxWidth
+                : mq.size.width;
+            final double availH = constraints.hasBoundedHeight && constraints.maxHeight > 0
+                ? constraints.maxHeight
+                : mq.size.height;
+            final Size scaledSize = Size(availW / _zoom, availH / _zoom);
+            return ClipRect(
+              child: Transform.scale(
+                scale: _zoom,
+                alignment: Alignment.topLeft,
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: scaledSize.width,
+                  maxWidth: scaledSize.width,
+                  minHeight: scaledSize.height,
+                  maxHeight: scaledSize.height,
+                  child: MediaQuery(
+                    data: mq.copyWith(
+                      size: scaledSize,
+                      devicePixelRatio: mq.devicePixelRatio * _zoom,
+                    ),
+                    child: child,
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
       home: RepaintBoundary(
         key: _repaintBoundaryKey,
         child: MachShell(
@@ -156,6 +206,9 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           initialSnapshot: FallbackPreviewEngineClient.sampleSnapshot(),
           workspaceDir: widget.workspaceDir,
           onCycleTheme: _cycleTheme,
+          zoom: _zoom,
+          onZoomChanged: _setZoom,
+          defaultZoom: widget.initialZoom,
         ),
       ),
     );

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../editor/interactive_editor.dart';
+import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
@@ -23,12 +24,18 @@ class MachShell extends StatefulWidget {
     required this.initialSnapshot,
     required this.onCycleTheme,
     this.workspaceDir,
+    this.zoom = 1.0,
+    this.defaultZoom = 1.0,
+    this.onZoomChanged,
   });
 
   final MachEngineClient client;
   final EditorDisplaySnapshotDto initialSnapshot;
   final VoidCallback onCycleTheme;
   final String? workspaceDir;
+  final double zoom;
+  final double defaultZoom;
+  final ValueChanged<double>? onZoomChanged;
 
   @override
   State<MachShell> createState() => MachShellState();
@@ -58,6 +65,9 @@ class MachShellState extends State<MachShell> {
   List<Map<String, dynamic>> _timelineFrames = const <Map<String, dynamic>>[];
   String _toolsSummary = 'HTTP & DB Tools: execute .http requests or browse SQLite / Postgres schemas';
   List<Map<String, dynamic>> _dbTables = const <Map<String, dynamic>>[];
+  bool _vimEnabled = false;
+  String _vimMode = 'normal';
+  MachL10n _l10n = const MachL10n();
   bool _compoundRunning = false;
   Timer? _logPollTimer;
   bool _vmInspectorAttached = false;
@@ -432,6 +442,61 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  void _adjustZoom(double delta) {
+    final double next = ((widget.zoom + delta) * 100).round() / 100.0;
+    widget.onZoomChanged?.call(next);
+  }
+
+  void _resetZoom() {
+    widget.onZoomChanged?.call(widget.defaultZoom);
+  }
+
+  Future<void> _toggleVimMode() async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'editor.vimToggle',
+        <String, dynamic>{'enabled': !_vimEnabled},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        setState(() {
+          _vimEnabled = (raw['enabled'] as bool?) ?? !_vimEnabled;
+          _vimMode = (raw['mode'] as String?) ?? 'normal';
+          _statusMessage = _vimEnabled
+              ? 'Vim modal layer enabled (-- ${_vimMode.toUpperCase()} --)'
+              : 'Vim modal layer disabled';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'editor.vimToggle failed: $err');
+      }
+    }
+  }
+
+  Future<void> _cycleLocale() async {
+    final int idx = MachL10n.cycleOrder.indexOf(_l10n.locale);
+    final String nextLocale =
+        MachL10n.cycleOrder[(idx + 1) % MachL10n.cycleOrder.length];
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'i18n.getCatalog',
+        <String, dynamic>{'locale': nextLocale, 'setActive': true},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        setState(() {
+          _l10n = MachL10n.fromCatalogResponse(raw);
+          _statusMessage = 'Locale switched to ${_l10n.locale}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'i18n.getCatalog failed: $err');
+      }
+    }
+  }
+
   Future<void> _openPluginsAndAIDialog() async {
     await showDialog<void>(
       context: context,
@@ -616,6 +681,18 @@ class MachShellState extends State<MachShell> {
             _invokeCommand('window.splitEditorVertical'),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
             _invokeCommand('window.openKeymap'),
+        const SingleActivator(LogicalKeyboardKey.equal, control: true): () =>
+            _adjustZoom(0.10),
+        const SingleActivator(LogicalKeyboardKey.add, control: true): () =>
+            _adjustZoom(0.10),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true): () =>
+            _adjustZoom(0.10),
+        const SingleActivator(LogicalKeyboardKey.minus, control: true): () =>
+            _adjustZoom(-0.10),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true): () =>
+            _adjustZoom(-0.10),
+        const SingleActivator(LogicalKeyboardKey.digit0, control: true): _resetZoom,
+        const SingleActivator(LogicalKeyboardKey.numpad0, control: true): _resetZoom,
       },
       child: FocusScope(
         child: Scaffold(
@@ -626,53 +703,82 @@ class MachShellState extends State<MachShell> {
                 children: <Widget>[
                   _buildTopHeaderBar(tokens),
                   Expanded(
-                    child: Row(
-                      children: <Widget>[
-                        _buildLeftStripe(tokens),
-                        if (_layout.showProject) ...<Widget>[
-                          _buildProjectToolWindow(tokens),
-                          DockSplitter(
-                            axis: Axis.vertical,
-                            onDelta: (double dx) => _updateLayout(
-                              _layout.copyWith(leftWidth: _layout.leftWidth + dx),
-                              persist: false,
-                            ),
-                            onDragEnd: () => _updateLayout(_layout),
-                          ),
-                        ],
-                        Expanded(
-                          child: Column(
-                            children: <Widget>[
-                              _buildEditorTabs(tokens),
-                              Expanded(
-                                child: _buildEditorArea(tokens),
-                              ),
-                              if (_layout.showBottom && !runDetached) ...<Widget>[
-                                DockSplitter(
-                                  axis: Axis.horizontal,
-                                  onDelta: (double dy) => _updateLayout(
-                                    _layout.copyWith(bottomHeight: _layout.bottomHeight - dy),
-                                    persist: false,
-                                  ),
-                                  onDragEnd: () => _updateLayout(_layout),
+                    child: LayoutBuilder(
+                      builder: (BuildContext bodyCtx, BoxConstraints bodyConstraints) {
+                        final bool showLeft = _layout.showProject;
+                        final bool showRight = _layout.showFlutterInspector && !inspectorDetached;
+                        final bool showBottom = _layout.showBottom && !runDetached;
+                        const double stripeWidth = 36.0;
+                        final double splittersW = (showLeft ? 10.0 : 0.0) + (showRight ? 10.0 : 0.0);
+                        final double minCenterW =
+                            bodyConstraints.maxWidth >= 420.0 ? 300.0 : (bodyConstraints.maxWidth * 0.55);
+                        final double sideBudget = (bodyConstraints.maxWidth - stripeWidth - splittersW - minCenterW)
+                            .clamp(0.0, double.infinity);
+
+                        double effectiveLeftW = showLeft ? _layout.leftWidth : 0.0;
+                        double effectiveRightW = showRight ? _layout.rightWidth : 0.0;
+                        final double desiredSide = effectiveLeftW + effectiveRightW;
+                        if (desiredSide > sideBudget && desiredSide > 0) {
+                          final double scale = sideBudget / desiredSide;
+                          effectiveLeftW *= scale;
+                          effectiveRightW *= scale;
+                        }
+                        final double effectiveBottomH = showBottom
+                            ? _layout.bottomHeight.clamp(
+                                96.0,
+                                (bodyConstraints.maxHeight * 0.42).clamp(96.0, 420.0),
+                              )
+                            : 0.0;
+
+                        return Row(
+                          children: <Widget>[
+                            _buildLeftStripe(tokens),
+                            if (showLeft && effectiveLeftW >= 140.0) ...<Widget>[
+                              _buildProjectToolWindow(tokens, width: effectiveLeftW),
+                              DockSplitter(
+                                axis: Axis.vertical,
+                                onDelta: (double dx) => _updateLayout(
+                                  _layout.copyWith(leftWidth: _layout.leftWidth + dx),
+                                  persist: false,
                                 ),
-                                _buildBottomRunDock(tokens),
-                              ],
+                                onDragEnd: () => _updateLayout(_layout),
+                              ),
                             ],
-                          ),
-                        ),
-                        if (_layout.showFlutterInspector && !inspectorDetached) ...<Widget>[
-                          DockSplitter(
-                            axis: Axis.vertical,
-                            onDelta: (double dx) => _updateLayout(
-                              _layout.copyWith(rightWidth: _layout.rightWidth - dx),
-                              persist: false,
+                            Expanded(
+                              child: Column(
+                                children: <Widget>[
+                                  _buildEditorTabs(tokens),
+                                  Expanded(
+                                    child: _buildEditorArea(tokens),
+                                  ),
+                                  if (showBottom) ...<Widget>[
+                                    DockSplitter(
+                                      axis: Axis.horizontal,
+                                      onDelta: (double dy) => _updateLayout(
+                                        _layout.copyWith(bottomHeight: _layout.bottomHeight - dy),
+                                        persist: false,
+                                      ),
+                                      onDragEnd: () => _updateLayout(_layout),
+                                    ),
+                                    _buildBottomRunDock(tokens, height: effectiveBottomH),
+                                  ],
+                                ],
+                              ),
                             ),
-                            onDragEnd: () => _updateLayout(_layout),
-                          ),
-                          _buildFlutterInspectorDock(tokens),
-                        ],
-                      ],
+                            if (showRight && effectiveRightW >= 140.0) ...<Widget>[
+                              DockSplitter(
+                                axis: Axis.vertical,
+                                onDelta: (double dx) => _updateLayout(
+                                  _layout.copyWith(rightWidth: _layout.rightWidth - dx),
+                                  persist: false,
+                                ),
+                                onDragEnd: () => _updateLayout(_layout),
+                              ),
+                              _buildFlutterInspectorDock(tokens, width: effectiveRightW),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                   _buildStatusBar(tokens),
@@ -721,6 +827,8 @@ class MachShellState extends State<MachShell> {
             },
             onRunGutterTarget: _runGutterTarget,
             onContextActions: _openContextActionsDialog,
+            onZoomDelta: _adjustZoom,
+            onZoomReset: _resetZoom,
           ),
         ),
       );
@@ -739,6 +847,11 @@ class MachShellState extends State<MachShell> {
   }
 
   Widget _buildTopHeaderBar(MachTokens tokens) {
+    final ButtonStyle compactIconStyle = IconButton.styleFrom(
+      minimumSize: const Size(30, 30),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Container(
       height: 42,
       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -758,7 +871,7 @@ class MachShellState extends State<MachShell> {
               fontSize: 13,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               'ide  [mach.dev · Go 1.26 + Flutter 3.44]',
@@ -767,50 +880,56 @@ class MachShellState extends State<MachShell> {
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
             ),
           ),
-          const SizedBox(width: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 230),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                isDense: true,
-                isExpanded: true,
-                value: _selectedRunConfig,
-                dropdownColor: tokens.panelBg,
-                style: TextStyle(color: tokens.textPrimary, fontSize: 12),
-                items: _runConfigs
-                    .map(
-                      (String cfg) => DropdownMenuItem<String>(
-                        value: cfg,
-                        child: Text(cfg, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      ),
-                    )
-                    .toList(growable: false),
-                onChanged: (String? next) {
-                  if (next != null) {
-                    setState(() => _selectedRunConfig = next);
-                  }
-                },
+          const SizedBox(width: 6),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 210),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isDense: true,
+                  isExpanded: true,
+                  value: _selectedRunConfig,
+                  dropdownColor: tokens.panelBg,
+                  style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                  items: _runConfigs
+                      .map(
+                        (String cfg) => DropdownMenuItem<String>(
+                          value: cfg,
+                          child: Text(cfg, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                      .toList(growable: false),
+                  onChanged: (String? next) {
+                    if (next != null) {
+                      setState(() => _selectedRunConfig = next);
+                    }
+                  },
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Run Selected Configuration',
             icon: Icon(Icons.play_arrow, size: 18, color: tokens.runGreen),
             onPressed: _startSelectedRunConfig,
           ),
           if (_compoundRunning)
             IconButton(
+              style: compactIconStyle,
               tooltip: 'Stop Active Compound Run (Ctrl+F2)',
               icon: Icon(Icons.stop, size: 18, color: tokens.errorRed),
               onPressed: _stopCompoundRun,
             ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Flutter Stateful Hot Reload (Ctrl+\\)',
             icon: Icon(Icons.electric_bolt, size: 17, color: tokens.accent),
             onPressed: () => _invokeCommand('flutter.hotReload'),
           ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Split Editor Vertically (Ctrl+Shift+\\)',
             icon: Icon(
               Icons.vertical_split_outlined,
@@ -822,21 +941,25 @@ class MachShellState extends State<MachShell> {
             onPressed: () => _invokeCommand('window.splitEditorVertical'),
           ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Keymap Editor (Ctrl+Alt+K)',
             icon: Icon(Icons.keyboard_outlined, size: 17, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.openKeymap'),
           ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Plug-ins & AI Integrations (Wasm · MCP)',
             icon: Icon(Icons.extension_outlined, size: 17, color: tokens.textSecondary),
             onPressed: _openPluginsAndAIDialog,
           ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Search Everywhere (Ctrl+Shift+A)',
             icon: Icon(Icons.search, size: 18, color: tokens.textPrimary),
             onPressed: () => _invokeCommand('navigate.searchEverywhere'),
           ),
           IconButton(
+            style: compactIconStyle,
             tooltip: 'Switch Theme (${tokens.displayName})',
             icon: Icon(Icons.palette_outlined, size: 17, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.cycleTheme'),
@@ -887,9 +1010,9 @@ class MachShellState extends State<MachShell> {
     );
   }
 
-  Widget _buildProjectToolWindow(MachTokens tokens) {
+  Widget _buildProjectToolWindow(MachTokens tokens, {double? width}) {
     return Container(
-      width: _layout.leftWidth,
+      width: width ?? _layout.leftWidth,
       margin: const EdgeInsets.fromLTRB(4, 4, 0, 4),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -901,7 +1024,9 @@ class MachShellState extends State<MachShell> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            'PROJECT — POLYGLOT MODULES',
+            _l10n.t('dock.project', 'PROJECT — POLYGLOT MODULES'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: tokens.textSecondary,
               fontSize: 11,
@@ -1737,9 +1862,9 @@ class MachShellState extends State<MachShell> {
     }
   }
 
-  Widget _buildBottomRunDock(MachTokens tokens) {
+  Widget _buildBottomRunDock(MachTokens tokens, {double? height}) {
     return Container(
-      height: _layout.bottomHeight,
+      height: height ?? _layout.bottomHeight,
       margin: const EdgeInsets.fromLTRB(4, 0, 4, 4),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -2432,9 +2557,9 @@ class MachShellState extends State<MachShell> {
     }
   }
 
-  Widget _buildFlutterInspectorDock(MachTokens tokens) {
+  Widget _buildFlutterInspectorDock(MachTokens tokens, {double? width}) {
     return Container(
-      width: _layout.rightWidth,
+      width: width ?? _layout.rightWidth,
       margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -2459,16 +2584,22 @@ class MachShellState extends State<MachShell> {
                 ),
               ),
               IconButton(
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 tooltip: 'Refresh Live Widget Tree',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
                 icon: Icon(Icons.refresh, size: 14, color: tokens.accent),
                 onPressed: _refreshFlutterInspector,
               ),
               IconButton(
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 tooltip: 'Debug Flutter / Dart Target',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
                 icon: Icon(Icons.bug_report_outlined, size: 14, color: tokens.runGreen),
                 onPressed: () => _invokeCommand(
                   'debug.startDart',
@@ -2480,9 +2611,12 @@ class MachShellState extends State<MachShell> {
                 ),
               ),
               IconButton(
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 tooltip: 'Detach Flutter Inspector',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
                 icon: Icon(Icons.open_in_new, size: 14, color: tokens.textSecondary),
                 onPressed: () => _toggleDetachPanel('flutterInspector'),
               ),
@@ -2573,20 +2707,83 @@ class MachShellState extends State<MachShell> {
       ),
       child: Row(
         children: <Widget>[
-          Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: 11)),
-          const SizedBox(width: 12),
-          InkWell(
-            onTap: _startOrCancelBackgroundIndex,
-            child: Text(
-              jobsLabel,
-              style: TextStyle(
-                color: activeJobs > 0 ? tokens.accent : tokens.textSecondary,
-                fontSize: 11,
+          Expanded(
+            flex: 3,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: 11)),
+                  const SizedBox(width: 10),
+                  InkWell(
+                    onTap: _startOrCancelBackgroundIndex,
+                    child: Text(
+                      jobsLabel,
+                      style: TextStyle(
+                        color: activeJobs > 0 ? tokens.accent : tokens.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  InkWell(
+                    onTap: _toggleVimMode,
+                    child: Text(
+                      _vimEnabled ? 'VIM: ${_vimMode.toUpperCase()}' : 'Vim: Off',
+                      style: TextStyle(
+                        color: _vimEnabled ? tokens.accent : tokens.textSecondary,
+                        fontSize: 11,
+                        fontWeight: _vimEnabled ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  InkWell(
+                    onTap: _cycleLocale,
+                    child: Text(
+                      'Locale: ${_l10n.locale}',
+                      style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: () => _adjustZoom(-0.10),
+            child: Tooltip(
+              message: 'Zoom Out (Ctrl+-)',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Text('−', style: TextStyle(color: tokens.textSecondary, fontSize: 12)),
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: _resetZoom,
+            child: Tooltip(
+              message: 'Reset Zoom (Ctrl+0)',
+              child: Text(
+                '${(widget.zoom * 100).round()}%',
+                style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: () => _adjustZoom(0.10),
+            child: Tooltip(
+              message: 'Zoom In (Ctrl+=)',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Text('+', style: TextStyle(color: tokens.textSecondary, fontSize: 12)),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
           Expanded(
+            flex: 2,
             child: Text(
               'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
               maxLines: 1,

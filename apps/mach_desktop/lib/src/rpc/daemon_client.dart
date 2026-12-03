@@ -597,6 +597,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   final List<Map<String, dynamic>> _previewTermLines = <Map<String, dynamic>>[];
   final Map<int, String> _previewCoverage = <int, String>{};
   final Map<int, String> _previewProfileHints = <int, String>{};
+  bool _previewVimEnabled = false;
+  String _previewVimMode = 'normal';
+  String _previewLocale = 'en';
   List<(int, int)> _selections = <(int, int)>[(0, 0)];
   final Map<int, int> _foldedRanges = <int, int>{}; // startLine -> endLine
   final List<(String, List<(int, int)>)> _undoStack = <(String, List<(int, int)>)>[];
@@ -1210,8 +1213,53 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'targetConfigPath': targetPath,
           'readRoot': readRoot,
           'writeRoot': writeRoot,
-          'toolCount': 107,
+          'toolCount': 110,
           'configJson': cfgJson,
+        };
+      case 'editor.vimToggle':
+        _previewVimEnabled = (params['enabled'] as bool?) ?? !_previewVimEnabled;
+        _previewVimMode = 'normal';
+        return <String, dynamic>{
+          'enabled': _previewVimEnabled,
+          'mode': _previewVimMode,
+          'lastStatus': _previewVimEnabled ? '-- NORMAL --' : '',
+        };
+      case 'editor.vimKey':
+        final String key = (params['key'] as String?) ?? '';
+        if (_previewVimEnabled) {
+          if (key == 'i') _previewVimMode = 'insert';
+          if (key == 'Escape') _previewVimMode = 'normal';
+          if (key == 'v') _previewVimMode = 'visual';
+        }
+        return <String, dynamic>{
+          'consumed': _previewVimEnabled,
+          'state': <String, dynamic>{
+            'enabled': _previewVimEnabled,
+            'mode': _previewVimMode,
+          },
+        };
+      case 'i18n.getCatalog':
+        final String reqLoc = (params['locale'] as String?) ?? '';
+        final bool setActive = (params['setActive'] as bool?) ?? false;
+        if (reqLoc.isNotEmpty && setActive) {
+          _previewLocale = reqLoc;
+        }
+        final String effective = reqLoc.isNotEmpty ? reqLoc : _previewLocale;
+        const Map<String, Map<String, String>> bundles = <String, Map<String, String>>{
+          'en': <String, String>{'dock.project': 'PROJECT — POLYGLOT MODULES', 'status.ready': 'Ready'},
+          'es': <String, String>{'dock.project': 'PROYECTO — MÓDULOS POLÍGLOTAS', 'status.ready': 'Listo'},
+          'de': <String, String>{'dock.project': 'PROJEKT — POLYGLOTT-MODULE', 'status.ready': 'Bereit'},
+          'ja': <String, String>{'dock.project': 'プロジェクト — マルチ言語モジュール', 'status.ready': '準備完了'},
+          'zh-Hans': <String, String>{'dock.project': '项目 — 多语言模块', 'status.ready': '就绪'},
+        };
+        return <String, dynamic>{
+          'activeLocale': _previewLocale,
+          'supportedLocales': const <String>['de', 'en', 'es', 'ja', 'zh-Hans'],
+          'bundle': <String, dynamic>{
+            'locale': effective,
+            'displayName': effective,
+            'strings': bundles[effective] ?? bundles['en'],
+          },
         };
       case 'workspace.getDockLayout':
         return _dockLayout.toJson();

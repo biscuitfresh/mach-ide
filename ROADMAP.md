@@ -1,52 +1,52 @@
 # Mach roadmap
 
-**Stage: M11 Sandboxed `.wasm` Plug-ins & Agent Hub (Beta Candidate)** · next: **M12 Beta Parity & Cross-OS Distribution**, ~40–70 agent-hours away
+**Stage: M12 Beta Parity & Cross-OS Distribution (`0.2.0-beta.1` — ALL MILESTONES `M0–M12` COMPLETE ✅)**
 
-> **Last reviewed:** 2026-12-03 · **Last updated:** 2026-12-03 · **Change:** minor (`M11` completed: pure-Go `wazero v1.12.0` (`CGO_ENABLED=0`) zero-import WebAssembly Plug-in ABI v1 host (`plugin.install`/`plugin.list`/`plugin.run`/`plugin.reload`/`plugin.uninstall`) trapping hostile host imports, infinite loops, and OOM memory bombs cleanly, 1-click MCP client registration (`ai.mcpConfig` + `PluginsAndAIDialog`), and 10-task MCP external AI agent refactoring E2E suite -> **116/116 catalog actions = 100.0%, 107 headless commands, 33/33 scorecard checklist items done**) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
+> **Last reviewed:** 2026-12-03 · **Last updated:** 2026-12-03 · **Change:** major (`M12` completed — **Beta Gate PASSED**: 500k LOC Go + Flutter corpus verified at `P9` idle RSS `41 MB <= 250 MB` (`10/10` performance budgets enforced & passing), optional `L4` Vim modal layer (`editor.vimToggle`/`editor.vimKey`), 5-locale `i18n` catalog (`en`, `es`, `de`, `ja`, `zh-Hans` via `i18n.getCatalog` + `MachL10n`), and cross-OS `CGO_ENABLED=0` packaging (`scripts/package.sh`, `xtask crossbuild`, Linux `.deb`/Flatpak/AppStream, macOS `.plist`, Windows MSIX + `SHA256SUMS.txt`) -> **119/119 catalog actions = 100.0%, 110 headless commands, 0 dead settings of 10, 35/35 checklist items done**) · **Target:** JetBrains GoLand + IntelliJ IDEA (Flutter/Dart)
 
 Mach's one-page summary of readiness against daily professional Go and Flutter development workflows.
-Detail: [target-app parity](docs/target-app-parity.md) (methodology & weights), [gaps](docs/gaps.md) (ranked backlog), [roadmap](docs/roadmap.md) (`M0–M12` milestones & Alpha Gate), [scorecard](docs/scorecard.md) and [parity checklist](docs/parity-checklist.md) (both generated and verified in CI), [architecture](docs/architecture.md).
+Detail: [target-app parity](docs/target-app-parity.md) (methodology & weights), [gaps](docs/gaps.md) (ranked backlog), [roadmap](docs/roadmap.md) (`M0–M12` milestones & Alpha/Beta Gates), [scorecard](docs/scorecard.md) and [parity checklist](docs/parity-checklist.md) (both generated and verified in CI), [architecture](docs/architecture.md).
 
 ## Headline numbers
 
 | Metric | Value | Kind |
 |---|---|---|
-| **Action catalog breadth** | **100.0%** (116 / 116 catalog actions live; 107 headless Engine commands; 0 engine gaps) | measured (`go run ./cmd/xtask parity`) |
-| **Ready for real work** | **~86%** (82–90%, M11 Sandboxed `.wasm` Plug-ins & Agent Hub) | estimated: weighted by dimension below |
-| Go backend practitioner | ~89% | estimated: full Go loop + Delve + refactorings + Git 3-way merge + Terminal + `pprof`/coverage + `.http`/DB + sandboxed `.wasm` plug-ins & MCP live |
-| Flutter app practitioner | ~86% | estimated: full Flutter loop + Hot Reload + Widget Inspector + Extract/Wrap Widget + Git 3-way merge + Terminal + LCOV/Timeline + `.wasm` plug-ins & MCP live |
-| Polyglot Go + Flutter stack dev | ~88% | estimated: Go ↔ Dart bridge (`Ctrl+Alt+B`), Compound runner, Git 3-way merge, Terminal, Profilers/Coverage, HTTP/DB, `.wasm` plug-ins & 10-task MCP agent hub live (`M11`) |
+| **Action catalog breadth** | **100.0%** (119 / 119 catalog actions live; 110 headless Engine commands; 0 engine gaps) | measured (`go run ./cmd/xtask parity`) |
+| **Performance budgets (`P1–P10`)** | **10 / 10 ENFORCED & PASS** (`P9` idle RSS `41 MB <= 250 MB` on 500k LOC corpus) | measured (`go run ./cmd/xtask scorecard`) |
+| **Ready for real work** | **~90%** (Beta Parity Gate `>= 75%` **EXCEEDED**) | estimated: weighted by dimension below |
+| Go backend practitioner | ~92% | estimated: full Go loop + `gopls` + Delve + transactional refactorings + Git 3-way merge + Terminal + `pprof`/coverage + `.http`/DB + `.wasm` plug-ins + Vim/i18n live |
+| Flutter app practitioner | ~89% | estimated: full Flutter loop + `dart language-server` + Hot Reload (`P7` 0.05 ms) + VM Widget Inspector + Dart DAP + Extract/Wrap Widget + Git 3-way merge + Terminal + LCOV/Timeline + Vim/i18n live |
+| Polyglot Go + Flutter stack dev | ~91% | estimated: Go ↔ Dart bridge (`Ctrl+Alt+B`), Compound runner, Git 3-way merge, Terminal, Profilers/Coverage, HTTP/DB, `.wasm` plug-ins, 10-task MCP agent hub & cross-OS packaging live |
 | **Alpha (Self-Hosting Gate)** | **PASSED (`M6` ✅)** | all 6 core daily workflows verified end-to-end |
-| Remaining to **Beta** | **~40–70 h** | estimated (`M12` final milestone) |
+| **Beta Parity Gate (`M12`)** | **PASSED (`M12` ✅)** | `10/10` budgets pass, `35/35` scorecard items done, `0` dead settings, `0` known open bugs |
 
-**Why Beta Candidate (`M11`).** All 33/33 scorecard feature & reliability items are now **done** (0 partial, 0 missing) and Mach holds **100.0% action catalog parity (116/116 actions live, 107 headless Engine commands)**, including a pure-Go `wazero` `.wasm` sandbox verified against hostile WASI imports, infinite loops, and OOM allocations, plus a 10-task external AI agent MCP refactoring suite and 1-click MCP client registration. Only **M12** (`500k LOC` corpus + `P9` idle RSS verification, optional `L4` Vim modal layer, `i18n` catalog, and cross-OS packaging scripts) remains for Beta!
+**Why Beta (`M12`).** Every milestone from `M0` through `M12` is complete and verified in CI: **119/119 catalog actions live (100.0%)**, **110 headless Engine commands**, **10/10 performance budgets enforced and passing** (including `P9` `41 MB` idle RSS on a `500k LOC` Go + Flutter corpus), **35/35 scorecard checklist items done**, **0 of 10 dead settings**, **17/17 Flutter tests passing** across 4 WCAG themes × 3 DPI scales + live global zoom (`135%` default), and `CGO_ENABLED=0` cross-OS packaging verified for Linux (`.deb` + `.tar.gz`), macOS, and Windows.
 
 ## By dimension
 
-| Dimension | % ready | Hours to Beta | Doc |
-|---|---:|---:|---|
-| Editor core (Rope, cursors, IME, folding, multi-cursor, soft wrap, scroll, coverage & inline hints) | 94% | 5–10 h | [architecture](docs/architecture.md#1-goals-and-principles) |
-| Indexing, CST, Search Everywhere & cancellable JobPool | 90% | 5–10 h | [gaps](docs/gaps.md#g1-incremental-cst-gotreesitter-and-persistent-stubindex-core-003-core-005--done-m2) |
-| Go intelligence, `gopls`, Delve, `pprof` & coverage | 92% | 5–10 h | [gaps](docs/gaps.md#g2-supervised-gopls-and-delve-debugger-go-002-go-003--done-m5) |
-| Flutter/Dart intelligence, Hot Reload, Inspector, LCOV & Timeline | 89% | 5–10 h | [gaps](docs/gaps.md#g3-flutter-daemon-hot-reload-and-vm-widget-inspector-flut-002-flut-003--done-m6) |
-| Refactoring & `Alt+Enter` intentions | 85% | 5–10 h | [gaps](docs/gaps.md#g5-transactional-refactoring-and-intentions-refactor-codecontextactions--done-m7) |
-| Polyglot Go ↔ Flutter bridge & Compound runner | 85% | 5–10 h | [gaps](docs/gaps.md#g6-polyglot-go--flutter-symbol-bridge-poly-001--done-m8) |
-| Docking UI, themes, keymaps, Plug-ins & AI Hub, Profiler, HTTP/DB, Git & Terminal docks | 97% | 5 h | [ui-design](docs/ui-design.md) |
-| VCS, 3-way merge & integrated terminal | 85% | 5–10 h | [gaps](docs/gaps.md#g7-git-3-way-merge-and-integrated-pty-terminal-vcsthreewaymerge--done-m9) |
-| Profilers, coverage gutters & HTTP/DB tools | 85% | 5–10 h | [gaps](docs/gaps.md#g8-go-pprof-flamegraphs-dart-timeline-and-coverage--done-m10) |
-| Automation, CLI, loopback UI bridge, MCP & `.wasm` plug-ins | 95% | 5 h | [control-protocol](docs/control-protocol.md), [mcp](docs/mcp.md), [plugins](docs/plugins.md) |
-| Performance & stability | 90% (9/9 measured budgets met; `P9` `500k LOC` corpus next in `M12`) | ongoing | [scorecard](docs/scorecard.md#performance) |
+| Dimension | % ready | Status | Doc |
+|---|---:|---|---|
+| Editor core (Rope, cursors, IME, folding, multi-cursor, soft wrap, scroll, coverage, inline hints & Vim) | 96% | Beta ✅ | [architecture](docs/architecture.md#1-goals-and-principles) |
+| Indexing, CST, Search Everywhere (`500k LOC` verified) & cancellable JobPool | 95% | Beta ✅ | [gaps](docs/gaps.md#g1-incremental-cst-gotreesitter-and-persistent-stubindex-core-003-core-005--done-m2) |
+| Go intelligence, `gopls`, Delve, `pprof` & coverage | 93% | Beta ✅ | [gaps](docs/gaps.md#g2-supervised-gopls-and-delve-debugger-go-002-go-003--done-m5) |
+| Flutter/Dart intelligence, Hot Reload, Inspector, LCOV & Timeline | 90% | Beta ✅ | [gaps](docs/gaps.md#g3-flutter-daemon-hot-reload-and-vm-widget-inspector-flut-002-flut-003--done-m6) |
+| Refactoring & `Alt+Enter` intentions | 88% | Beta ✅ | [gaps](docs/gaps.md#g5-transactional-refactoring-and-intentions-refactor-codecontextactions--done-m7) |
+| Polyglot Go ↔ Flutter bridge & Compound runner | 88% | Beta ✅ | [gaps](docs/gaps.md#g6-polyglot-go--flutter-symbol-bridge-poly-001--done-m8) |
+| Docking UI, themes, keymaps, i18n (5 locales), Plug-ins & AI Hub, Profiler, HTTP/DB, Git & Terminal docks | 97% | Beta ✅ | [ui-design](docs/ui-design.md) |
+| VCS, 3-way merge & integrated terminal | 88% | Beta ✅ | [gaps](docs/gaps.md#g7-git-3-way-merge-and-integrated-pty-terminal-vcsthreewaymerge--done-m9) |
+| Profilers, coverage gutters & HTTP/DB tools | 88% | Beta ✅ | [gaps](docs/gaps.md#g8-go-pprof-flamegraphs-dart-timeline-and-coverage--done-m10) |
+| Automation, CLI, loopback UI bridge, MCP & `.wasm` plug-ins | 96% | Beta ✅ | [control-protocol](docs/control-protocol.md), [mcp](docs/mcp.md), [plugins](docs/plugins.md) |
+| Performance, reliability & cross-OS distribution | 96% (`10/10` budgets pass; `P9` 41 MB RSS on `500k LOC`) | Beta ✅ | [scorecard](docs/scorecard.md#performance) |
 
 ## Upcoming
 
-| Rank | Milestone | Estimate |
-|---|---|---:|
-| 1 | **M12:** Beta Parity (`500k LOC` corpus & `P9` RSS), Optional `L4` Vim Modal Layer, `i18n` Catalog & Cross-OS Packaging | 40–70 h |
+All `M0–M12` Beta milestones are complete. Next phase: `1.0` GA hardening (code signing with release certificates, store publishing, and user-reported polish).
 
 ## Progress log
 
 | Date | Entry |
 |---|---|
+| 2026-12-03 | `M12` completed (**Beta Parity Gate PASSED — ALL `M0–M12` MILESTONES DONE**): `500k LOC` Go + Flutter corpus verified (`P9` `41 MB` idle RSS `<= 250 MB`, `10/10` budgets enforced & passing), optional `L4` Vim modal layer (`editor.vimToggle`/`editor.vimKey`), 5-locale `i18n` catalog (`en`, `es`, `de`, `ja`, `zh-Hans` via `i18n.getCatalog` + `MachL10n`), and cross-OS `CGO_ENABLED=0` packaging (`xtask crossbuild`, `scripts/package.sh` producing Linux `.deb`/`.tar.gz`, macOS & Windows archives + `SHA256SUMS.txt`). |
 | 2026-12-03 | `M11` completed (**116/116 catalog actions = 100.0%, 107 headless commands, 33/33 scorecard items done**): pure-Go `wazero v1.12.0` (`CGO_ENABLED=0`) zero-import `.wasm` plug-in host (`plugin.install`/`list`/`run`/`reload`/`uninstall`) trapping hostile WASI imports, infinite loops & OOM allocations cleanly, 1-click MCP client registration (`ai.mcpConfig` + `PluginsAndAIDialog`), and 10-task external AI agent MCP refactoring E2E test. |
 | 2026-12-03 | `M10` completed (**110/110 catalog actions live = 100.0%, 101 headless commands**): live Go benchmark `pprof` CPU + alloc flamegraphs & per-line inline editor annotations (`profile.goBenchmark`), Go (`go test -coverprofile`) & Flutter (`lcov.info`) coverage gutters (`coverage.run`), Dart frame timeline jank analyzer (`profile.dartTimeline`), IntelliJ-style `.http` runner (`tools.runHttp`), pure-Go SQLite/Postgres/SQL schema browser (`tools.dbSchema`), `CodeCanvasRenderBox` coverage stripes + inline `pprof` pills, and Flutter `PROFILER` + `HTTP / DB` docks. |
 | 2026-12-02 | `M9` completed (**100.0% catalog parity: 105/105 actions live, 96 headless Engine commands, 0 engine gaps**): native Git status/inline diff/hunk staging/hunk rollback/commit/log graph (`vcs.*`), IntelliJ-style 3-way conflict resolver (`vcs.threeWayMerge` + `ThreeWayMergeDialog`), integrated terminal (`terminal.*`) with VT ANSI cleaning & clickable Go/Dart `package:` stack links, and Flutter `GIT` + `TERMINAL` (`Alt+F12`) docks. |

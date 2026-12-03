@@ -104,6 +104,7 @@ type Session struct {
 	multiplexer       *runengine.Multiplexer
 	terminals         *terminal.Manager
 	pluginHost        *plugins.Host
+	vimState          editorview.VimState
 	dockLayout        DockLayout
 	keymap            persistedKeymap
 	jobPool           *protocol.JobPool
@@ -147,6 +148,7 @@ func New(fsys vfs.FS) *Session {
 		multiplexer:    runengine.NewMultiplexer(),
 		terminals:      terminal.NewManager(),
 		pluginHost:     plugins.NewHost(plugins.DefaultLimits()),
+		vimState:       editorview.DefaultVimState(prefs.VimMode),
 		dockLayout:     DefaultDockLayout(),
 		keymap:         defaultPersistedKeymap(),
 		jobPool:        protocol.NewJobPool(4),
@@ -1185,11 +1187,15 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err := decodeStrict(raw, &next); err != nil {
 				return nil, err
 			}
+			if next.Locale == "" {
+				next.Locale = "en"
+			}
 			if err := ValidatePreferences(next); err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
 			s.mu.Lock()
 			s.prefs = next
+			s.vimState.Enabled = next.VimMode
 			s.history = ops.NewHistory(next.HistoryMaxDepth)
 			s.mu.Unlock()
 			return next, nil
@@ -1225,6 +1231,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM9VCSAndTerminalCommands(reg)
 	registerM10ProfilerAndToolsCommands(reg)
 	registerM11PluginsAndAgentHubCommands(reg)
+	registerM12VimAndI18nCommands(reg)
 
 	return reg
 }

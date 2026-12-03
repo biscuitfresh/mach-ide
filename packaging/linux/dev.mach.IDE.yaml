@@ -1,0 +1,21 @@
+app-id: dev.mach.IDE
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: mach-desktop
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=home
+modules:
+  - name: mach-engine
+    buildsystem: simple
+    build-commands:
+      - CGO_ENABLED=0 go build -trimpath -o /app/bin/mach-cli ./cmd/mach-cli
+      - install -Dm644 packaging/linux/mach.desktop /app/share/applications/dev.mach.IDE.desktop
+      - install -Dm644 packaging/linux/dev.mach.IDE.metainfo.xml /app/share/metainfo/dev.mach.IDE.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

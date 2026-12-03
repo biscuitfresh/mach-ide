@@ -73,6 +73,8 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"path": "../../etc/passwd", "wasmBase64": "!!!not-base64!!!"}`),
 		json.RawMessage(`{"id": "missing.plugin", "timeoutMs": -50}`),
 		json.RawMessage(`{"client": "evil-client", "readRoot": ""}`),
+		json.RawMessage(`{"docId": "scratch.go", "key": "", "ctrl": true}`),
+		json.RawMessage(`{"locale": "xx-INVALID", "setActive": true}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

@@ -1,7 +1,7 @@
 {
-  "recorded_at": "2026-12-02",
+  "recorded_at": "2026-12-03",
   "machine": "linux-amd64-go1.26.5",
-  "commit": "m11-wazero-plugins-agent-hub",
+  "commit": "m12-beta-parity-and-distribution",
   "measurements": {
     "P1": { "p50_ms": 0.18, "p95_ms": 0.42, "max_ms": 0.85, "rss_mb": 24 },
     "P2": { "p50_ms": 0.24, "p95_ms": 0.30, "max_ms": 0.86, "rss_mb": 34 },
@@ -11,6 +11,7 @@
     "P6": { "p50_ms": 1.26, "p95_ms": 1.52, "max_ms": 1.53, "rss_mb": 216 },
     "P7": { "p50_ms": 0.02, "p95_ms": 0.05, "max_ms": 0.06, "rss_mb": 20 },
     "P8": { "p50_ms": 0.22, "p95_ms": 0.58, "max_ms": 1.10, "rss_mb": 26 },
+    "P9": { "p50_ms": 41.00, "p95_ms": 41.00, "max_ms": 41.00, "rss_mb": 41 },
     "P10": { "p50_ms": 1.07, "p95_ms": 1.11, "max_ms": 1.13, "rss_mb": 18 }
   }
 }

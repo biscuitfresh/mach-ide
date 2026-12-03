@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.mach.IDE</id>
+  <name>Mach IDE</name>
+  <summary>Native polyglot IDE for Go and Flutter/Dart development</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>
+      Mach pairs a pure-Go (CGO_ENABLED=0) layered IDE Engine with a 120 Hz
+      virtualized Flutter Desktop shell, delivering deep Go and Flutter/Dart
+      intelligence, transactional refactoring, Delve/Dart debugging, Git 3-way
+      merge, pprof flamegraphs, and capability-free WebAssembly plug-ins.
+    </p>
+  </description>
+  <launchable type="desktop-id">mach.desktop</launchable>
+  <provides>
+    <binary>mach-cli</binary>
+    <binary>mach-desktop</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+</component>

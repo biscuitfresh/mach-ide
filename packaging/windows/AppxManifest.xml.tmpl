@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         IgnorableNamespaces="uap">
+  <Identity Name="dev.mach.IDE"
+            Publisher="CN=Mach Contributors"
+            Version="{{VERSION}}.0"
+            ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Mach IDE</DisplayName>
+    <PublisherDisplayName>Mach Contributors</PublisherDisplayName>
+    <Logo>Assets\MachLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Applications>
+    <Application Id="MachIDE" Executable="mach_desktop.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Mach IDE"
+                          Description="Native polyglot IDE for Go and Flutter/Dart"
+                          BackgroundColor="#16181D"
+                          Square150x150Logo="Assets\Mach150.png"
+                          Square44x44Logo="Assets\Mach44.png" />
+    </Application>
+  </Applications>
+</Package>

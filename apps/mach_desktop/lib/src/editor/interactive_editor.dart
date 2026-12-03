@@ -31,7 +31,9 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onStatusMessage,
     this.onRunGutterTarget,
     this.onContextActions,
-    this.fontSize = 13.5,
+    this.onZoomDelta,
+    this.onZoomReset,
+    this.fontSize = 14.0,
   });
 
   final MachEngineClient client;
@@ -40,6 +42,8 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<String>? onStatusMessage;
   final void Function(String iconKind, String targetName)? onRunGutterTarget;
   final VoidCallback? onContextActions;
+  final ValueChanged<double>? onZoomDelta;
+  final VoidCallback? onZoomReset;
   final double fontSize;
 
   @override
@@ -478,6 +482,26 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
 
+    // Ctrl+= / Ctrl++ (zoom in), Ctrl+- (zoom out), Ctrl+0 (reset zoom)
+    if (ctrl && !alt) {
+      if (key == LogicalKeyboardKey.equal ||
+          key == LogicalKeyboardKey.add ||
+          key == LogicalKeyboardKey.numpadAdd) {
+        widget.onZoomDelta?.call(0.10);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.minus ||
+          key == LogicalKeyboardKey.numpadSubtract) {
+        widget.onZoomDelta?.call(-0.10);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.digit0 ||
+          key == LogicalKeyboardKey.numpad0) {
+        widget.onZoomReset?.call();
+        return KeyEventResult.handled;
+      }
+    }
+
     // Deletion: Backspace, Ctrl+Backspace, Delete, Ctrl+Delete
     if (key == LogicalKeyboardKey.backspace) {
       _dispatchAndRefresh(
@@ -704,6 +728,10 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     if (event is PointerScrollEvent) {
       GestureBinding.instance.pointerSignalResolver.register(event, (PointerSignalEvent e) {
         if (e is PointerScrollEvent) {
+          if (HardwareKeyboard.instance.isControlPressed && widget.onZoomDelta != null) {
+            widget.onZoomDelta!(e.scrollDelta.dy < 0 ? 0.10 : -0.10);
+            return;
+          }
           _scrollByPixels(e.scrollDelta.dy);
         }
       });

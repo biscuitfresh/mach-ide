@@ -69,6 +69,8 @@ func Items() []Item {
 		{ID: "editor.addCursor", Menu: "Edit", MenuPath: []string{"Edit", "Add Caret"}, Label: "Add Caret", DefaultShortcut: "Alt+Click", ExpectedReach: ReachEngine},
 		{ID: "editor.rectangularSelect", Menu: "Edit", MenuPath: []string{"Edit", "Column / Rectangular Selection"}, Label: "Column / Rectangular Selection", DefaultShortcut: "Alt+Shift+Drag", ExpectedReach: ReachEngine},
 		{ID: "editor.toggleFold", Menu: "Edit", MenuPath: []string{"Edit", "Folding", "Toggle Fold"}, Label: "Toggle Fold", DefaultShortcut: "Ctrl+.", ExpectedReach: ReachEngine},
+		{ID: "editor.vimToggle", Menu: "Edit", MenuPath: []string{"Edit", "Vim Modal Mode"}, Label: "Toggle Vim Modal Mode", ExpectedReach: ReachEngine},
+		{ID: "editor.vimKey", Menu: "Edit", MenuPath: []string{"Edit", "Dispatch Vim Keystroke"}, Label: "Dispatch Vim Keystroke", ExpectedReach: ReachEngine},
 
 		// View
 		{ID: "editor.displaySnapshot", Menu: "View", MenuPath: []string{"View", "Refresh Editor Viewport"}, Label: "Refresh Editor Viewport", ExpectedReach: ReachEngine},
@@ -153,6 +155,7 @@ func Items() []Item {
 		{ID: "plugin.reload", Menu: "Tools", MenuPath: []string{"Tools", "Plug-ins", "Hot-Reload Plug-in"}, Label: "Hot-Reload Plug-in", ExpectedReach: ReachEngine},
 		{ID: "plugin.uninstall", Menu: "Tools", MenuPath: []string{"Tools", "Plug-ins", "Uninstall Plug-in"}, Label: "Uninstall Plug-in", ExpectedReach: ReachEngine},
 		{ID: "ai.mcpConfig", Menu: "Tools", MenuPath: []string{"Tools", "AI Integrations", "Register MCP Client…"}, Label: "Register MCP Client…", ExpectedReach: ReachEngine},
+		{ID: "i18n.getCatalog", Menu: "View", MenuPath: []string{"View", "Appearance", "Language / Locale…"}, Label: "Language / Locale…", ExpectedReach: ReachEngine},
 		{ID: "jobs.list", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "List Background Jobs"}, Label: "List Background Jobs", ExpectedReach: ReachEngine},
 		{ID: "jobs.startIndex", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Reindex Workspace"}, Label: "Reindex Workspace", ExpectedReach: ReachEngine},
 		{ID: "jobs.cancel", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Cancel Background Job"}, Label: "Cancel Background Job", ExpectedReach: ReachEngine},

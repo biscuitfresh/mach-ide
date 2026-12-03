@@ -32,6 +32,7 @@ Environment overrides:
   FLUTTER_BIN           Explicit path to the `flutter` executable
   FLUTTER_ROOT          Flutter SDK root directory
   MACH_FLUTTER_DEVICE   Flutter device id (default: auto-detected linux/macos/windows)
+  MACH_ZOOM             UI zoom scale factor (default: 1.35; override e.g. 1.5 or 1.25)
   MACH_SOCKET           Explicit Unix domain socket path
   MACH_TOKEN            Explicit bearer token (default: random per-session token)
 EOF
@@ -177,10 +178,11 @@ PY
   exit 0
 fi
 
-echo "==> Launching Mach Desktop ($DEVICE) for workspace: $WORKSPACE_DIR"
+echo "==> Launching Mach Desktop ($DEVICE) for workspace: $WORKSPACE_DIR (zoom=${MACH_ZOOM:-1.35})"
 export MACH_SOCKET
 export MACH_TOKEN
 export MACH_WORKSPACE="$WORKSPACE_DIR"
+export MACH_ZOOM="${MACH_ZOOM:-1.35}"
 
 cd "$REPO_ROOT/apps/mach_desktop"
 "$FLUTTER" run -d "$DEVICE"

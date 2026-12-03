@@ -3,6 +3,8 @@ package session
 import (
 	"errors"
 	"fmt"
+
+	"mach.dev/engine/editorview"
 )
 
 // Preferences holds Mach's typed user settings. `go run ./cmd/xtask scorecard`
@@ -16,6 +18,8 @@ type Preferences struct {
 	HotReloadOnSave  bool   `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
 	HistoryMaxDepth  int    `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
 	ViewportMaxLines int    `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
+	VimMode          bool   `json:"vimMode"`          // optional L4 Vim modal editing layer
+	Locale           string `json:"locale"`           // i18n locale ("en" | "es" | "de" | "ja" | "zh-Hans")
 }
 
 var allowedThemes = map[string]bool{
@@ -35,6 +39,8 @@ func DefaultPreferences() Preferences {
 		HotReloadOnSave:  true,
 		HistoryMaxDepth:  500,
 		ViewportMaxLines: 80,
+		VimMode:          false,
+		Locale:           "en",
 	}
 }
 
@@ -60,25 +66,36 @@ func ValidatePreferences(p Preferences) error {
 	if p.ViewportMaxLines < 20 || p.ViewportMaxLines > 500 {
 		return errors.New("prefs: viewportMaxLines must be in 20..500")
 	}
+	if p.Locale != "" && !editorview.IsSupportedLocale(p.Locale) {
+		return fmt.Errorf("prefs: unsupported locale %q", p.Locale)
+	}
 	return nil
 }
 
-// AppearanceViewModel exposes theme & typography tokens derived from Preferences
-// to any UI shell (`L6`). Every UI/editor field of Preferences is consumed here.
+// AppearanceViewModel exposes theme, typography, modal & locale tokens derived
+// from Preferences to any UI shell (`L6`). Every UI/editor field of Preferences is consumed here.
 type AppearanceViewModel struct {
 	Theme          string `json:"theme"`
 	UIFontSize     int    `json:"uiFontSize"`
 	EditorFontSize int    `json:"editorFontSize"`
 	TabSize        int    `json:"tabSize"`
 	SoftWrapColumn int    `json:"softWrapColumn"`
+	VimMode        bool   `json:"vimMode"`
+	Locale         string `json:"locale"`
 }
 
 func (p Preferences) Appearance() AppearanceViewModel {
+	loc := p.Locale
+	if loc == "" {
+		loc = "en"
+	}
 	return AppearanceViewModel{
 		Theme:          p.Theme,
 		UIFontSize:     p.UIFontSize,
 		EditorFontSize: p.EditorFontSize,
 		TabSize:        p.TabSize,
 		SoftWrapColumn: p.SoftWrapColumn,
+		VimMode:        p.VimMode,
+		Locale:         loc,
 	}
 }
