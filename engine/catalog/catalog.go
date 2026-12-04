@@ -34,6 +34,8 @@ func Items() []Item {
 		{ID: "workspace.createProject", Menu: "File", MenuPath: []string{"File", "New", "Project…"}, Label: "New Project…", DefaultShortcut: "Ctrl+Shift+N", ExpectedReach: ReachEngine},
 		{ID: "workspace.open", Menu: "File", MenuPath: []string{"File", "Open Workspace…"}, Label: "Open Workspace…", DefaultShortcut: "Ctrl+O", ExpectedReach: ReachEngine},
 		{ID: "workspace.recentProjects", Menu: "File", MenuPath: []string{"File", "Recent Projects"}, Label: "Recent Projects…", ExpectedReach: ReachEngine},
+		{ID: "workspace.getState", Menu: "File", MenuPath: []string{"File", "Restore Open Tabs"}, Label: "Restore Open Tabs", ExpectedReach: ReachEngine},
+		{ID: "workspace.saveState", Menu: "File", MenuPath: []string{"File", "Save Open Tabs"}, Label: "Save Open Tabs", ExpectedReach: ReachEngine},
 		{ID: "workspace.browseDirs", Menu: "File", MenuPath: []string{"File", "Browse Folders…"}, Label: "Browse Folders…", ExpectedReach: ReachEngine},
 		{ID: "doc.newScratch", Menu: "File", MenuPath: []string{"File", "New Scratch Buffer"}, Label: "New Scratch Buffer", DefaultShortcut: "Ctrl+Alt+Shift+Insert", ExpectedReach: ReachEngine},
 		{ID: "doc.open", Menu: "File", MenuPath: []string{"File", "Open File…"}, Label: "Open File…", ExpectedReach: ReachEngine},

@@ -11,11 +11,13 @@ import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
+import 'find_in_files_dialog.dart';
 import 'folder_picker_dialog.dart';
 import 'keymap_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
 import 'run_configs_dialog.dart';
+import 'settings_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 
@@ -29,6 +31,7 @@ class MachShell extends StatefulWidget {
     required this.client,
     required this.initialSnapshot,
     required this.onCycleTheme,
+    this.onSetTheme,
     this.workspaceDir,
     this.fallbackWorkspaceDir,
     this.autoBootstrap = false,
@@ -41,6 +44,7 @@ class MachShell extends StatefulWidget {
   final MachEngineClient client;
   final EditorDisplaySnapshotDto initialSnapshot;
   final VoidCallback onCycleTheme;
+  final Future<void> Function(String themeId)? onSetTheme;
   final String? workspaceDir;
   final String? fallbackWorkspaceDir;
   final bool autoBootstrap;
@@ -94,6 +98,9 @@ class MachShellState extends State<MachShell> {
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
+  double _editorFontSize = 14.0;
+  int _tabSize = 4;
+  bool _restoringTabs = false;
   String? _activeWorkspaceDir;
 
   // M13: Multi-tab editor strip, recursive collapsible Project file tree, and inline Find/Replace.
@@ -386,6 +393,131 @@ class MachShellState extends State<MachShell> {
     return (chosen?['path'] as String?) ?? '';
   }
 
+  Future<void> _applyPreferencesMap(Map<String, dynamic> prefs, {bool applyZoomOverride = true}) async {
+    final String? theme = prefs['theme'] as String?;
+    if (theme != null && theme.isNotEmpty && widget.onSetTheme != null) {
+      try {
+        await widget.onSetTheme!(theme);
+      } catch (_) {}
+    }
+    final double? savedZoom = (prefs['uiZoom'] as num?)?.toDouble();
+    if (applyZoomOverride && savedZoom != null && savedZoom >= 0.8 && savedZoom <= 2.2) {
+      widget.onZoomChanged?.call(savedZoom);
+    }
+    final int? edFont = (prefs['editorFontSize'] as num?)?.toInt();
+    final int? tabSz = (prefs['tabSize'] as num?)?.toInt();
+    final int? sw = (prefs['softWrapColumn'] as num?)?.toInt();
+    final bool? vim = prefs['vimMode'] as bool?;
+    final String? locale = prefs['locale'] as String?;
+
+    if (mounted) {
+      setState(() {
+        if (edFont != null && edFont >= 10 && edFont <= 32) {
+          _editorFontSize = edFont.toDouble();
+        }
+        if (tabSz != null && tabSz >= 1 && tabSz <= 8) {
+          _tabSize = tabSz;
+        }
+        if (sw != null) {
+          _softWrapEnabled = sw > 0;
+        }
+        if (vim != null) {
+          _vimEnabled = vim;
+        }
+      });
+    }
+    if (locale != null && locale.isNotEmpty && locale != _l10n.locale) {
+      try {
+        final dynamic catRaw = await widget.client.dispatchCommand(
+          'i18n.getCatalog',
+          <String, dynamic>{'locale': locale, 'setActive': true},
+        );
+        if (mounted && catRaw is Map<String, dynamic>) {
+          setState(() => _l10n = MachL10n.fromCatalogResponse(catRaw));
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _persistWorkspaceTabs() async {
+    if (_restoringTabs || _openTabs.isEmpty) return;
+    final List<Map<String, dynamic>> files = <Map<String, dynamic>>[];
+    for (final Map<String, dynamic> tab in _openTabs) {
+      final String path = ((tab['path'] as String?) ?? '').trim();
+      if (path.isEmpty) continue;
+      int line = 0;
+      int col = 0;
+      if (tab['docId'] == _activeSnapshot.docId) {
+        line = _activeSnapshot.activeLine;
+        col = _activeSnapshot.selections.isNotEmpty
+            ? _activeSnapshot.selections.first.headCol
+            : 0;
+      }
+      files.add(<String, dynamic>{'path': path, 'line': line, 'col': col});
+    }
+    if (files.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'workspace.saveState',
+        <String, dynamic>{
+          'openFiles': files,
+          'activePath': _activeSnapshot.path,
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<bool> _restoreWorkspaceTabs() async {
+    _restoringTabs = true;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.getState',
+        const <String, dynamic>{},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return false;
+      final List<Map<String, dynamic>> savedFiles =
+          (raw['openFiles'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+      final String activePath = ((raw['activePath'] as String?) ?? '').trim();
+      final List<Map<String, dynamic>> existing = savedFiles
+          .where((Map<String, dynamic> f) {
+            final String p = ((f['path'] as String?) ?? '').trim();
+            return p.isNotEmpty && File(p).existsSync();
+          })
+          .toList(growable: false);
+      if (existing.isEmpty) return false;
+
+      if (mounted) {
+        setState(() => _openTabs.clear());
+      }
+      Map<String, dynamic>? activeEntry;
+      for (final Map<String, dynamic> entry in existing) {
+        final String p = (entry['path'] as String?) ?? '';
+        await _openWorkspaceFile(p, persistTabs: false);
+        if (p == activePath) {
+          activeEntry = entry;
+        }
+      }
+      activeEntry ??= existing.last;
+      final String targetPath = (activeEntry['path'] as String?) ?? '';
+      final int line0 = (activeEntry['line'] as num?)?.toInt() ?? 0;
+      final int col0 = (activeEntry['col'] as num?)?.toInt() ?? 0;
+      if (targetPath.isNotEmpty) {
+        await _jumpToProblem(<String, dynamic>{
+          'path': targetPath,
+          'line': line0 + 1,
+          'col': col0 + 1,
+        });
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _restoringTabs = false;
+    }
+  }
+
   Future<void> _bootstrapFromDaemon() async {
     try {
       await widget.client.dispatchCommand('session.ping', const <String, dynamic>{});
@@ -428,21 +560,21 @@ class MachShellState extends State<MachShell> {
           final dynamic prefsRaw =
               await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
           if (prefsRaw is Map<String, dynamic> && mounted) {
-            final double? savedZoom = (prefsRaw['uiZoom'] as num?)?.toDouble();
-            if (savedZoom != null &&
-                savedZoom >= 0.8 &&
-                savedZoom <= 2.2 &&
-                (Platform.environment['MACH_ZOOM'] ?? '').isEmpty) {
-              widget.onZoomChanged?.call(savedZoom);
-            }
+            await _applyPreferencesMap(
+              prefsRaw,
+              applyZoomOverride: (Platform.environment['MACH_ZOOM'] ?? '').isEmpty,
+            );
           }
         } catch (_) {}
-        final String? entryFile = _pickInitialEntryFile(wsDir);
-        if (entryFile != null && entryFile.isNotEmpty) {
-          if (mounted) {
-            setState(() => _openTabs.clear());
+        final bool restoredTabs = await _restoreWorkspaceTabs();
+        if (!restoredTabs) {
+          final String? entryFile = _pickInitialEntryFile(wsDir);
+          if (entryFile != null && entryFile.isNotEmpty) {
+            if (mounted) {
+              setState(() => _openTabs.clear());
+            }
+            await _openWorkspaceFile(entryFile, persistTabs: false);
           }
-          await _openWorkspaceFile(entryFile);
         }
         if (mounted) {
           setState(() {
@@ -654,14 +786,11 @@ class MachShellState extends State<MachShell> {
     if (entryFile != null && entryFile.isNotEmpty) {
       await _openWorkspaceFile(entryFile);
     } else {
-      final Map<String, dynamic>? firstFile = _treeEntries.cast<Map<String, dynamic>?>().firstWhere(
-            (Map<String, dynamic>? e) => e != null && e['isDir'] != true,
-            orElse: () => null,
-          );
-      if (firstFile != null) {
-        final String p = (firstFile['path'] as String?) ?? '';
-        if (p.isNotEmpty) {
-          await _openWorkspaceFile(p);
+      final bool restored = await _restoreWorkspaceTabs();
+      if (!restored) {
+        final String? preferred = _pickInitialEntryFile(rootDir);
+        if (preferred != null && preferred.isNotEmpty) {
+          await _openWorkspaceFile(preferred);
         }
       }
     }
@@ -1076,6 +1205,7 @@ class MachShellState extends State<MachShell> {
         if (_showFindBar && _findController.text.isNotEmpty) {
           await _runFindInDoc(jumpToMatch: false);
         }
+        await _persistWorkspaceTabs();
       }
     } catch (err) {
       if (mounted) {
@@ -1101,6 +1231,8 @@ class MachShellState extends State<MachShell> {
         if (nextId.isNotEmpty) {
           await _switchToTab(nextId);
         }
+      } else {
+        await _persistWorkspaceTabs();
       }
     } catch (err) {
       if (mounted) {
@@ -1380,7 +1512,7 @@ class MachShellState extends State<MachShell> {
     }
   }
 
-  Future<void> _openWorkspaceFile(String path) async {
+  Future<void> _openWorkspaceFile(String path, {bool persistTabs = true}) async {
     try {
       await widget.client.dispatchCommand('doc.open', <String, dynamic>{'path': path});
       final dynamic snapRaw = await widget.client.dispatchCommand(
@@ -1394,6 +1526,9 @@ class MachShellState extends State<MachShell> {
           _ensureTabForSnapshot(snap);
           _statusMessage = 'Opened $path';
         });
+        if (persistTabs) {
+          await _persistWorkspaceTabs();
+        }
       }
     } catch (err) {
       if (mounted) {
@@ -1575,6 +1710,51 @@ class MachShellState extends State<MachShell> {
     );
   }
 
+  Future<void> _openFindInFilesDialog() async {
+    final FindInFilesJumpTarget? target = await showDialog<FindInFilesJumpTarget>(
+      context: context,
+      builder: (BuildContext ctx) => FindInFilesDialog(
+        client: widget.client,
+        workspaceRoot: _currentWorkspaceDir ?? '',
+      ),
+    );
+    if (target == null || !mounted) return;
+    await _jumpToProblem(<String, dynamic>{
+      'path': target.path,
+      'line': target.line,
+      'col': target.col,
+    });
+  }
+
+  Future<void> _openSettingsDialog() async {
+    Map<String, dynamic> initialPrefs = <String, dynamic>{};
+    try {
+      final dynamic raw =
+          await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
+      if (raw is Map<String, dynamic>) {
+        initialPrefs = raw;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+
+    final Map<String, dynamic>? updated = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext ctx) => MachSettingsDialog(
+        client: widget.client,
+        initialPrefs: initialPrefs,
+      ),
+    );
+    if (updated == null || !mounted) return;
+    await _applyPreferencesMap(updated, applyZoomOverride: true);
+    await _refreshActiveSnapshot();
+    if (mounted) {
+      setState(() {
+        _statusMessage =
+            'Settings saved (theme: ${updated['theme']}, font: ${updated['editorFontSize']}pt, tab: ${updated['tabSize']})';
+      });
+    }
+  }
+
   Future<void> _invokeCommand(String commandId, [Map<String, dynamic>? params]) async {
     switch (commandId) {
       case 'workspace.createProject':
@@ -1589,6 +1769,18 @@ class MachShellState extends State<MachShell> {
       case 'run.listConfigurations':
         await _openEditRunConfigurationsDialog();
         return;
+      case 'navigate.findInFiles':
+        if (params == null) {
+          await _openFindInFilesDialog();
+          return;
+        }
+        break;
+      case 'prefs.set':
+        if (params == null) {
+          await _openSettingsDialog();
+          return;
+        }
+        break;
       case 'window.toggleProjectDock':
         await _updateLayout(_layout.copyWith(showProject: !_layout.showProject));
         return;
@@ -1738,6 +1930,11 @@ class MachShellState extends State<MachShell> {
             _invokeCommand('window.splitEditorVertical'),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
             _invokeCommand('window.openKeymap'),
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true, alt: true):
+            _openSettingsDialog,
+        if (_keymapProfile?.preset != 'eclipse')
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
+              _openFindInFilesDialog,
         if (_keymapProfile?.preset == 'eclipse') ...<ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
               _invokeCommand('navigate.searchEverywhere'),
@@ -1749,6 +1946,8 @@ class MachShellState extends State<MachShell> {
         if (_keymapProfile?.preset == 'vscode') ...<ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () =>
               _invokeCommand('navigate.searchEverywhere'),
+          const SingleActivator(LogicalKeyboardKey.comma, control: true):
+              _openSettingsDialog,
           const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
               _closeTab(_activeSnapshot.docId),
         },
@@ -2156,6 +2355,8 @@ class MachShellState extends State<MachShell> {
             onCompletionAccept: _acceptCompletion,
             onDismissOverlays: _dismissEditorOverlays,
             keymapPreset: _keymapProfile?.preset ?? 'intellij',
+            fontSize: _editorFontSize,
+            tabSize: _tabSize,
           ),
         ),
       );
@@ -2222,7 +2423,7 @@ class MachShellState extends State<MachShell> {
 
   Widget _buildTopHeaderBar(MachTokens tokens) {
     final ButtonStyle compactIconStyle = IconButton.styleFrom(
-      minimumSize: const Size(30, 30),
+      minimumSize: const Size(26, 28),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
@@ -2260,6 +2461,7 @@ class MachShellState extends State<MachShell> {
           ),
           const SizedBox(width: 6),
           Expanded(
+            flex: 2,
             child: Align(
               alignment: Alignment.centerLeft,
               child: Tooltip(
@@ -2325,8 +2527,9 @@ class MachShellState extends State<MachShell> {
           ),
           const SizedBox(width: 6),
           Flexible(
+            flex: 2,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 230),
+              constraints: const BoxConstraints(maxWidth: 210),
               child: Builder(
                 builder: (BuildContext dropCtx) {
                   final Map<String, dynamic>? activeCfg = _selectedRunConfigItem();
@@ -2462,6 +2665,12 @@ class MachShellState extends State<MachShell> {
             tooltip: 'Search Everywhere (Ctrl+Shift+A)',
             icon: Icon(Icons.search, size: 18, color: tokens.textPrimary),
             onPressed: () => _invokeCommand('navigate.searchEverywhere'),
+          ),
+          IconButton(
+            style: compactIconStyle,
+            tooltip: 'Settings (Ctrl+Alt+S)',
+            icon: Icon(Icons.settings_outlined, size: 17, color: tokens.textSecondary),
+            onPressed: _openSettingsDialog,
           ),
           IconButton(
             style: compactIconStyle,

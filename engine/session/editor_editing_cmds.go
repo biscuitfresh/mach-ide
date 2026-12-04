@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"go/format"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/langgo"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/text"
 	"mach.dev/engine/vfs"
@@ -794,12 +794,7 @@ func registerEditorPowerEditingCommands(reg *CommandRegistry) {
 func formatSourceForLanguage(lang doc.LanguageID, src string) (string, bool, error) {
 	switch lang {
 	case doc.LangGo:
-		out, err := format.Source([]byte(src))
-		if err != nil {
-			return src, false, err
-		}
-		res := string(out)
-		return res, res != src, nil
+		return langgo.OrganizeImports(src)
 	case doc.LangJSON:
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, []byte(src), "", "  "); err != nil {

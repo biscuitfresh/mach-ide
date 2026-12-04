@@ -95,6 +95,8 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"name": "BadEnv", "kind": "go.binary", "env": ["NO_EQUALS_SIGN"]}`),
 		json.RawMessage(`{"id": "missing-run-cfg-id"}`),
 		json.RawMessage(`{"ids": []}`),
+		json.RawMessage(`{"openFiles": [{"path": "bad\u0000path.go", "line": -1, "col": -5}], "activePath": ""}`),
+		json.RawMessage(`{"activePath": "\u0000bad"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

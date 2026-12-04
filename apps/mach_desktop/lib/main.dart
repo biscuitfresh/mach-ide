@@ -215,6 +215,7 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           workspaceDir: widget.workspaceDir,
           fallbackWorkspaceDir: widget.fallbackWorkspaceDir,
           onCycleTheme: _cycleTheme,
+          onSetTheme: setTheme,
           zoom: _zoom,
           onZoomChanged: _setZoom,
           defaultZoom: widget.initialZoom,

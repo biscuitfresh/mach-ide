@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/langgo"
 	"mach.dev/engine/refactor"
 	"mach.dev/engine/text"
 )
@@ -154,6 +155,24 @@ func registerM7RefactorCommands(reg *CommandRegistry) {
 				var plan refactor.Plan
 				var err error
 				switch p.ApplyActionID {
+				case "go.organizeImports":
+					orig := snap.Rope.String()
+					updated, changed, orgErr := langgo.OrganizeImports(orig)
+					if orgErr != nil {
+						return nil, fmt.Errorf("%w: %v", ErrInvalidParams, orgErr)
+					}
+					if !changed {
+						return map[string]any{"applied": false, "changed": false}, nil
+					}
+					cleanPath := filepath.Clean(snap.Path)
+					plan, err = refactor.BuildPlan(
+						refactor.Kind("go.organizeImports"),
+						"Organize Go Imports & Format",
+						map[string]doc.BufferSnapshot{cleanPath: snap},
+						map[string][]refactor.TextEdit{
+							cleanPath: {{StartOffset: 0, EndOffset: len(orig), NewText: updated}},
+						},
+					)
 				case "go.addJsonTags":
 					plan, err = refactor.PlanGoAddJSONTags(snap, line)
 				case "flutter.wrapPadding":
@@ -198,6 +217,17 @@ func registerM7RefactorCommands(reg *CommandRegistry) {
 			snaps := s.collectLanguageSnapshots(snap.Language)
 			snaps[filepath.Clean(snap.Path)] = snap
 			actions := refactor.DiscoverContextActions(snaps, snap, line, col)
+			if snap.Language == doc.LangGo {
+				if _, changed, orgErr := langgo.OrganizeImports(snap.Rope.String()); orgErr == nil && changed {
+					actions = append([]refactor.ContextAction{{
+						ID:        "go.organizeImports",
+						Title:     "Organize Go Imports & Format (gofmt)",
+						Kind:      refactor.Kind("go.organizeImports"),
+						CommandID: "code.contextActions",
+						Params:    map[string]any{"docId": snap.ID, "applyActionId": "go.organizeImports"},
+					}}, actions...)
+				}
+			}
 			return map[string]any{
 				"docId":   snap.ID,
 				"line":    line,

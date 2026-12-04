@@ -42,6 +42,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onDismissOverlays,
     this.keymapPreset = 'intellij',
     this.fontSize = 14.0,
+    this.tabSize = 4,
   });
 
   final MachEngineClient client;
@@ -61,6 +62,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final VoidCallback? onDismissOverlays;
   final String keymapPreset;
   final double fontSize;
+  final int tabSize;
 
   @override
   State<InteractiveCodeEditor> createState() => _InteractiveCodeEditorState();
@@ -1207,6 +1209,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     snapshot: widget.snapshot,
                     tokens: tokens,
                     fontSize: widget.fontSize,
+                    tabSize: widget.tabSize,
                     composingText: _composingText,
                     hasFocus: _focusNode.hasFocus,
                     hoveredGutter: _hoveredGutter,

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/format"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -680,9 +679,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			var formatErrMsg string
 			if formatOnSave && snap.Language == doc.LangGo {
 				origSrc := snap.Rope.String()
-				if fmtBytes, fmtErr := format.Source([]byte(origSrc)); fmtErr != nil {
+				if fmtStr, changed, fmtErr := langgo.OrganizeImports(origSrc); fmtErr != nil {
 					formatErrMsg = fmtErr.Error()
-				} else if fmtStr := string(fmtBytes); fmtStr != origSrc {
+				} else if changed {
 					if nextRope, rErr := text.NewRope(fmtStr); rErr == nil {
 						s.mu.Lock()
 						if cur, exists := s.docs[snap.ID]; exists && cur.Revision == snap.Revision {
@@ -1289,6 +1288,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM14IDEUXCommands(reg)
 	registerProjectWizardCommands(reg)
 	registerRunConfigCommands(reg)
+	registerWorkspaceStateCommands(reg)
 
 	return reg
 }

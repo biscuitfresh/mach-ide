@@ -671,6 +671,18 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   String _previewVimMode = 'normal';
   String _previewLocale = 'en';
   double _previewUiZoom = 1.35;
+  String _previewTheme = 'islands-dark';
+  int _previewUiFontSize = 13;
+  int _previewEditorFontSize = 14;
+  int _previewTabSize = 4;
+  bool _previewFormatOnSave = true;
+  bool _previewHotReloadOnSave = true;
+  int _previewHistoryMaxDepth = 500;
+  int _previewViewportMaxLines = 80;
+  Map<String, dynamic> _previewWorkspaceState = <String, dynamic>{
+    'openFiles': <Map<String, dynamic>>[],
+    'activePath': '',
+  };
   final Map<String, String> _previewFiles = <String, String>{
     'engine/session/session.go': _defaultSource,
     'engine/text/rope.go': 'package text\n\n// Chunked B-tree Rope for O(log n) edits.\ntype Rope struct{}\n',
@@ -1686,17 +1698,58 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'prefs.get':
         return <String, dynamic>{
-          'theme': 'islands-dark',
-          'uiFontSize': 13,
+          'theme': _previewTheme,
+          'uiFontSize': _previewUiFontSize,
           'uiZoom': _previewUiZoom,
-          'editorFontSize': 14,
-          'tabSize': 4,
+          'editorFontSize': _previewEditorFontSize,
+          'tabSize': _previewTabSize,
           'softWrapColumn': _softWrapColumn,
-          'hotReloadOnSave': true,
-          'historyMaxDepth': 500,
-          'viewportMaxLines': 80,
+          'formatOnSave': _previewFormatOnSave,
+          'hotReloadOnSave': _previewHotReloadOnSave,
+          'historyMaxDepth': _previewHistoryMaxDepth,
+          'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,
           'locale': _previewLocale,
+        };
+      case 'workspace.getState':
+        return Map<String, dynamic>.from(_previewWorkspaceState);
+      case 'workspace.saveState':
+        _previewWorkspaceState = <String, dynamic>{
+          'openFiles': (params['openFiles'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .map((Map<String, dynamic> e) => Map<String, dynamic>.from(e))
+              .toList(growable: false),
+          'activePath': (params['activePath'] as String?) ?? '',
+        };
+        return Map<String, dynamic>.from(_previewWorkspaceState);
+      case 'navigate.findInFiles':
+        final String query = ((params['query'] as String?) ?? '').trim();
+        final bool caseSensitive = (params['caseSensitive'] as bool?) ?? false;
+        final int limit = ((params['limit'] as num?)?.toInt() ?? 100).clamp(1, 500);
+        final List<Map<String, dynamic>> matches = <Map<String, dynamic>>[];
+        if (query.isNotEmpty) {
+          _previewFiles[_activePreviewDoc] = _buffer;
+          final String needle = caseSensitive ? query : query.toLowerCase();
+          for (final MapEntry<String, String> entry in _previewFiles.entries) {
+            final List<String> lines = entry.value.split('\n');
+            for (int i = 0; i < lines.length && matches.length < limit; i++) {
+              final String hay = caseSensitive ? lines[i] : lines[i].toLowerCase();
+              final int colIdx = hay.indexOf(needle);
+              if (colIdx >= 0) {
+                matches.add(<String, dynamic>{
+                  'path': entry.key,
+                  'line': i + 1,
+                  'col': colIdx + 1,
+                  'lineText': lines[i],
+                });
+              }
+            }
+          }
+        }
+        return <String, dynamic>{
+          'query': query,
+          'matches': matches,
+          'count': matches.length,
         };
       case 'prefs.setZoom':
         final double z = ((params['zoom'] as num?)?.toDouble() ?? 1.35).clamp(0.8, 2.2);
@@ -2035,11 +2088,43 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'bytes': _buffer.length,
         };
       case 'prefs.set':
+        if (params['theme'] is String) _previewTheme = params['theme'] as String;
+        if (params['uiFontSize'] is num) _previewUiFontSize = (params['uiFontSize'] as num).toInt();
+        if (params['uiZoom'] is num) _previewUiZoom = (params['uiZoom'] as num).toDouble();
+        if (params['editorFontSize'] is num) {
+          _previewEditorFontSize = (params['editorFontSize'] as num).toInt();
+        }
+        if (params['tabSize'] is num) _previewTabSize = (params['tabSize'] as num).toInt();
         final int? sw = (params['softWrapColumn'] as num?)?.toInt();
         if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
           _softWrapColumn = sw;
         }
-        return <String, dynamic>{'softWrapColumn': _softWrapColumn};
+        if (params['formatOnSave'] is bool) _previewFormatOnSave = params['formatOnSave'] as bool;
+        if (params['hotReloadOnSave'] is bool) {
+          _previewHotReloadOnSave = params['hotReloadOnSave'] as bool;
+        }
+        if (params['historyMaxDepth'] is num) {
+          _previewHistoryMaxDepth = (params['historyMaxDepth'] as num).toInt();
+        }
+        if (params['viewportMaxLines'] is num) {
+          _previewViewportMaxLines = (params['viewportMaxLines'] as num).toInt();
+        }
+        if (params['vimMode'] is bool) _previewVimEnabled = params['vimMode'] as bool;
+        if (params['locale'] is String) _previewLocale = params['locale'] as String;
+        return <String, dynamic>{
+          'theme': _previewTheme,
+          'uiFontSize': _previewUiFontSize,
+          'uiZoom': _previewUiZoom,
+          'editorFontSize': _previewEditorFontSize,
+          'tabSize': _previewTabSize,
+          'softWrapColumn': _softWrapColumn,
+          'formatOnSave': _previewFormatOnSave,
+          'hotReloadOnSave': _previewHotReloadOnSave,
+          'historyMaxDepth': _previewHistoryMaxDepth,
+          'viewportMaxLines': _previewViewportMaxLines,
+          'vimMode': _previewVimEnabled,
+          'locale': _previewLocale,
+        };
       case 'editor.setSelections':
         final raw = params['selections'] as List<dynamic>? ?? const <dynamic>[];
         final next = <(int, int)>[];
