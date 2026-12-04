@@ -72,8 +72,10 @@ EOF
   esac
 done
 
-WORKSPACE_DIR="${WORKSPACE_ARG:-$REPO_ROOT}"
-WORKSPACE_DIR="$(cd "$WORKSPACE_DIR" && pwd)"
+WORKSPACE_DIR=""
+if [[ -n "$WORKSPACE_ARG" ]]; then
+  WORKSPACE_DIR="$(cd "$WORKSPACE_ARG" && pwd)"
+fi
 
 resolve_flutter() {
   if [[ -n "${FLUTTER_BIN:-}" && -x "$FLUTTER_BIN" ]]; then
@@ -221,10 +223,16 @@ if [[ "$DEVICE" == "linux" ]]; then
   fi
 fi
 
-echo "==> Launching Mach Desktop ($DEVICE, mode=$RUN_MODE, renderer=$EFFECTIVE_RENDERER) for workspace: $WORKSPACE_DIR (zoom=${MACH_ZOOM:-1.35})"
+if [[ -n "$WORKSPACE_DIR" ]]; then
+  echo "==> Launching Mach Desktop ($DEVICE, mode=$RUN_MODE, renderer=$EFFECTIVE_RENDERER) for workspace: $WORKSPACE_DIR (zoom=${MACH_ZOOM:-1.35})"
+  export MACH_WORKSPACE="$WORKSPACE_DIR"
+else
+  echo "==> Launching Mach Desktop ($DEVICE, mode=$RUN_MODE, renderer=$EFFECTIVE_RENDERER) (reopening last project, fallback: $REPO_ROOT, zoom=${MACH_ZOOM:-1.35})"
+  unset MACH_WORKSPACE 2>/dev/null || true
+fi
+export MACH_DEFAULT_WORKSPACE="$REPO_ROOT"
 export MACH_SOCKET
 export MACH_TOKEN
-export MACH_WORKSPACE="$WORKSPACE_DIR"
 export MACH_ZOOM="${MACH_ZOOM:-1.35}"
 export MACH_CLI_BIN
 

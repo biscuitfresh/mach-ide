@@ -11,7 +11,12 @@ void main() {
   final String socketPath = Platform.environment['MACH_SOCKET'] ??
       '${Platform.environment['XDG_RUNTIME_DIR'] ?? Directory.systemTemp.path}/mach/machd.sock';
   final String token = Platform.environment['MACH_TOKEN'] ?? '';
-  final String? workspaceDir = Platform.environment['MACH_WORKSPACE'];
+  final String? rawWorkspace = Platform.environment['MACH_WORKSPACE']?.trim();
+  final String? workspaceDir =
+      (rawWorkspace != null && rawWorkspace.isNotEmpty) ? rawWorkspace : null;
+  final String? rawFallback = Platform.environment['MACH_DEFAULT_WORKSPACE']?.trim();
+  final String? fallbackWorkspaceDir =
+      (rawFallback != null && rawFallback.isNotEmpty) ? rawFallback : null;
   final int? bridgePort = int.tryParse(Platform.environment['MACH_UI_BRIDGE_PORT'] ?? '');
   final String bridgeToken = Platform.environment['MACH_UI_BRIDGE_TOKEN'] ?? token;
   final double initialZoom =
@@ -33,6 +38,7 @@ void main() {
     MachApp(
       client: client,
       workspaceDir: workspaceDir,
+      fallbackWorkspaceDir: fallbackWorkspaceDir,
       uiBridge: bridge,
       initialZoom: initialZoom,
     ),
@@ -45,6 +51,7 @@ class MachApp extends StatefulWidget {
     required this.client,
     this.initialThemeId = 'islands-dark',
     this.workspaceDir,
+    this.fallbackWorkspaceDir,
     this.uiBridge,
     this.initialZoom = 1.0,
   });
@@ -52,6 +59,7 @@ class MachApp extends StatefulWidget {
   final MachEngineClient client;
   final String initialThemeId;
   final String? workspaceDir;
+  final String? fallbackWorkspaceDir;
   final UiControlBridge? uiBridge;
   final double initialZoom;
 
@@ -205,6 +213,7 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           client: widget.client,
           initialSnapshot: FallbackPreviewEngineClient.sampleSnapshot(),
           workspaceDir: widget.workspaceDir,
+          fallbackWorkspaceDir: widget.fallbackWorkspaceDir,
           onCycleTheme: _cycleTheme,
           zoom: _zoom,
           onZoomChanged: _setZoom,

@@ -30,6 +30,8 @@ class MachShell extends StatefulWidget {
     required this.initialSnapshot,
     required this.onCycleTheme,
     this.workspaceDir,
+    this.fallbackWorkspaceDir,
+    this.autoBootstrap = false,
     this.zoom = 1.0,
     this.defaultZoom = 1.0,
     this.onZoomChanged,
@@ -40,6 +42,8 @@ class MachShell extends StatefulWidget {
   final EditorDisplaySnapshotDto initialSnapshot;
   final VoidCallback onCycleTheme;
   final String? workspaceDir;
+  final String? fallbackWorkspaceDir;
+  final bool autoBootstrap;
   final double zoom;
   final double defaultZoom;
   final ValueChanged<double>? onZoomChanged;
@@ -280,7 +284,7 @@ class MachShellState extends State<MachShell> {
     _activeSnapshot = widget.initialSnapshot;
     _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
-    if (widget.client is UnixSocketEngineClient) {
+    if (widget.client is UnixSocketEngineClient || widget.autoBootstrap) {
       Future<void>.microtask(_bootstrapFromDaemon);
     } else {
       Future<void>.microtask(() async {
@@ -324,11 +328,75 @@ class MachShellState extends State<MachShell> {
     } catch (_) {}
   }
 
+  Future<String?> _resolveStartupWorkspaceDir() async {
+    final String? explicit = widget.workspaceDir?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.recentProjects',
+        const <String, dynamic>{'action': 'list'},
+      );
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> projects =
+            (raw['projects'] as List<dynamic>? ?? const <dynamic>[])
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false);
+        if (mounted) {
+          setState(() => _recentProjects = projects);
+        }
+        for (final Map<String, dynamic> p in projects) {
+          final String path = ((p['path'] as String?) ?? '').trim();
+          if (path.isNotEmpty && Directory(path).existsSync()) {
+            return path;
+          }
+        }
+      }
+    } catch (_) {}
+    final String? fallback = widget.fallbackWorkspaceDir?.trim();
+    if (fallback != null && fallback.isNotEmpty) {
+      return fallback;
+    }
+    return null;
+  }
+
+  String? _pickInitialEntryFile(String wsDir) {
+    final List<String> preferred = <String>[
+      '$wsDir/engine/session/session.go',
+      '$wsDir/main.go',
+      '$wsDir/lib/main.dart',
+    ];
+    for (final String path in preferred) {
+      if (File(path).existsSync()) return path;
+    }
+    // Check workspace tree for a cmd/*/main.go, any .go/.dart file, or first file.
+    Map<String, dynamic>? firstSource;
+    Map<String, dynamic>? firstAny;
+    for (final Map<String, dynamic> e in _treeEntries) {
+      if (e['isDir'] == true) continue;
+      final String name = (e['name'] as String?) ?? '';
+      final String fullPath = (e['path'] as String?) ?? '';
+      if (fullPath.isEmpty) continue;
+      if (name == 'main.go' || name == 'main.dart') return fullPath;
+      firstSource ??= (name.endsWith('.go') || name.endsWith('.dart')) ? e : null;
+      firstAny ??= e;
+    }
+    final Map<String, dynamic>? chosen = firstSource ?? firstAny;
+    return (chosen?['path'] as String?) ?? '';
+  }
+
   Future<void> _bootstrapFromDaemon() async {
     try {
       await widget.client.dispatchCommand('session.ping', const <String, dynamic>{});
-      final String? wsDir = widget.workspaceDir;
+      final String? wsDir = await _resolveStartupWorkspaceDir();
       if (wsDir != null && wsDir.isNotEmpty) {
+        if (mounted) {
+          setState(() {
+            _activeWorkspaceDir = wsDir;
+            _terminalWorkingDir = wsDir;
+          });
+        }
         final dynamic opened = await widget.client.dispatchCommand(
           'workspace.open',
           <String, dynamic>{'rootDir': wsDir},
@@ -355,6 +423,7 @@ class MachShellState extends State<MachShell> {
         }
         await _loadKeymapAndJobs();
         await _refreshWorkspaceTree();
+        await _refreshRecentProjects();
         try {
           final dynamic prefsRaw =
               await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
@@ -368,15 +437,12 @@ class MachShellState extends State<MachShell> {
             }
           }
         } catch (_) {}
-        final String candidateFile = '$wsDir/engine/session/session.go';
-        if (File(candidateFile).existsSync()) {
-          await _openWorkspaceFile(candidateFile);
+        final String? entryFile = _pickInitialEntryFile(wsDir);
+        if (entryFile != null && entryFile.isNotEmpty) {
           if (mounted) {
-            setState(() {
-              _statusMessage = 'Connected to machd · opened $wsDir ($symbols indexed symbols)';
-            });
+            setState(() => _openTabs.clear());
           }
-          return;
+          await _openWorkspaceFile(entryFile);
         }
         if (mounted) {
           setState(() {
