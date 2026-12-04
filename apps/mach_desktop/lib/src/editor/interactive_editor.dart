@@ -34,6 +34,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onZoomDelta,
     this.onZoomReset,
     this.onTriggerCompletion,
+    this.onAutoCompletionRefresh,
     this.onTriggerHover,
     this.onEditBreakpointCondition,
     this.completionOpen = false,
@@ -54,6 +55,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<double>? onZoomDelta;
   final VoidCallback? onZoomReset;
   final ValueChanged<Offset>? onTriggerCompletion;
+  final ValueChanged<Offset>? onAutoCompletionRefresh;
   final ValueChanged<Offset>? onTriggerHover;
   final void Function(int line, String existingCondition)? onEditBreakpointCondition;
   final bool completionOpen;
@@ -282,6 +284,15 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return null;
   }
 
+  static bool _isIdentChar(String ch) {
+    if (ch.length != 1) return false;
+    final int c = ch.codeUnitAt(0);
+    return (c >= 0x30 && c <= 0x39) ||
+        (c >= 0x41 && c <= 0x5A) ||
+        (c >= 0x61 && c <= 0x7A) ||
+        c == 0x5F;
+  }
+
   Future<void> _handleTypedCharacter(String ch) async {
     const Map<String, String> openToClose = <String, String>{
       '(': ')',
@@ -302,6 +313,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
             'extend': false,
           },
         );
+        if (widget.completionOpen) {
+          widget.onDismissOverlays?.call();
+        }
         return;
       }
       // Auto-close `(`, `{`, `[` when followed by EOL, whitespace, or delimiter.
@@ -315,6 +329,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
               nextChar == ']' ||
               nextChar == ',' ||
               nextChar == ';')) {
+        if (widget.completionOpen) {
+          widget.onDismissOverlays?.call();
+        }
         try {
           await widget.client.dispatchCommand(
             'editor.typeText',
@@ -340,6 +357,21 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       'editor.typeText',
       <String, dynamic>{'docId': widget.snapshot.docId, 'text': ch},
     );
+
+    if (!mounted) return;
+    if (ch == '.') {
+      widget.onAutoCompletionRefresh?.call(
+        _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+      );
+    } else if (widget.completionOpen) {
+      if (_isIdentChar(ch)) {
+        widget.onAutoCompletionRefresh?.call(
+          _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+        );
+      } else {
+        widget.onDismissOverlays?.call();
+      }
+    }
   }
 
   Future<void> _copySelection({required bool cut}) async {
@@ -754,7 +786,13 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _dispatchAndRefresh(
         ctrl ? 'editor.deleteWordBackward' : 'editor.backspace',
         <String, dynamic>{'docId': widget.snapshot.docId},
-      );
+      ).then((_) {
+        if (mounted && widget.completionOpen) {
+          widget.onAutoCompletionRefresh?.call(
+            _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+          );
+        }
+      });
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.delete) {
@@ -817,6 +855,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       };
       if (moveDir == 'pageUp' || moveDir == 'pageDown') {
         params['pageLines'] = math.max(5, _visibleLines - 2);
+      }
+      if (widget.completionOpen) {
+        widget.onDismissOverlays?.call();
       }
       _dispatchAndRefresh('editor.moveCursor', params);
       return KeyEventResult.handled;

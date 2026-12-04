@@ -125,9 +125,11 @@ class MachShellState extends State<MachShell> {
   List<Map<String, dynamic>> _completionItems = const <Map<String, dynamic>>[];
   int _completionSelectedIndex = 0;
   String _completionSource = 'stub-index';
+  String _completionPrefix = '';
   bool _completionLspAttached = false;
   int _completionReplaceStart = 0;
   int _completionReplaceEnd = 0;
+  int _completionRequestSeq = 0;
   Offset _completionAnchor = const Offset(96, 32);
 
   bool _hoverOpen = false;
@@ -2124,23 +2126,31 @@ class MachShellState extends State<MachShell> {
     );
   }
 
-  Future<void> _triggerCompletion(Offset anchor) async {
+  Future<void> _triggerCompletion(Offset anchor, {bool auto = false}) async {
+    final int reqSeq = ++_completionRequestSeq;
     try {
       final dynamic raw = await widget.client.dispatchCommand(
         'code.complete',
         <String, dynamic>{'docId': _activeSnapshot.docId, 'limit': 20},
       );
-      if (!mounted) return;
+      if (!mounted || reqSeq != _completionRequestSeq) return;
       if (raw is Map<String, dynamic>) {
         final List<Map<String, dynamic>> items = (raw['items'] as List<dynamic>? ?? const <dynamic>[])
             .whereType<Map<String, dynamic>>()
             .toList(growable: false);
+        if (auto && items.isEmpty) {
+          if (_completionOpen) {
+            setState(() => _completionOpen = false);
+          }
+          return;
+        }
         setState(() {
           _hoverOpen = false;
           _completionOpen = true;
           _completionItems = items;
           _completionSelectedIndex = 0;
           _completionSource = (raw['source'] as String?) ?? 'stub-index';
+          _completionPrefix = (raw['prefix'] as String?) ?? '';
           _completionLspAttached = (raw['lspAttached'] as bool?) ?? false;
           _completionReplaceStart = (raw['replaceStartOffset'] as num?)?.toInt() ?? 0;
           _completionReplaceEnd = (raw['replaceEndOffset'] as num?)?.toInt() ?? _completionReplaceStart;
@@ -2148,7 +2158,7 @@ class MachShellState extends State<MachShell> {
         });
       }
     } catch (err) {
-      if (mounted) {
+      if (mounted && !auto) {
         setState(() => _statusMessage = 'code.complete failed: $err');
       }
     }
@@ -2348,6 +2358,7 @@ class MachShellState extends State<MachShell> {
             onZoomDelta: _adjustZoom,
             onZoomReset: _resetZoom,
             onTriggerCompletion: _triggerCompletion,
+            onAutoCompletionRefresh: (Offset anchor) => _triggerCompletion(anchor, auto: true),
             onTriggerHover: _triggerHover,
             onEditBreakpointCondition: _editBreakpointCondition,
             completionOpen: _completionOpen,
@@ -2372,16 +2383,14 @@ class MachShellState extends State<MachShell> {
           )
         : buildPane('editor-primary');
 
-    if (!_completionOpen && !_hoverOpen) {
-      return editorBody;
-    }
-
+    // Always keep editorBody inside the same LayoutBuilder/Stack slot so toggling
+    // CompletionPopup or HoverTooltipCard NEVER remounts InteractiveCodeEditor or drops focus!
     return LayoutBuilder(
       builder: (BuildContext ctx, BoxConstraints constraints) {
         final double maxW = constraints.maxWidth;
         final double maxH = constraints.maxHeight;
-        final double compLeft = _completionAnchor.dx.clamp(12.0, (maxW - 352.0).clamp(12.0, double.infinity));
-        final double compTop = _completionAnchor.dy.clamp(8.0, (maxH - 228.0).clamp(8.0, double.infinity));
+        final double compLeft = _completionAnchor.dx.clamp(12.0, (maxW - 372.0).clamp(12.0, double.infinity));
+        final double compTop = _completionAnchor.dy.clamp(8.0, (maxH - 238.0).clamp(8.0, double.infinity));
         final double hoverLeft = _hoverAnchor.dx.clamp(12.0, (maxW - 392.0).clamp(12.0, double.infinity));
         final double hoverTop = _hoverAnchor.dy.clamp(8.0, (maxH - 180.0).clamp(8.0, double.infinity));
 
@@ -2396,6 +2405,7 @@ class MachShellState extends State<MachShell> {
                   items: _completionItems,
                   selectedIndex: _completionSelectedIndex,
                   source: _completionSource,
+                  prefix: _completionPrefix,
                   lspAttached: _completionLspAttached,
                   onSelect: _acceptCompletion,
                   onDismiss: _dismissEditorOverlays,
@@ -2405,14 +2415,16 @@ class MachShellState extends State<MachShell> {
               Positioned(
                 left: hoverLeft,
                 top: hoverTop,
-                child: HoverTooltipCard(
-                  symbol: _hoverSymbol,
-                  signature: _hoverSignature,
-                  documentation: _hoverDoc,
-                  source: _hoverSource,
-                  lspAttached: _hoverLspAttached,
-                  diagnostics: _hoverDiagnostics,
-                  onDismiss: _dismissEditorOverlays,
+                child: ExcludeFocus(
+                  child: HoverTooltipCard(
+                    symbol: _hoverSymbol,
+                    signature: _hoverSignature,
+                    documentation: _hoverDoc,
+                    source: _hoverSource,
+                    lspAttached: _hoverLspAttached,
+                    diagnostics: _hoverDiagnostics,
+                    onDismiss: _dismissEditorOverlays,
+                  ),
                 ),
               ),
           ],

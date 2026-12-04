@@ -91,6 +91,8 @@ type CompletionItem struct {
 	Label      string `json:"label"`
 	Detail     string `json:"detail,omitempty"`
 	InsertText string `json:"insertText,omitempty"`
+	FilterText string `json:"filterText,omitempty"`
+	SortText   string `json:"sortText,omitempty"`
 	Kind       int    `json:"kind,omitempty"`
 }
 

@@ -116,3 +116,34 @@ func TestGoSaveOrganizesImportsAndContextActionQuickFix(t *testing.T) {
 		t.Fatalf("expected doc.save to organize imports, got:\n%s", saved)
 	}
 }
+
+func TestCompletionRanksMostProbableAndDotMembersFirst(t *testing.T) {
+	s := session.New(vfs.NewMemFS())
+	defer s.Close()
+
+	// 1. Typing `fmt.` should suggest Println first, and `fmt.Sp` should rank Sprintf #1!
+	if _, err := s.Dispatch("doc.newScratch", json.RawMessage(`{"id":"main.go","language":"go","text":"package main\nfunc main() {\n\tfmt.\n}\n"}`)); err != nil {
+		t.Fatalf("seed main.go: %v", err)
+	}
+	resDot, err := s.Dispatch("code.complete", json.RawMessage(`{"docId":"main.go","line":2,"col":5}`))
+	if err != nil {
+		t.Fatalf("code.complete fmt.: %v", err)
+	}
+	itemsDot := resDot.(map[string]any)["items"].([]session.CompletionCandidate)
+	if len(itemsDot) == 0 || itemsDot[0].Label != "Println" {
+		t.Fatalf("expected fmt. top completion to be Println, got %+v", itemsDot)
+	}
+
+	// Keep typing `Sp` after `fmt.` -> Sprintf must become #1!
+	if _, err := s.Dispatch("doc.newScratch", json.RawMessage(`{"id":"main2.go","language":"go","text":"package main\nfunc main() {\n\tfmt.Sp\n}\n"}`)); err != nil {
+		t.Fatalf("seed main2.go: %v", err)
+	}
+	resSp, err := s.Dispatch("code.complete", json.RawMessage(`{"docId":"main2.go","line":2,"col":7}`))
+	if err != nil {
+		t.Fatalf("code.complete fmt.Sp: %v", err)
+	}
+	itemsSp := resSp.(map[string]any)["items"].([]session.CompletionCandidate)
+	if len(itemsSp) == 0 || itemsSp[0].Label != "Sprintf" {
+		t.Fatalf("expected fmt.Sp top completion to be Sprintf, got %+v", itemsSp)
+	}
+}

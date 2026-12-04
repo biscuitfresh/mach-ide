@@ -825,21 +825,48 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           startCol--;
         }
         final String prefix = lineText.substring(startCol, safeCol);
+        String qualifier = '';
+        if (startCol > 0 && lineText[startCol - 1] == '.') {
+          int qStart = startCol - 1;
+          while (qStart > 0 && _isWordChar(lineText.codeUnitAt(qStart - 1))) {
+            qStart--;
+          }
+          qualifier = lineText.substring(qStart, startCol - 1);
+        }
         final int reqOff = _lineColToOffset(reqLine, safeCol);
         final int repStart = math.max(0, reqOff - (safeCol - startCol));
-        final List<Map<String, dynamic>> pool = <Map<String, dynamic>>[
-          <String, dynamic>{'label': 'CommandRegistry', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'CommandRegistry'},
-          <String, dynamic>{'label': 'Session', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'Session'},
-          <String, dynamic>{'label': 'StubIndex', 'kind': 'struct', 'detail': 'index.go', 'insertText': 'StubIndex'},
-          <String, dynamic>{'label': 'TestPanicHuntSweepsEveryRegisteredCommand', 'kind': 'test', 'detail': 'session.go', 'insertText': 'TestPanicHuntSweepsEveryRegisteredCommand'},
-          <String, dynamic>{'label': 'context.Context', 'kind': 'interface', 'detail': 'stdlib context', 'insertText': 'context.Context'},
-          <String, dynamic>{'label': 'fmt.Errorf', 'kind': 'function', 'detail': 'stdlib fmt', 'insertText': 'fmt.Errorf'},
-        ];
+        final List<Map<String, dynamic>> pool = qualifier == 'fmt'
+            ? <Map<String, dynamic>>[
+                <String, dynamic>{'label': 'Println', 'kind': 'function', 'detail': 'func(a ...any) (int, error)', 'insertText': 'Println'},
+                <String, dynamic>{'label': 'Printf', 'kind': 'function', 'detail': 'func(format string, a ...any)', 'insertText': 'Printf'},
+                <String, dynamic>{'label': 'Sprintf', 'kind': 'function', 'detail': 'func(format string, a ...any) string', 'insertText': 'Sprintf'},
+                <String, dynamic>{'label': 'Errorf', 'kind': 'function', 'detail': 'func(format string, a ...any) error', 'insertText': 'Errorf'},
+                <String, dynamic>{'label': 'Print', 'kind': 'function', 'detail': 'func(a ...any) (int, error)', 'insertText': 'Print'},
+              ]
+            : <Map<String, dynamic>>[
+                <String, dynamic>{'label': 'Session', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'Session'},
+                <String, dynamic>{'label': 'StubIndex', 'kind': 'struct', 'detail': 'index.go', 'insertText': 'StubIndex'},
+                <String, dynamic>{'label': 'CommandRegistry', 'kind': 'struct', 'detail': 'session.go', 'insertText': 'CommandRegistry'},
+                <String, dynamic>{'label': 'TestPanicHuntSweepsEveryRegisteredCommand', 'kind': 'test', 'detail': 'session.go', 'insertText': 'TestPanicHuntSweepsEveryRegisteredCommand'},
+                <String, dynamic>{'label': 'fmt', 'kind': 'module', 'detail': 'std · fmt', 'insertText': 'fmt'},
+                <String, dynamic>{'label': 'context.Context', 'kind': 'interface', 'detail': 'stdlib context', 'insertText': 'context.Context'},
+              ];
         final String lp = prefix.toLowerCase();
         final List<Map<String, dynamic>> items = pool
             .where((Map<String, dynamic> it) =>
                 lp.isEmpty || (it['label'] as String).toLowerCase().contains(lp))
             .toList(growable: false);
+        items.sort((Map<String, dynamic> a, Map<String, dynamic> b) {
+          final String la = a['label'] as String;
+          final String lb = b['label'] as String;
+          final bool aExact = prefix.isNotEmpty && la.startsWith(prefix);
+          final bool bExact = prefix.isNotEmpty && lb.startsWith(prefix);
+          if (aExact != bExact) return aExact ? -1 : 1;
+          final bool aPre = lp.isNotEmpty && la.toLowerCase().startsWith(lp);
+          final bool bPre = lp.isNotEmpty && lb.toLowerCase().startsWith(lp);
+          if (aPre != bPre) return aPre ? -1 : 1;
+          return la.length.compareTo(lb.length);
+        });
         return <String, dynamic>{
           'docId': _activePreviewDoc,
           'prefix': prefix,

@@ -12,6 +12,7 @@ class CompletionPopup extends StatelessWidget {
     required this.lspAttached,
     required this.onSelect,
     required this.onDismiss,
+    this.prefix = '',
   });
 
   final List<Map<String, dynamic>> items;
@@ -20,6 +21,35 @@ class CompletionPopup extends StatelessWidget {
   final bool lspAttached;
   final ValueChanged<int> onSelect;
   final VoidCallback onDismiss;
+  final String prefix;
+
+  TextSpan _highlightedLabel(String label, bool active, MachTokens tokens) {
+    final TextStyle base = TextStyle(
+      color: tokens.textPrimary,
+      fontSize: 12,
+      fontFamily: 'monospace',
+      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+    );
+    if (prefix.isEmpty) {
+      return TextSpan(text: label, style: base);
+    }
+    final int idx = label.toLowerCase().indexOf(prefix.toLowerCase());
+    if (idx < 0) {
+      return TextSpan(text: label, style: base);
+    }
+    return TextSpan(
+      style: base,
+      children: <InlineSpan>[
+        if (idx > 0) TextSpan(text: label.substring(0, idx)),
+        TextSpan(
+          text: label.substring(idx, (idx + prefix.length).clamp(idx, label.length)),
+          style: base.copyWith(color: tokens.accent, fontWeight: FontWeight.w700),
+        ),
+        if (idx + prefix.length < label.length)
+          TextSpan(text: label.substring(idx + prefix.length)),
+      ],
+    );
+  }
 
   String _kindGlyph(String kind) {
     switch (kind) {
@@ -45,12 +75,13 @@ class CompletionPopup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final MachTokens tokens = MachTokens.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        key: const Key('mach_completion_popup'),
-        width: 340,
-        constraints: const BoxConstraints(maxHeight: 220),
+    return ExcludeFocus(
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          key: const Key('mach_completion_popup'),
+          width: 360,
+          constraints: const BoxConstraints(maxHeight: 230),
         decoration: BoxDecoration(
           color: tokens.panelBg,
           borderRadius: BorderRadius.circular(tokens.cornerRadius),
@@ -133,25 +164,45 @@ class CompletionPopup extends StatelessWidget {
                             ),
                             const SizedBox(width: 7),
                             Expanded(
-                              child: Text(
-                                label,
+                              child: Text.rich(
+                                _highlightedLabel(label, active, tokens),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontSize: 12,
-                                  fontFamily: 'monospace',
-                                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                                ),
                               ),
                             ),
                             if (detail.isNotEmpty) ...<Widget>[
                               const SizedBox(width: 6),
-                              Text(
-                                detail,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+                              Flexible(
+                                flex: 0,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 130),
+                                  child: Text(
+                                    detail,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (active) ...<Widget>[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: tokens.foldBadgeBg,
+                                  borderRadius: BorderRadius.circular(3),
+                                  border: Border.all(color: tokens.borderSubtle),
+                                ),
+                                child: Text(
+                                  'Tab',
+                                  style: TextStyle(
+                                    color: tokens.accent,
+                                    fontSize: 9.5,
+                                    fontFamily: 'monospace',
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
                             ],
                           ],
@@ -163,6 +214,7 @@ class CompletionPopup extends StatelessWidget {
               ),
           ],
         ),
+      ),
       ),
     );
   }
