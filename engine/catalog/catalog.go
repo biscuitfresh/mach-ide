@@ -42,6 +42,7 @@ func Items() []Item {
 		{ID: "doc.list", Menu: "File", MenuPath: []string{"File", "List Open Tabs"}, Label: "List Open Tabs", ExpectedReach: ReachEngine},
 		{ID: "doc.close", Menu: "File", MenuPath: []string{"File", "Close Editor Tab"}, Label: "Close Editor Tab", DefaultShortcut: "Ctrl+F4", ExpectedReach: ReachEngine},
 		{ID: "doc.save", Menu: "File", MenuPath: []string{"File", "Save File"}, Label: "Save File", DefaultShortcut: "Ctrl+S", ExpectedReach: ReachEngine},
+		{ID: "doc.saveAll", Menu: "File", MenuPath: []string{"File", "Save All Files"}, Label: "Save All Files", ExpectedReach: ReachEngine},
 		{ID: "workspace.listTree", Menu: "File", MenuPath: []string{"File", "Project Tree", "List Workspace Tree"}, Label: "List Workspace Tree", ExpectedReach: ReachEngine},
 		{ID: "workspace.createFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "New File or Directory…"}, Label: "New File or Directory…", ExpectedReach: ReachEngine},
 		{ID: "workspace.renameFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "Rename File or Directory…"}, Label: "Rename File or Directory…", ExpectedReach: ReachEngine},

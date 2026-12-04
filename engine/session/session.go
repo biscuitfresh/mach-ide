@@ -656,11 +656,13 @@ func NewDefaultRegistry() *CommandRegistry {
 
 	reg.Register(CommandSpec{
 		ID:          "doc.save",
-		Summary:     "Atomically save an open document through VFS, record Local History, and trigger Hot Reload if enabled",
-		ParamSchema: `{"docId": "string"}`,
+		Summary:     "Atomically save an open document through VFS, record Local History, organize/format Go imports, and trigger Hot Reload if enabled",
+		ParamSchema: `{"docId": "string", "skipFormat": "optional bool", "reason": "optional string"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
-				DocID string `json:"docId"`
+				DocID      string `json:"docId"`
+				SkipFormat bool   `json:"skipFormat"`
+				Reason     string `json:"reason"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
@@ -672,7 +674,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, ErrUnknownDoc
 			}
 			hotReloadEnabled := s.prefs.HotReloadOnSave
-			formatOnSave := s.prefs.FormatOnSave
+			formatOnSave := s.prefs.FormatOnSave && !p.SkipFormat
 			s.mu.Unlock()
 
 			formatted := false
@@ -707,7 +709,11 @@ func NewDefaultRegistry() *CommandRegistry {
 				}
 			}
 
-			rec, err := s.fsys.WriteFileAtomic(snap.Path, []byte(snap.Rope.String()), "doc.save")
+			label := strings.TrimSpace(p.Reason)
+			if label == "" || len(label) > 48 || strings.ContainsRune(label, '\x00') {
+				label = "doc.save"
+			}
+			rec, err := s.fsys.WriteFileAtomic(snap.Path, []byte(snap.Rope.String()), label)
 			if err != nil {
 				return nil, err
 			}
@@ -746,6 +752,51 @@ func NewDefaultRegistry() *CommandRegistry {
 				res["formatError"] = formatErrMsg
 			}
 			return res, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "doc.saveAll",
+		Summary:     "Save all dirty open documents atomically (used by Auto-Save on focus loss, tab close, and app exit)",
+		ParamSchema: `{"skipFormat": "optional bool", "reason": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				SkipFormat bool   `json:"skipFormat"`
+				Reason     string `json:"reason"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			autoSaveEnabled := s.prefs.AutoSave
+			dirtyIDs := make([]string, 0)
+			for id, snap := range s.docs {
+				if snap.Dirty && strings.TrimSpace(snap.Path) != "" && !strings.HasPrefix(string(id), "scratch") {
+					dirtyIDs = append(dirtyIDs, string(id))
+				}
+			}
+			s.mu.RUnlock()
+			sort.Strings(dirtyIDs)
+
+			if p.Reason == "autosave" && !autoSaveEnabled {
+				return map[string]any{"savedCount": 0, "savedIds": []string{}, "autoSaveEnabled": false}, nil
+			}
+			savedIDs := make([]string, 0, len(dirtyIDs))
+			for _, docID := range dirtyIDs {
+				payload, _ := json.Marshal(map[string]any{
+					"docId":      docID,
+					"skipFormat": p.SkipFormat,
+					"reason":     p.Reason,
+				})
+				if _, err := s.Dispatch("doc.save", payload); err == nil {
+					savedIDs = append(savedIDs, docID)
+				}
+			}
+			return map[string]any{
+				"savedCount":      len(savedIDs),
+				"savedIds":        savedIDs,
+				"autoSaveEnabled": autoSaveEnabled,
+			}, nil
 		},
 	})
 
@@ -1231,7 +1282,7 @@ func NewDefaultRegistry() *CommandRegistry {
 		Summary:     "Validate and apply updated Preferences immediately",
 		ParamSchema: `{"preferences": "Preferences"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
-			next := Preferences{FormatOnSave: true}
+			next := Preferences{FormatOnSave: true, AutoSave: true}
 			if err := decodeStrict(raw, &next); err != nil {
 				return nil, err
 			}

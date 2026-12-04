@@ -37,6 +37,11 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onAutoCompletionRefresh,
     this.onTriggerHover,
     this.onEditBreakpointCondition,
+    this.onBufferEdited,
+    this.onRenameSymbol,
+    this.onGoToLine,
+    this.onFileStructure,
+    this.onContextMenu,
     this.completionOpen = false,
     this.onCompletionMove,
     this.onCompletionAccept,
@@ -44,6 +49,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.keymapPreset = 'intellij',
     this.fontSize = 14.0,
     this.tabSize = 4,
+    this.gitLineChanges = const <int, String>{},
   });
 
   final MachEngineClient client;
@@ -58,6 +64,11 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<Offset>? onAutoCompletionRefresh;
   final ValueChanged<Offset>? onTriggerHover;
   final void Function(int line, String existingCondition)? onEditBreakpointCondition;
+  final VoidCallback? onBufferEdited;
+  final VoidCallback? onRenameSymbol;
+  final VoidCallback? onGoToLine;
+  final VoidCallback? onFileStructure;
+  final ValueChanged<Offset>? onContextMenu;
   final bool completionOpen;
   final ValueChanged<int>? onCompletionMove;
   final VoidCallback? onCompletionAccept;
@@ -65,6 +76,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final String keymapPreset;
   final double fontSize;
   final int tabSize;
+  final Map<int, String> gitLineChanges;
 
   @override
   State<InteractiveCodeEditor> createState() => _InteractiveCodeEditorState();
@@ -224,6 +236,23 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
   }
 
+  static const Set<String> _mutatingEditCommands = <String>{
+    'editor.typeText',
+    'editor.backspace',
+    'editor.deleteForward',
+    'editor.deleteWordBackward',
+    'editor.deleteWordForward',
+    'editor.newlineIndent',
+    'editor.indent',
+    'editor.toggleComment',
+    'editor.duplicateLine',
+    'editor.deleteLine',
+    'editor.moveLine',
+    'editor.format',
+    'edit.undo',
+    'edit.redo',
+  };
+
   Future<void> _dispatchAndRefresh(
     String commandId,
     Map<String, dynamic> params, {
@@ -232,6 +261,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     try {
       await widget.client.dispatchCommand(commandId, params);
       await _refreshSnapshot(ensureCaretVisible: ensureCaretVisible);
+      if (_mutatingEditCommands.contains(commandId)) {
+        widget.onBufferEdited?.call();
+      }
     } catch (err) {
       widget.onStatusMessage?.call('$commandId failed: $err');
     }
@@ -269,7 +301,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
   }
 
-  String? _charImmediatelyAfterPrimaryCaret() {
+  (String, String)? _charsAroundPrimaryCaret() {
     if (widget.snapshot.selections.length != 1) return null;
     final SelectionViewDto sel = widget.snapshot.selections.first;
     if (!sel.isCollapsed) return null;
@@ -277,8 +309,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       final int rowStart = row.byteOffsetStart;
       final int rel = sel.headOffset - rowStart;
       if (rel >= 0 && rel <= row.text.length && sel.headLine == row.lineNumber - 1) {
-        if (rel >= row.text.length) return '';
-        return row.text[rel];
+        final String prev = rel > 0 ? row.text[rel - 1] : '';
+        final String next = rel < row.text.length ? row.text[rel] : '';
+        return (prev, next);
       }
     }
     return null;
@@ -298,13 +331,59 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       '(': ')',
       '{': '}',
       '[': ']',
+      '"': '"',
+      "'": "'",
+      '`': '`',
     };
-    const Set<String> closeChars = <String>{')', '}', ']'};
+    const Set<String> closeBrackets = <String>{')', '}', ']'};
+    const Set<String> quoteChars = <String>{'"', "'", '`'};
 
-    final String? nextChar = _charImmediatelyAfterPrimaryCaret();
-    if (nextChar != null) {
-      // Skip over an immediately adjacent auto-closed delimiter when typing it.
-      if (closeChars.contains(ch) && nextChar == ch) {
+    // 1. Surround non-empty selection when typing an opening bracket or quote!
+    if (widget.snapshot.selections.length == 1 &&
+        !widget.snapshot.selections.first.isCollapsed &&
+        openToClose.containsKey(ch)) {
+      final String closer = openToClose[ch]!;
+      final SelectionViewDto origSel = widget.snapshot.selections.first;
+      try {
+        final dynamic selRes = await widget.client.dispatchCommand(
+          'editor.getSelectedText',
+          <String, dynamic>{'docId': widget.snapshot.docId},
+        );
+        final String selected = selRes is Map<String, dynamic> ? ((selRes['text'] as String?) ?? '') : '';
+        final bool lineFallback =
+            selRes is Map<String, dynamic> && (selRes['usedLineFallback'] as bool? ?? false);
+        if (selected.isNotEmpty && !lineFallback) {
+          await widget.client.dispatchCommand(
+            'editor.typeText',
+            <String, dynamic>{'docId': widget.snapshot.docId, 'text': '$ch$selected$closer'},
+          );
+          final int innerStart = origSel.lo + ch.length;
+          final int innerEnd = innerStart + selected.length;
+          await widget.client.dispatchCommand(
+            'editor.setSelections',
+            <String, dynamic>{
+              'docId': widget.snapshot.docId,
+              'selections': <Map<String, int>>[
+                <String, int>{'anchorOffset': innerStart, 'headOffset': innerEnd},
+              ],
+            },
+          );
+          await _refreshSnapshot(ensureCaretVisible: true);
+          widget.onBufferEdited?.call();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    // 2. Auto-close & skip-over on single collapsed caret.
+    final (String, String)? around = _charsAroundPrimaryCaret();
+    if (around != null) {
+      final String prevChar = around.$1;
+      final String nextChar = around.$2;
+
+      // Skip over an immediately adjacent closing bracket or matching quote.
+      if ((closeBrackets.contains(ch) || (quoteChars.contains(ch) && prevChar != '\\')) &&
+          nextChar == ch) {
         await _dispatchAndRefresh(
           'editor.moveCursor',
           <String, dynamic>{
@@ -318,9 +397,15 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         }
         return;
       }
-      // Auto-close `(`, `{`, `[` when followed by EOL, whitespace, or delimiter.
+
+      // Auto-close `(`, `{`, `[`, `"`, `'`, `` ` `` when followed by EOL, whitespace, or delimiter.
       final String? closer = openToClose[ch];
+      final bool isQuote = quoteChars.contains(ch);
+      final bool quotePrevOk = !isQuote ||
+          (prevChar.isEmpty ||
+              (!_isIdentChar(prevChar) && prevChar != '\\' && prevChar != ch));
       if (closer != null &&
+          quotePrevOk &&
           (nextChar.isEmpty ||
               nextChar == ' ' ||
               nextChar == '\t' ||
@@ -346,6 +431,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
             },
           );
           await _refreshSnapshot(ensureCaretVisible: true);
+          widget.onBufferEdited?.call();
         } catch (err) {
           widget.onStatusMessage?.call('editor.typeText failed: $err');
         }
@@ -371,6 +457,46 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       } else {
         widget.onDismissOverlays?.call();
       }
+    }
+  }
+
+  Future<void> _handleSmartBackspace({required bool ctrl}) async {
+    if (!ctrl) {
+      final (String, String)? around = _charsAroundPrimaryCaret();
+      if (around != null) {
+        const Map<String, String> emptyPairs = <String, String>{
+          '(': ')',
+          '{': '}',
+          '[': ']',
+          '"': '"',
+          "'": "'",
+          '`': '`',
+        };
+        if (emptyPairs[around.$1] == around.$2 && around.$2.isNotEmpty) {
+          try {
+            await widget.client.dispatchCommand(
+              'editor.deleteForward',
+              <String, dynamic>{'docId': widget.snapshot.docId},
+            );
+            await widget.client.dispatchCommand(
+              'editor.backspace',
+              <String, dynamic>{'docId': widget.snapshot.docId},
+            );
+            await _refreshSnapshot(ensureCaretVisible: true);
+            widget.onBufferEdited?.call();
+            return;
+          } catch (_) {}
+        }
+      }
+    }
+    await _dispatchAndRefresh(
+      ctrl ? 'editor.deleteWordBackward' : 'editor.backspace',
+      <String, dynamic>{'docId': widget.snapshot.docId},
+    );
+    if (mounted && widget.completionOpen) {
+      widget.onAutoCompletionRefresh?.call(
+        _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+      );
     }
   }
 
@@ -781,18 +907,26 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       }
     }
 
-    // Deletion: Backspace, Ctrl+Backspace, Delete, Ctrl+Delete
+    // Go to Line (Ctrl+G), File Structure (Ctrl+F12), Rename Symbol (Shift+F6 / F2 / Alt+Shift+R)
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyG && widget.onGoToLine != null) {
+      widget.onGoToLine!();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.f12 && widget.onFileStructure != null) {
+      widget.onFileStructure!();
+      return KeyEventResult.handled;
+    }
+    if (widget.onRenameSymbol != null &&
+        ((shift && !ctrl && !alt && key == LogicalKeyboardKey.f6) ||
+            (isVSCode && !ctrl && !alt && !shift && key == LogicalKeyboardKey.f2) ||
+            (isEclipse && alt && shift && !ctrl && key == LogicalKeyboardKey.keyR))) {
+      widget.onRenameSymbol!();
+      return KeyEventResult.handled;
+    }
+
+    // Deletion: Backspace (with empty-pair deletion), Ctrl+Backspace, Delete, Ctrl+Delete
     if (key == LogicalKeyboardKey.backspace) {
-      _dispatchAndRefresh(
-        ctrl ? 'editor.deleteWordBackward' : 'editor.backspace',
-        <String, dynamic>{'docId': widget.snapshot.docId},
-      ).then((_) {
-        if (mounted && widget.completionOpen) {
-          widget.onAutoCompletionRefresh?.call(
-            _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
-          );
-        }
-      });
+      _handleSmartBackspace(ctrl: ctrl);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.delete) {
@@ -1239,7 +1373,9 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                         bpLine,
                         box.breakpointConditionForLine(bpLine),
                       );
+                      return;
                     }
+                    widget.onContextMenu?.call(details.globalPosition);
                   },
                   onPanStart: _handlePanStart,
                   onPanUpdate: _handlePanUpdate,
@@ -1255,6 +1391,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     hasFocus: _focusNode.hasFocus,
                     hoveredGutter: _hoveredGutter,
                     gutterPressed: _gutterPressed,
+                    gitLineChanges: widget.gitLineChanges,
                   ),
                 ),
               ),

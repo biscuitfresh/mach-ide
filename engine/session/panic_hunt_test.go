@@ -97,6 +97,8 @@ func TestPanicHuntSweepsEveryRegisteredCommand(t *testing.T) {
 		json.RawMessage(`{"ids": []}`),
 		json.RawMessage(`{"openFiles": [{"path": "bad\u0000path.go", "line": -1, "col": -5}], "activePath": ""}`),
 		json.RawMessage(`{"activePath": "\u0000bad"}`),
+		json.RawMessage(`{"skipFormat": true, "reason": "autosave"}`),
+		json.RawMessage(`{"skipFormat": true, "reason": "\u0000evil"}`),
 	}
 
 	s := session.New(vfs.NewMemFS())

@@ -56,6 +56,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
     this.hasFocus = false,
     this.hoveredGutter,
     this.gutterPressed = false,
+    this.gitLineChanges = const <int, String>{},
   });
 
   final EditorDisplaySnapshotDto snapshot;
@@ -66,6 +67,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final bool hasFocus;
   final GutterHoverHit? hoveredGutter;
   final bool gutterPressed;
+  final Map<int, String> gitLineChanges;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -78,6 +80,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       hasFocus: hasFocus,
       hoveredGutter: hoveredGutter,
       gutterPressed: gutterPressed,
+      gitLineChanges: gitLineChanges,
     );
   }
 
@@ -94,7 +97,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..composingText = composingText
       ..hasFocus = hasFocus
       ..hoveredGutter = hoveredGutter
-      ..gutterPressed = gutterPressed;
+      ..gutterPressed = gutterPressed
+      ..gitLineChanges = gitLineChanges;
   }
 }
 
@@ -108,6 +112,7 @@ class CodeCanvasRenderBox extends RenderBox {
     bool hasFocus = false,
     GutterHoverHit? hoveredGutter,
     bool gutterPressed = false,
+    Map<int, String> gitLineChanges = const <int, String>{},
   }) {
     _snapshot = snapshot;
     _tokens = tokens;
@@ -117,6 +122,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _hasFocus = hasFocus;
     _hoveredGutter = hoveredGutter;
     _gutterPressed = gutterPressed;
+    _gitLineChanges = gitLineChanges;
     _rebuildCachedStyles();
   }
 
@@ -128,6 +134,7 @@ class CodeCanvasRenderBox extends RenderBox {
   late bool _hasFocus;
   GutterHoverHit? _hoveredGutter;
   bool _gutterPressed = false;
+  Map<int, String> _gitLineChanges = const <int, String>{};
   double? _cachedCharWidth;
 
   // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
@@ -269,6 +276,12 @@ class CodeCanvasRenderBox extends RenderBox {
   set gutterPressed(bool value) {
     if (_gutterPressed == value) return;
     _gutterPressed = value;
+    markNeedsPaint();
+  }
+
+  set gitLineChanges(Map<int, String> value) {
+    if (identical(_gitLineChanges, value)) return;
+    _gitLineChanges = value;
     markNeedsPaint();
   }
 
@@ -469,9 +482,22 @@ class CodeCanvasRenderBox extends RenderBox {
     final Paint foldBadgePaint = Paint()..color = _tokens.foldBadgeBg;
     final Paint foldExpandedPaint = Paint()..color = _tokens.textSecondary;
     final Paint foldCollapsedPaint = Paint()..color = _tokens.accent;
+    final Paint indentGuidePaint = Paint()
+      ..color = _tokens.borderSubtle.withValues(alpha: 0.45)
+      ..strokeWidth = 1.0;
+    final Paint wordOccurPaint = Paint()..color = _tokens.foldBadgeBg;
+    final Paint bracketFillPaint = Paint()..color = _tokens.selectionBg;
+    final Paint bracketStrokePaint = Paint()
+      ..color = _tokens.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
     final Paint errorPaint = Paint()
       ..color = _tokens.errorRed
       ..strokeWidth = 1.5;
+
+    // Fast O(visible rows) bracket match & caret-word occurrence detection.
+    final ((int, int), (int, int))? bracketPair = _findVisibleBracketPair();
+    final String? caretWord = _extractCaretWord();
 
     for (int i = 0; i < _snapshot.lines.length; i++) {
       final double rowTop = offset.dy + i * rowH + topPadding;
@@ -524,7 +550,62 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
+      // 2a. Subtle vertical indent guides at each leading tab stop
+      if (row.text.isNotEmpty) {
+        final int firstCu = row.text.codeUnitAt(0);
+        if (firstCu == 0x20 || firstCu == 0x09) {
+          final int leadVisCols = _leadingVisualIndentCols(row.text, _tabSize);
+          for (int gCol = _tabSize; gCol <= leadVisCols; gCol += _tabSize) {
+            final double gx = codeStartX + gCol * glyphW;
+            canvas.drawLine(Offset(gx, rowTop), Offset(gx, rowTop + rowH), indentGuidePaint);
+          }
+        }
+      }
+
+      // 2a-ii. Subtle word occurrence highlights matching the identifier under primary caret
+      if (caretWord != null && row.text.contains(caretWord)) {
+        final int wLen = caretWord.length;
+        int searchAt = 0;
+        while (searchAt <= row.text.length - wLen) {
+          final int hit = row.text.indexOf(caretWord, searchAt);
+          if (hit < 0) break;
+          final bool leftOk = hit == 0 || !_isIdentCharCode(row.text.codeUnitAt(hit - 1));
+          final bool rightOk =
+              hit + wLen == row.text.length || !_isIdentCharCode(row.text.codeUnitAt(hit + wLen));
+          if (leftOk && rightOk) {
+            final int sVis = hasTabs ? _logicalToVisualCol(row.text, hit, _tabSize) : hit;
+            final int eVis = hasTabs ? _logicalToVisualCol(row.text, hit + wLen, _tabSize) : (hit + wLen);
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(codeStartX + sVis * glyphW, rowTop + 1.0, (eVis - sVis) * glyphW, rowH - 2.0),
+                const Radius.circular(2.5),
+              ),
+              wordOccurPaint,
+            );
+          }
+          searchAt = hit + wLen;
+        }
+      }
+
+      // 2a-iii. Matching bracket highlight boxes for `( )`, `{ }`, `[ ]`
+      if (bracketPair != null) {
+        final (int, int) p1 = bracketPair.$1;
+        final (int, int) p2 = bracketPair.$2;
+        for (final (int, int) bp in <(int, int)>[p1, p2]) {
+          if (bp.$1 == i && bp.$2 >= 0 && bp.$2 < row.text.length) {
+            final int bVis = hasTabs ? _logicalToVisualCol(row.text, bp.$2, _tabSize) : bp.$2;
+            final RRect br = RRect.fromRectAndRadius(
+              Rect.fromLTWH(codeStartX + bVis * glyphW, rowTop + 1.0, glyphW, rowH - 2.0),
+              const Radius.circular(2.0),
+            );
+            canvas.drawRRect(br, bracketFillPaint);
+            canvas.drawRRect(br, bracketStrokePaint);
+          }
+        }
+      }
+
       // 2b. Coverage gutter stripe (`covered` -> runGreen, `uncovered` -> errorRed)
+      //     or Git gutter change bar (`added` -> runGreen, `modified` -> accent, `deleted` -> errorRed)
       if (row.coverage.isNotEmpty && row.wrapSegment == 0) {
         final Color covColor =
             row.coverage == 'covered' ? _tokens.runGreen : _tokens.errorRed;
@@ -532,6 +613,17 @@ class CodeCanvasRenderBox extends RenderBox {
           Rect.fromLTWH(offset.dx + 1.0, rowTop + 1.0, 3.0, rowH - 2.0),
           Paint()..color = covColor,
         );
+      } else if (_gitLineChanges.isNotEmpty && row.wrapSegment == 0) {
+        final String? gitKind = _gitLineChanges[row.lineNumber];
+        if (gitKind != null) {
+          final Color gColor = gitKind == 'added'
+              ? _tokens.runGreen
+              : (gitKind == 'deleted' ? _tokens.errorRed : _tokens.accent);
+          canvas.drawRect(
+            Rect.fromLTWH(offset.dx + gutterWidth - 3.0, rowTop + 1.0, 2.5, rowH - 2.0),
+            Paint()..color = gColor,
+          );
+        }
       }
 
       // 3. Breakpoint dot in left gutter margin (with subtle hover ghost/ring)
@@ -909,6 +1001,129 @@ class CodeCanvasRenderBox extends RenderBox {
       }
     }
     return (sb.toString(), col);
+  }
+
+  static int _leadingVisualIndentCols(String s, int tabSize) {
+    int col = 0;
+    for (int i = 0; i < s.length; i++) {
+      final int cu = s.codeUnitAt(i);
+      if (cu == 0x20) {
+        col += 1;
+      } else if (cu == 0x09) {
+        col += tabSize - (col % tabSize);
+      } else {
+        break;
+      }
+    }
+    return col;
+  }
+
+  static bool _isIdentCharCode(int cu) {
+    return (cu >= 0x30 && cu <= 0x39) ||
+        (cu >= 0x41 && cu <= 0x5A) ||
+        (cu >= 0x61 && cu <= 0x7A) ||
+        cu == 0x5F;
+  }
+
+  String? _extractCaretWord() {
+    if (_snapshot.selections.length != 1) return null;
+    final SelectionViewDto sel = _snapshot.selections.first;
+    if (!sel.isCollapsed) return null;
+    for (final DisplayLineDto row in _snapshot.lines) {
+      if (row.lineNumber - 1 != sel.headLine) continue;
+      final int rel = sel.headOffset - row.byteOffsetStart;
+      if (rel < 0 || rel > row.text.length) continue;
+      int idx = rel;
+      if (idx == row.text.length && idx > 0) idx--;
+      if (idx < 0 || idx >= row.text.length) return null;
+      if (!_isIdentCharCode(row.text.codeUnitAt(idx))) {
+        if (idx > 0 && _isIdentCharCode(row.text.codeUnitAt(idx - 1))) {
+          idx--;
+        } else {
+          return null;
+        }
+      }
+      int lo = idx;
+      int hi = idx + 1;
+      while (lo > 0 && _isIdentCharCode(row.text.codeUnitAt(lo - 1))) {
+        lo--;
+      }
+      while (hi < row.text.length && _isIdentCharCode(row.text.codeUnitAt(hi))) {
+        hi++;
+      }
+      final String word = row.text.substring(lo, hi);
+      return word.length >= 2 ? word : null;
+    }
+    return null;
+  }
+
+  ((int, int), (int, int))? _findVisibleBracketPair() {
+    if (_snapshot.selections.length != 1 || !_snapshot.selections.first.isCollapsed) return null;
+    final SelectionViewDto sel = _snapshot.selections.first;
+    int anchorRow = -1;
+    int anchorCol = -1;
+    int bracketCu = 0;
+
+    for (int i = 0; i < _snapshot.lines.length; i++) {
+      final DisplayLineDto row = _snapshot.lines[i];
+      if (row.lineNumber - 1 != sel.headLine) continue;
+      final int rel = sel.headOffset - row.byteOffsetStart;
+      if (rel < 0 || rel > row.text.length) continue;
+      for (final int cand in <int>[rel, rel - 1]) {
+        if (cand >= 0 && cand < row.text.length) {
+          final int cu = row.text.codeUnitAt(cand);
+          if (cu == 0x28 || cu == 0x29 || cu == 0x7B || cu == 0x7D || cu == 0x5B || cu == 0x5D) {
+            anchorRow = i;
+            anchorCol = cand;
+            bracketCu = cu;
+            break;
+          }
+        }
+      }
+      break;
+    }
+    if (anchorRow < 0) return null;
+
+    final bool forward = bracketCu == 0x28 || bracketCu == 0x7B || bracketCu == 0x5B;
+    final int matchCu = bracketCu == 0x28
+        ? 0x29
+        : (bracketCu == 0x29
+            ? 0x28
+            : (bracketCu == 0x7B
+                ? 0x7D
+                : (bracketCu == 0x7D ? 0x7B : (bracketCu == 0x5B ? 0x5D : 0x5B))));
+
+    int depth = 0;
+    if (forward) {
+      for (int r = anchorRow; r < _snapshot.lines.length; r++) {
+        final String txt = _snapshot.lines[r].text;
+        final int startC = r == anchorRow ? anchorCol : 0;
+        for (int c = startC; c < txt.length; c++) {
+          final int cu = txt.codeUnitAt(c);
+          if (cu == bracketCu) {
+            depth++;
+          } else if (cu == matchCu) {
+            depth--;
+            if (depth == 0) return ((anchorRow, anchorCol), (r, c));
+          }
+        }
+      }
+    } else {
+      for (int r = anchorRow; r >= 0; r--) {
+        final String txt = _snapshot.lines[r].text;
+        final int startC = r == anchorRow ? anchorCol : txt.length - 1;
+        for (int c = startC; c >= 0; c--) {
+          final int cu = txt.codeUnitAt(c);
+          if (cu == bracketCu) {
+            depth++;
+          } else if (cu == matchCu) {
+            depth--;
+            if (depth == 0) return ((r, c), (anchorRow, anchorCol));
+          }
+        }
+      }
+    }
+    return null;
   }
 
   static bool _isAscii(String s) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,7 +14,9 @@ import '../theme/mach_tokens.dart';
 import 'dock_splitter.dart';
 import 'find_in_files_dialog.dart';
 import 'folder_picker_dialog.dart';
+import 'ide_navigation_dialogs.dart';
 import 'keymap_dialog.dart';
+import 'local_history_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
 import 'run_configs_dialog.dart';
@@ -57,7 +60,7 @@ class MachShell extends StatefulWidget {
   State<MachShell> createState() => MachShellState();
 }
 
-class MachShellState extends State<MachShell> {
+class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   DockLayoutDto _layout = const DockLayoutDto();
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
@@ -98,10 +101,17 @@ class MachShellState extends State<MachShell> {
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
+  bool _autoSaveEnabled = true;
+  Timer? _autoSaveTimer;
   double _editorFontSize = 14.0;
   int _tabSize = 4;
   bool _restoringTabs = false;
   String? _activeWorkspaceDir;
+  final List<String> _closedTabPaths = <String>[];
+  final List<(String, int, int)> _navBackStack = <(String, int, int)>[];
+  final List<(String, int, int)> _navForwardStack = <(String, int, int)>[];
+  bool _navigatingHistory = false;
+  Map<int, String> _gitLineChanges = const <int, String>{};
 
   // M13: Multi-tab editor strip, recursive collapsible Project file tree, and inline Find/Replace.
   final List<Map<String, dynamic>> _openTabs = <Map<String, dynamic>>[];
@@ -290,6 +300,7 @@ class MachShellState extends State<MachShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeSnapshot = widget.initialSnapshot;
     _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
@@ -304,7 +315,22 @@ class MachShellState extends State<MachShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      if (_autoSaveEnabled) {
+        _autoSaveAll(skipFormat: true, reason: 'autosave');
+      }
+      _persistWorkspaceTabs();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoSaveTimer?.cancel();
     _logPollTimer?.cancel();
     _terminalPollTimer?.cancel();
     _terminalInputController.dispose();
@@ -313,6 +339,158 @@ class MachShellState extends State<MachShell> {
     _replaceController.dispose();
     _findFocusNode.dispose();
     super.dispose();
+  }
+
+  void _scheduleIdleAutoSave() {
+    if (!_autoSaveEnabled) return;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted || !_autoSaveEnabled || !_activeSnapshot.dirty) return;
+      _autoSaveActiveDoc(skipFormat: true, reason: 'autosave');
+    });
+  }
+
+  Future<void> _autoSaveActiveDoc({bool skipFormat = true, String reason = 'autosave'}) async {
+    if (!_autoSaveEnabled || !_activeSnapshot.dirty) return;
+    final String docId = _activeSnapshot.docId;
+    if (docId.isEmpty || docId.startsWith('scratch')) return;
+    try {
+      await widget.client.dispatchCommand(
+        'doc.save',
+        <String, dynamic>{
+          'docId': docId,
+          'skipFormat': skipFormat,
+          'reason': reason,
+        },
+      );
+      if (mounted && _activeSnapshot.docId == docId) {
+        await _refreshActiveSnapshot();
+        await _refreshGitGutterForActiveDoc();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _autoSaveAll({bool skipFormat = true, String reason = 'autosave'}) async {
+    if (!_autoSaveEnabled) return;
+    try {
+      await widget.client.dispatchCommand(
+        'doc.saveAll',
+        <String, dynamic>{'skipFormat': skipFormat, 'reason': reason},
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _refreshGitGutterForActiveDoc() async {
+    final String path = _activeSnapshot.path;
+    if (path.isEmpty) return;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.diff',
+        <String, dynamic>{'path': path},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final List<dynamic> hunks = raw['hunks'] as List<dynamic>? ?? const <dynamic>[];
+      final Map<int, String> next = <int, String>{};
+      final RegExp hdrRe = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@');
+      for (final dynamic h in hunks) {
+        if (h is! Map<String, dynamic>) continue;
+        final String patch = (h['patchText'] as String?) ?? '';
+        int curNew = 0;
+        bool sawMinusInBlock = false;
+        for (final String ln in patch.split('\n')) {
+          final RegExpMatch? m = hdrRe.firstMatch(ln);
+          if (m != null) {
+            curNew = int.tryParse(m.group(3) ?? '1') ?? 1;
+            sawMinusInBlock = false;
+            continue;
+          }
+          if (curNew <= 0) continue;
+          if (ln.startsWith('-') && !ln.startsWith('---')) {
+            sawMinusInBlock = true;
+            next.putIfAbsent(curNew, () => 'deleted');
+          } else if (ln.startsWith('+') && !ln.startsWith('+++')) {
+            next[curNew] = sawMinusInBlock ? 'modified' : 'added';
+            curNew++;
+          } else if (ln.startsWith(' ')) {
+            sawMinusInBlock = false;
+            curNew++;
+          }
+        }
+      }
+      if (mounted && _activeSnapshot.path == path) {
+        setState(() => _gitLineChanges = next);
+      }
+    } catch (_) {}
+  }
+
+  void _recordNavLocation() {
+    if (_navigatingHistory) return;
+    final String p = _activeSnapshot.path;
+    if (p.isEmpty) return;
+    final int line1 = _activeSnapshot.activeLine + 1;
+    final int col1 = (_activeSnapshot.selections.isNotEmpty
+            ? _activeSnapshot.selections.first.headCol
+            : 0) +
+        1;
+    final (String, int, int) cur = (p, line1, col1);
+    if (_navBackStack.isNotEmpty && _navBackStack.last == cur) return;
+    _navBackStack.add(cur);
+    if (_navBackStack.length > 60) {
+      _navBackStack.removeAt(0);
+    }
+    _navForwardStack.clear();
+  }
+
+  Future<void> _navigateBack() async {
+    if (_navBackStack.isEmpty) return;
+    final (String, int, int) target = _navBackStack.removeLast();
+    final String curPath = _activeSnapshot.path;
+    if (curPath.isNotEmpty) {
+      _navForwardStack.add((
+        curPath,
+        _activeSnapshot.activeLine + 1,
+        (_activeSnapshot.selections.isNotEmpty ? _activeSnapshot.selections.first.headCol : 0) + 1,
+      ));
+    }
+    _navigatingHistory = true;
+    try {
+      await _jumpToProblem(<String, dynamic>{
+        'path': target.$1,
+        'line': target.$2,
+        'col': target.$3,
+      });
+    } finally {
+      _navigatingHistory = false;
+    }
+  }
+
+  Future<void> _navigateForward() async {
+    if (_navForwardStack.isEmpty) return;
+    final (String, int, int) target = _navForwardStack.removeLast();
+    final String curPath = _activeSnapshot.path;
+    if (curPath.isNotEmpty) {
+      _navBackStack.add((
+        curPath,
+        _activeSnapshot.activeLine + 1,
+        (_activeSnapshot.selections.isNotEmpty ? _activeSnapshot.selections.first.headCol : 0) + 1,
+      ));
+    }
+    _navigatingHistory = true;
+    try {
+      await _jumpToProblem(<String, dynamic>{
+        'path': target.$1,
+        'line': target.$2,
+        'col': target.$3,
+      });
+    } finally {
+      _navigatingHistory = false;
+    }
+  }
+
+  Future<void> _reopenClosedTab() async {
+    if (_closedTabPaths.isEmpty) return;
+    final String path = _closedTabPaths.removeLast();
+    await _openWorkspaceFile(path);
   }
 
   Future<void> _loadKeymapAndJobs() async {
@@ -409,6 +587,7 @@ class MachShellState extends State<MachShell> {
     final int? edFont = (prefs['editorFontSize'] as num?)?.toInt();
     final int? tabSz = (prefs['tabSize'] as num?)?.toInt();
     final int? sw = (prefs['softWrapColumn'] as num?)?.toInt();
+    final bool? autoSave = prefs['autoSave'] as bool?;
     final bool? vim = prefs['vimMode'] as bool?;
     final String? locale = prefs['locale'] as String?;
 
@@ -422,6 +601,9 @@ class MachShellState extends State<MachShell> {
         }
         if (sw != null) {
           _softWrapEnabled = sw > 0;
+        }
+        if (autoSave != null) {
+          _autoSaveEnabled = autoSave;
         }
         if (vim != null) {
           _vimEnabled = vim;
@@ -1192,6 +1374,10 @@ class MachShellState extends State<MachShell> {
 
   Future<void> _switchToTab(String docId) async {
     if (docId == _activeSnapshot.docId) return;
+    _recordNavLocation();
+    if (_autoSaveEnabled && _activeSnapshot.dirty) {
+      await _autoSaveActiveDoc(skipFormat: true, reason: 'autosave');
+    }
     try {
       final dynamic snapRaw = await widget.client.dispatchCommand(
         'editor.displaySnapshot',
@@ -1208,6 +1394,7 @@ class MachShellState extends State<MachShell> {
           await _runFindInDoc(jumpToMatch: false);
         }
         await _persistWorkspaceTabs();
+        await _refreshGitGutterForActiveDoc();
       }
     } catch (err) {
       if (mounted) {
@@ -1218,9 +1405,23 @@ class MachShellState extends State<MachShell> {
 
   Future<void> _closeTab(String docId) async {
     try {
+      // Auto-save dirty document before closing the tab (records Local History snapshot!).
+      if (_autoSaveEnabled && _activeSnapshot.docId == docId && _activeSnapshot.dirty) {
+        await _autoSaveActiveDoc(skipFormat: true, reason: 'tab.close');
+      }
+      final int idx = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == docId);
+      final String closedPath = idx >= 0
+          ? ((_openTabs[idx]['path'] as String?) ?? docId)
+          : docId;
       await widget.client.dispatchCommand('doc.close', <String, dynamic>{'docId': docId});
       if (!mounted) return;
-      final int idx = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == docId);
+      if (closedPath.isNotEmpty) {
+        _closedTabPaths.remove(closedPath);
+        _closedTabPaths.add(closedPath);
+        if (_closedTabPaths.length > 25) {
+          _closedTabPaths.removeAt(0);
+        }
+      }
       setState(() {
         if (idx >= 0) {
           _openTabs.removeAt(idx);
@@ -1515,6 +1716,12 @@ class MachShellState extends State<MachShell> {
   }
 
   Future<void> _openWorkspaceFile(String path, {bool persistTabs = true}) async {
+    if (path != _activeSnapshot.path) {
+      _recordNavLocation();
+      if (_autoSaveEnabled && _activeSnapshot.dirty && persistTabs) {
+        await _autoSaveActiveDoc(skipFormat: true, reason: 'autosave');
+      }
+    }
     try {
       await widget.client.dispatchCommand('doc.open', <String, dynamic>{'path': path});
       final dynamic snapRaw = await widget.client.dispatchCommand(
@@ -1531,6 +1738,7 @@ class MachShellState extends State<MachShell> {
         if (persistTabs) {
           await _persistWorkspaceTabs();
         }
+        await _refreshGitGutterForActiveDoc();
       }
     } catch (err) {
       if (mounted) {
@@ -1757,6 +1965,286 @@ class MachShellState extends State<MachShell> {
     }
   }
 
+  Future<void> _openLocalHistoryDialog([String? explicitPath]) async {
+    final String targetPath =
+        (explicitPath != null && explicitPath.isNotEmpty) ? explicitPath : _activeSnapshot.path;
+    if (targetPath.isEmpty) return;
+    final bool? restored = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => LocalHistoryDialog(
+        client: widget.client,
+        filePath: targetPath,
+      ),
+    );
+    if (restored == true && mounted) {
+      await _refreshActiveSnapshot();
+      await _refreshGitGutterForActiveDoc();
+      setState(() => _statusMessage = 'Restored Local History snapshot for $targetPath');
+    }
+  }
+
+  Future<void> _openGoToLineDialog() async {
+    final (int, int)? target = await showDialog<(int, int)>(
+      context: context,
+      builder: (BuildContext ctx) => GoToLineDialog(
+        currentLine1: _activeSnapshot.activeLine + 1,
+        totalLines: _activeSnapshot.totalLines < 1 ? 1 : _activeSnapshot.totalLines,
+      ),
+    );
+    if (target == null || !mounted) return;
+    _recordNavLocation();
+    await _jumpToProblem(<String, dynamic>{
+      'path': _activeSnapshot.path,
+      'line': target.$1,
+      'col': target.$2,
+    });
+  }
+
+  List<FileSymbolEntry> _activeFileOutlineSymbols() {
+    final List<String> lines = _activeSnapshot.lines
+        .where((DisplayLineDto row) => row.wrapSegment == 0)
+        .map((DisplayLineDto row) => row.text)
+        .toList(growable: false);
+    final int baseOffset =
+        _activeSnapshot.lines.isNotEmpty ? _activeSnapshot.lines.first.lineNumber - 1 : 0;
+    final List<FileSymbolEntry> raw = extractOutlineSymbols(lines);
+    if (baseOffset <= 0) return raw;
+    return raw
+        .map(
+          (FileSymbolEntry s) => FileSymbolEntry(
+            name: s.name,
+            kind: s.kind,
+            line1: s.line1 + baseOffset,
+            signature: s.signature,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> _openFileStructureDialog() async {
+    final List<FileSymbolEntry> symbols = _activeFileOutlineSymbols();
+    final String fileName = _activeSnapshot.path.split('/').last;
+    final FileSymbolEntry? chosen = await showDialog<FileSymbolEntry>(
+      context: context,
+      builder: (BuildContext ctx) => FileStructureDialog(
+        fileName: fileName,
+        symbols: symbols,
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    _recordNavLocation();
+    await _jumpToProblem(<String, dynamic>{
+      'path': _activeSnapshot.path,
+      'line': chosen.line1,
+      'col': 1,
+    });
+  }
+
+  String _wordUnderPrimaryCaret() {
+    if (_activeSnapshot.selections.isEmpty) return '';
+    final SelectionViewDto sel = _activeSnapshot.selections.first;
+    for (final DisplayLineDto row in _activeSnapshot.lines) {
+      if (row.lineNumber - 1 != sel.headLine) continue;
+      final int rel = (sel.headOffset - row.byteOffsetStart).clamp(0, row.text.length);
+      int idx = rel == row.text.length && rel > 0 ? rel - 1 : rel;
+      if (idx < 0 || idx >= row.text.length) return '';
+      bool isW(int c) =>
+          (c >= 0x30 && c <= 0x39) ||
+          (c >= 0x41 && c <= 0x5A) ||
+          (c >= 0x61 && c <= 0x7A) ||
+          c == 0x5F;
+      if (!isW(row.text.codeUnitAt(idx))) {
+        if (idx > 0 && isW(row.text.codeUnitAt(idx - 1))) {
+          idx--;
+        } else {
+          return '';
+        }
+      }
+      int lo = idx;
+      int hi = idx + 1;
+      while (lo > 0 && isW(row.text.codeUnitAt(lo - 1))) {
+        lo--;
+      }
+      while (hi < row.text.length && isW(row.text.codeUnitAt(hi))) {
+        hi++;
+      }
+      return row.text.substring(lo, hi);
+    }
+    return '';
+  }
+
+  Future<void> _openRenameSymbolDialog() async {
+    final int line0 = _activeSnapshot.activeLine;
+    final int col0 =
+        _activeSnapshot.selections.isNotEmpty ? _activeSnapshot.selections.first.headCol : 0;
+    final dynamic res = await showDialog<dynamic>(
+      context: context,
+      builder: (BuildContext ctx) => RenameSymbolDialog(
+        client: widget.client,
+        docId: _activeSnapshot.docId,
+        line: line0,
+        col: col0,
+        initialName: _wordUnderPrimaryCaret(),
+      ),
+    );
+    if (res != null && mounted) {
+      await _refreshActiveSnapshot();
+      setState(() => _statusMessage = 'Renamed symbol across workspace (Ctrl+Z to undo)');
+    }
+  }
+
+  Future<void> _showEditorContextMenu(Offset globalPos) async {
+    final MachTokens tokens = MachTokens.of(context);
+    final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final String? action = await showMenu<String>(
+      context: context,
+      color: tokens.panelBg,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          value: 'declaration',
+          child: Text('Go to Declaration (Ctrl+B)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'rename',
+          child: Text('Rename Symbol… (Shift+F6)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'contextActions',
+          child: Text('Quick Fixes & Intentions (Alt+Enter)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'format',
+          child: Text('Format & Organize Imports (Ctrl+Alt+L)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          value: 'structure',
+          child: Text('File Structure… (Ctrl+F12)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'gotoLine',
+          child: Text('Go to Line… (Ctrl+G)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'localHistory',
+          child: Text('Show Local History…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'declaration':
+        final int col =
+            _activeSnapshot.selections.isNotEmpty ? _activeSnapshot.selections.first.headCol : 0;
+        await _invokeCommand('navigate.goToDeclaration', <String, dynamic>{
+          'docId': _activeSnapshot.docId,
+          'line': _activeSnapshot.activeLine,
+          'col': col,
+        });
+      case 'rename':
+        await _openRenameSymbolDialog();
+      case 'contextActions':
+        await _openContextActionsDialog();
+      case 'format':
+        await widget.client.dispatchCommand(
+          'editor.format',
+          <String, dynamic>{'docId': _activeSnapshot.docId},
+        );
+        await _refreshActiveSnapshot();
+      case 'structure':
+        await _openFileStructureDialog();
+      case 'gotoLine':
+        await _openGoToLineDialog();
+      case 'localHistory':
+        await _openLocalHistoryDialog();
+    }
+  }
+
+  Future<void> _showTreeEntryContextMenu(Offset globalPos, Map<String, dynamic> entry) async {
+    final MachTokens tokens = MachTokens.of(context);
+    final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final String name = (entry['name'] as String?) ?? '';
+    final String relPath = (entry['relPath'] as String?) ?? '';
+    final String fullPath = (entry['path'] as String?) ?? relPath;
+    final bool isDir = (entry['isDir'] as bool?) ?? false;
+    setState(() => _selectedTreePath = relPath);
+
+    final String? action = await showMenu<String>(
+      context: context,
+      color: tokens.panelBg,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        if (!isDir)
+          PopupMenuItem<String>(
+            value: 'open',
+            child: Text('Open $name', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+          ),
+        if (!isDir && _isRunnableSidebarFile(name))
+          PopupMenuItem<String>(
+            value: 'run',
+            child: Text('Run $name', style: TextStyle(color: tokens.runGreen, fontSize: 12)),
+          ),
+        PopupMenuItem<String>(
+          value: 'newFile',
+          child: Text('New File…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'newDir',
+          child: Text('New Folder…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          value: 'rename',
+          child: Text('Rename…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'delete',
+          child: Text('Delete', style: TextStyle(color: tokens.errorRed, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'copyPath',
+          child: Text('Copy Path', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        if (!isDir)
+          PopupMenuItem<String>(
+            value: 'history',
+            child: Text('Show Local History…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+          ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'open':
+        await _openWorkspaceFile(fullPath);
+      case 'run':
+        await _runProjectSidebarFile(fullPath, name);
+      case 'newFile':
+        await _promptCreateFile(isDir: false);
+      case 'newDir':
+        await _promptCreateFile(isDir: true);
+      case 'rename':
+        await _promptRenameSelectedTreeEntry();
+      case 'delete':
+        await _deleteSelectedTreeEntry();
+      case 'copyPath':
+        await Clipboard.setData(ClipboardData(text: fullPath));
+        if (mounted) {
+          setState(() => _statusMessage = 'Copied path: $fullPath');
+        }
+      case 'history':
+        await _openLocalHistoryDialog(fullPath);
+    }
+  }
+
   Future<void> _invokeCommand(String commandId, [Map<String, dynamic>? params]) async {
     switch (commandId) {
       case 'workspace.createProject':
@@ -1780,6 +2268,18 @@ class MachShellState extends State<MachShell> {
       case 'prefs.set':
         if (params == null) {
           await _openSettingsDialog();
+          return;
+        }
+        break;
+      case 'vcs.localHistory':
+        if (params == null) {
+          await _openLocalHistoryDialog();
+          return;
+        }
+        break;
+      case 'refactor.rename':
+        if (params == null) {
+          await _openRenameSymbolDialog();
           return;
         }
         break;
@@ -1971,6 +2471,13 @@ class MachShellState extends State<MachShell> {
             _openFindBar(replace: true),
         const SingleActivator(LogicalKeyboardKey.f4, control: true): () =>
             _closeTab(_activeSnapshot.docId),
+        const SingleActivator(LogicalKeyboardKey.keyT, control: true, shift: true):
+            _reopenClosedTab,
+        const SingleActivator(LogicalKeyboardKey.keyG, control: true): _openGoToLineDialog,
+        const SingleActivator(LogicalKeyboardKey.f12, control: true): _openFileStructureDialog,
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): _navigateBack,
+        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): _navigateForward,
+        const SingleActivator(LogicalKeyboardKey.f6, shift: true): _openRenameSymbolDialog,
         const SingleActivator(LogicalKeyboardKey.tab, control: true): _cycleNextTab,
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             _triggerCompletion(const Offset(110, 44)),
@@ -2033,6 +2540,7 @@ class MachShellState extends State<MachShell> {
                               child: Column(
                                 children: <Widget>[
                                   _buildEditorTabs(tokens),
+                                  _buildBreadcrumbBar(tokens),
                                   if (_showFindBar)
                                     FindReplaceBar(
                                       findController: _findController,
@@ -2361,6 +2869,11 @@ class MachShellState extends State<MachShell> {
             onAutoCompletionRefresh: (Offset anchor) => _triggerCompletion(anchor, auto: true),
             onTriggerHover: _triggerHover,
             onEditBreakpointCondition: _editBreakpointCondition,
+            onBufferEdited: _scheduleIdleAutoSave,
+            onRenameSymbol: _openRenameSymbolDialog,
+            onGoToLine: _openGoToLineDialog,
+            onFileStructure: _openFileStructureDialog,
+            onContextMenu: _showEditorContextMenu,
             completionOpen: _completionOpen,
             onCompletionMove: _moveCompletionSelection,
             onCompletionAccept: _acceptCompletion,
@@ -2368,6 +2881,7 @@ class MachShellState extends State<MachShell> {
             keymapPreset: _keymapProfile?.preset ?? 'intellij',
             fontSize: _editorFontSize,
             tabSize: _tabSize,
+            gitLineChanges: _gitLineChanges,
           ),
         ),
       );
@@ -2850,82 +3364,206 @@ class MachShellState extends State<MachShell> {
                 final bool expanded = isDir && _expandedDirs.contains(relPath);
                 final bool isOpen = !isDir && (_activeSnapshot.path == fullPath || _activeSnapshot.path.endsWith('/$relPath') || _activeSnapshot.path == relPath);
                 final bool isSelected = _selectedTreePath == relPath;
-                return InkWell(
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                  onTap: () {
-                    setState(() => _selectedTreePath = relPath);
-                    if (isDir) {
-                      setState(() {
-                        if (expanded) {
-                          _expandedDirs.remove(relPath);
-                        } else {
-                          _expandedDirs.add(relPath);
-                        }
-                      });
-                    } else {
-                      _openWorkspaceFile(fullPath);
-                    }
-                  },
-                  child: Container(
-                    padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
-                    decoration: BoxDecoration(
-                      color: isOpen
-                          ? tokens.activeLineBg
-                          : (isSelected ? tokens.selectionBg : Colors.transparent),
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        if (isDir)
+                return GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onSecondaryTapDown: (TapDownDetails details) =>
+                      _showTreeEntryContextMenu(details.globalPosition, entry),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    onTap: () {
+                      setState(() => _selectedTreePath = relPath);
+                      if (isDir) {
+                        setState(() {
+                          if (expanded) {
+                            _expandedDirs.remove(relPath);
+                          } else {
+                            _expandedDirs.add(relPath);
+                          }
+                        });
+                      } else {
+                        _openWorkspaceFile(fullPath);
+                      }
+                    },
+                    child: Container(
+                      padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
+                      decoration: BoxDecoration(
+                        color: isOpen
+                            ? tokens.activeLineBg
+                            : (isSelected ? tokens.selectionBg : Colors.transparent),
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          if (isDir)
+                            Icon(
+                              expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                              size: 14,
+                              color: tokens.textSecondary,
+                            )
+                          else
+                            const SizedBox(width: 14),
                           Icon(
-                            expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                            _treeEntryIcon(name, isDir, expanded),
                             size: 14,
-                            color: tokens.textSecondary,
-                          )
-                        else
-                          const SizedBox(width: 14),
-                        Icon(
-                          _treeEntryIcon(name, isDir, expanded),
-                          size: 14,
-                          color: isDir
-                              ? tokens.accent
-                              : (isOpen ? tokens.textPrimary : tokens.textSecondary),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 11.5,
-                              fontWeight: isOpen ? FontWeight.w600 : FontWeight.w400,
-                            ),
+                            color: isDir
+                                ? tokens.accent
+                                : (isOpen ? tokens.textPrimary : tokens.textSecondary),
                           ),
-                        ),
-                        if (!isDir && _isRunnableSidebarFile(name))
-                          Tooltip(
-                            message: 'Run $name',
-                            child: InkWell(
-                              key: Key('mach_sidebar_run_$relPath'),
-                              borderRadius: BorderRadius.circular(3),
-                              onTap: () => _runProjectSidebarFile(fullPath, name),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                                child: Icon(
-                                  Icons.play_arrow,
-                                  size: 14,
-                                  color: tokens.runGreen,
-                                ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 11.5,
+                                fontWeight: isOpen ? FontWeight.w600 : FontWeight.w400,
                               ),
                             ),
                           ),
-                      ],
+                          if (!isDir && _isRunnableSidebarFile(name))
+                            Tooltip(
+                              message: 'Run $name',
+                              child: InkWell(
+                                key: Key('mach_sidebar_run_$relPath'),
+                                borderRadius: BorderRadius.circular(3),
+                                onTap: () => _runProjectSidebarFile(fullPath, name),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                                  child: Icon(
+                                    Icons.play_arrow,
+                                    size: 14,
+                                    color: tokens.runGreen,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 );
               },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBreadcrumbBar(MachTokens tokens) {
+    final String fullPath = _activeSnapshot.path;
+    final String root = _currentWorkspaceDir ?? '';
+    String rel = fullPath;
+    if (root.isNotEmpty && fullPath.startsWith(root)) {
+      rel = fullPath.substring(root.length);
+      if (rel.startsWith('/') || rel.startsWith('\\')) {
+        rel = rel.substring(1);
+      }
+    }
+    final List<String> segments =
+        rel.split(RegExp(r'[/\\]')).where((String s) => s.isNotEmpty).toList(growable: false);
+
+    // Find enclosing symbol at or above active line.
+    final int activeLine1 = _activeSnapshot.activeLine + 1;
+    FileSymbolEntry? enclosing;
+    for (final FileSymbolEntry sym in _activeFileOutlineSymbols()) {
+      if (sym.line1 <= activeLine1) {
+        enclosing = sym;
+      } else {
+        break;
+      }
+    }
+
+    return Container(
+      key: const Key('mach_breadcrumb_bar'),
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text.rich(
+                    TextSpan(
+                      children: <InlineSpan>[
+                        for (int i = 0; i < segments.length; i++) ...<InlineSpan>[
+                          if (i > 0)
+                            TextSpan(
+                              text: ' › ',
+                              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                            ),
+                          TextSpan(
+                            text: segments[i],
+                            style: TextStyle(
+                              color: i == segments.length - 1
+                                  ? tokens.textPrimary
+                                  : tokens.textSecondary,
+                              fontSize: 11,
+                              fontWeight: i == segments.length - 1
+                                  ? FontWeight.w500
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (enclosing != null) ...<Widget>[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        '›',
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: _openFileStructureDialog,
+                      borderRadius: BorderRadius.circular(3),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                        child: Text(
+                          enclosing.name,
+                          style: TextStyle(
+                            color: tokens.accent,
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'File Structure (Ctrl+F12)',
+            child: InkWell(
+              key: const Key('mach_breadcrumb_structure_btn'),
+              onTap: _openFileStructureDialog,
+              borderRadius: BorderRadius.circular(3),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Icon(Icons.account_tree_outlined, size: 13, color: tokens.textSecondary),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Local History',
+            child: InkWell(
+              key: const Key('mach_breadcrumb_history_btn'),
+              onTap: _openLocalHistoryDialog,
+              borderRadius: BorderRadius.circular(3),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Icon(Icons.history, size: 13.5, color: tokens.textSecondary),
+              ),
             ),
           ),
         ],
@@ -3012,18 +3650,25 @@ class MachShellState extends State<MachShell> {
                   ),
                 );
 
-                return DragTarget<int>(
-                  onAcceptWithDetails: (DragTargetDetails<int> d) => _reorderTab(d.data, idx),
-                  builder: (BuildContext _, List<int?> candidateData, List<dynamic> _) {
-                    return Draggable<int>(
-                      data: idx,
-                      feedback: Material(
-                        color: Colors.transparent,
-                        child: Opacity(opacity: 0.85, child: tabChip),
-                      ),
-                      child: tabChip,
-                    );
+                return Listener(
+                  onPointerDown: (PointerDownEvent ev) {
+                    if (ev.buttons == kMiddleMouseButton && _openTabs.length > 1) {
+                      _closeTab(docId);
+                    }
                   },
+                  child: DragTarget<int>(
+                    onAcceptWithDetails: (DragTargetDetails<int> d) => _reorderTab(d.data, idx),
+                    builder: (BuildContext _, List<int?> candidateData, List<dynamic> _) {
+                      return Draggable<int>(
+                        data: idx,
+                        feedback: Material(
+                          color: Colors.transparent,
+                          child: Opacity(opacity: 0.85, child: tabChip),
+                        ),
+                        child: tabChip,
+                      );
+                    },
+                  ),
                 );
               },
             ),

@@ -676,7 +676,17 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   int _previewEditorFontSize = 14;
   int _previewTabSize = 4;
   bool _previewFormatOnSave = true;
+  bool _previewAutoSave = true;
   bool _previewHotReloadOnSave = true;
+  final List<Map<String, dynamic>> _previewHistory = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'sha256': 'baseline-sha256-0001',
+      'label': 'baseline',
+      'savedAt': '2026-12-05T00:00:00Z',
+      'bytes': 312,
+      'content': _defaultSource,
+    },
+  ];
   int _previewHistoryMaxDepth = 500;
   int _previewViewportMaxLines = 80;
   Map<String, dynamic> _previewWorkspaceState = <String, dynamic>{
@@ -1732,6 +1742,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'tabSize': _previewTabSize,
           'softWrapColumn': _softWrapColumn,
           'formatOnSave': _previewFormatOnSave,
+          'autoSave': _previewAutoSave,
           'hotReloadOnSave': _previewHotReloadOnSave,
           'historyMaxDepth': _previewHistoryMaxDepth,
           'viewportMaxLines': _previewViewportMaxLines,
@@ -2127,6 +2138,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           _softWrapColumn = sw;
         }
         if (params['formatOnSave'] is bool) _previewFormatOnSave = params['formatOnSave'] as bool;
+        if (params['autoSave'] is bool) _previewAutoSave = params['autoSave'] as bool;
         if (params['hotReloadOnSave'] is bool) {
           _previewHotReloadOnSave = params['hotReloadOnSave'] as bool;
         }
@@ -2146,11 +2158,55 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'tabSize': _previewTabSize,
           'softWrapColumn': _softWrapColumn,
           'formatOnSave': _previewFormatOnSave,
+          'autoSave': _previewAutoSave,
           'hotReloadOnSave': _previewHotReloadOnSave,
           'historyMaxDepth': _previewHistoryMaxDepth,
           'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,
           'locale': _previewLocale,
+        };
+      case 'vcs.localHistory':
+        return _previewHistory
+            .map((Map<String, dynamic> e) => <String, dynamic>{
+                  'sha256': e['sha256'],
+                  'label': e['label'],
+                  'savedAt': e['savedAt'],
+                  'bytes': e['bytes'],
+                })
+            .toList(growable: false);
+      case 'vcs.localHistoryDiff':
+        final String sha = (params['sha256'] as String?) ?? '';
+        final Map<String, dynamic>? rec = _previewHistory.cast<Map<String, dynamic>?>().firstWhere(
+              (Map<String, dynamic>? e) => e?['sha256'] == sha,
+              orElse: () => null,
+            );
+        final String oldText = (rec?['content'] as String?) ?? _defaultSource;
+        final String patch = oldText == _buffer
+            ? '@@ no differences @@'
+            : '@@ -1 +1 @@\n-${oldText.split('\n').first}\n+${_buffer.split('\n').first}';
+        return <String, dynamic>{
+          'path': (params['path'] as String?) ?? _activePreviewDoc,
+          'sha256': sha,
+          'hunks': <Map<String, dynamic>>[
+            <String, dynamic>{'patchText': patch},
+          ],
+        };
+      case 'vcs.restoreHistory':
+        final String sha = (params['sha256'] as String?) ?? '';
+        final Map<String, dynamic>? rec = _previewHistory.cast<Map<String, dynamic>?>().firstWhere(
+              (Map<String, dynamic>? e) => e?['sha256'] == sha,
+              orElse: () => null,
+            );
+        if (rec != null) {
+          _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+          _buffer = (rec['content'] as String?) ?? _buffer;
+          _previewFiles[_activePreviewDoc] = _buffer;
+          _revision++;
+          _dirty = false;
+        }
+        return <String, dynamic>{
+          'path': (params['path'] as String?) ?? _activePreviewDoc,
+          'reloadedOpenDoc': true,
         };
       case 'editor.setSelections':
         final raw = params['selections'] as List<dynamic>? ?? const <dynamic>[];
@@ -2441,7 +2497,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         return <String, dynamic>{'revision': _revision};
       case 'doc.save':
         bool formatted = false;
-        if (_activePreviewDoc.endsWith('.go')) {
+        final bool skipFmt = (params['skipFormat'] as bool?) ?? false;
+        if (!skipFmt && _previewFormatOnSave && _activePreviewDoc.endsWith('.go')) {
           final String before = _buffer;
           final List<String> lines = _buffer.split('\n');
           for (int i = 0; i < lines.length; i++) {
@@ -2458,7 +2515,37 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           }
         }
         _dirty = false;
+        _previewFiles[_activePreviewDoc] = _buffer;
+        _previewHistory.add(<String, dynamic>{
+          'sha256': 'rev-${_previewHistory.length + 1}-$_revision',
+          'label': (params['reason'] as String?) ?? 'doc.save',
+          'savedAt': DateTime.now().toUtc().toIso8601String(),
+          'bytes': _buffer.length,
+          'content': _buffer,
+        });
         return <String, dynamic>{'saved': true, 'formatted': formatted, 'revision': _revision};
+      case 'doc.saveAll':
+        final String reason = (params['reason'] as String?) ?? 'doc.saveAll';
+        if (reason == 'autosave' && !_previewAutoSave) {
+          return <String, dynamic>{'savedCount': 0, 'savedIds': <String>[], 'autoSaveEnabled': false};
+        }
+        final int count = _dirty ? 1 : 0;
+        if (_dirty) {
+          _dirty = false;
+          _previewFiles[_activePreviewDoc] = _buffer;
+          _previewHistory.add(<String, dynamic>{
+            'sha256': 'rev-${_previewHistory.length + 1}-$_revision',
+            'label': reason,
+            'savedAt': DateTime.now().toUtc().toIso8601String(),
+            'bytes': _buffer.length,
+            'content': _buffer,
+          });
+        }
+        return <String, dynamic>{
+          'savedCount': count,
+          'savedIds': count > 0 ? <String>[_activePreviewDoc] : <String>[],
+          'autoSaveEnabled': _previewAutoSave,
+        };
       case 'editor.displaySnapshot':
         final String reqDoc = (params['docId'] as String?) ?? '';
         if (reqDoc.isNotEmpty && reqDoc != _activePreviewDoc && _previewFiles.containsKey(reqDoc)) {

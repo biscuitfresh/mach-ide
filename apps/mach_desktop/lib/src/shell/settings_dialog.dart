@@ -42,6 +42,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
   late int _tabSize;
   late int _softWrapColumn;
   late bool _formatOnSave;
+  late bool _autoSave;
   late bool _hotReloadOnSave;
   late int _historyMaxDepth;
   late int _viewportMaxLines;
@@ -66,6 +67,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
     final int sw = (p['softWrapColumn'] as num?)?.toInt() ?? 0;
     _softWrapColumn = sw == 0 ? 0 : sw.clamp(40, 240);
     _formatOnSave = (p['formatOnSave'] as bool?) ?? true;
+    _autoSave = (p['autoSave'] as bool?) ?? true;
     _hotReloadOnSave = (p['hotReloadOnSave'] as bool?) ?? true;
     _historyMaxDepth = ((p['historyMaxDepth'] as num?)?.toInt() ?? 500).clamp(10, 5000);
     _viewportMaxLines = ((p['viewportMaxLines'] as num?)?.toInt() ?? 80).clamp(20, 500);
@@ -89,6 +91,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
       'tabSize': _tabSize,
       'softWrapColumn': _softWrapColumn,
       'formatOnSave': _formatOnSave,
+      'autoSave': _autoSave,
       'hotReloadOnSave': _hotReloadOnSave,
       'historyMaxDepth': _historyMaxDepth,
       'viewportMaxLines': _viewportMaxLines,
@@ -378,6 +381,22 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
                 onChanged: (bool v) => setState(() => _vimMode = v),
               ),
               _sectionHeader(tokens, 'WORKFLOW & ENGINE'),
+              SwitchListTile(
+                key: const Key('mach_settings_autosave_switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: tokens.accent,
+                title: Text(
+                  'Auto-Save Files & Keep Edit History',
+                  style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+                ),
+                subtitle: Text(
+                  'Saves dirty buffers on idle pause, tab switch/close, and exit (stored in Local History)',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                ),
+                value: _autoSave,
+                onChanged: (bool v) => setState(() => _autoSave = v),
+              ),
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,

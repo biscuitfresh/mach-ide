@@ -17,6 +17,7 @@ type Preferences struct {
 	TabSize          int     `json:"tabSize"`          // 1..8 spaces
 	SoftWrapColumn   int     `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
 	FormatOnSave     bool    `json:"formatOnSave"`     // formats Go buffers with gofmt on doc.save
+	AutoSave         bool    `json:"autoSave"`         // automatically saves dirty buffers on idle, tab switch/close, and app exit
 	HotReloadOnSave  bool    `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
 	HistoryMaxDepth  int     `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
 	ViewportMaxLines int     `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
@@ -40,6 +41,7 @@ func DefaultPreferences() Preferences {
 		TabSize:          4,
 		SoftWrapColumn:   0,
 		FormatOnSave:     true,
+		AutoSave:         true,
 		HotReloadOnSave:  true,
 		HistoryMaxDepth:  500,
 		ViewportMaxLines: 80,
@@ -89,6 +91,7 @@ type AppearanceViewModel struct {
 	TabSize        int     `json:"tabSize"`
 	SoftWrapColumn int     `json:"softWrapColumn"`
 	FormatOnSave   bool    `json:"formatOnSave"`
+	AutoSave       bool    `json:"autoSave"`
 	VimMode        bool    `json:"vimMode"`
 	Locale         string  `json:"locale"`
 }
@@ -110,6 +113,7 @@ func (p Preferences) Appearance() AppearanceViewModel {
 		TabSize:        p.TabSize,
 		SoftWrapColumn: p.SoftWrapColumn,
 		FormatOnSave:   p.FormatOnSave,
+		AutoSave:       p.AutoSave,
 		VimMode:        p.VimMode,
 		Locale:         loc,
 	}
