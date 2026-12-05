@@ -1,3 +1,8 @@
+// The fake machd binds a Unix domain socket, which dart:io supports only on
+// Linux, macOS and Android.
+@TestOn('!windows')
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
