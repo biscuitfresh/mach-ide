@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -50,6 +51,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.fontSize = 14.0,
     this.tabSize = 4,
     this.gitLineChanges = const <int, String>{},
+    this.diagnosticGraceDuration = const Duration(milliseconds: 650),
   });
 
   final MachEngineClient client;
@@ -77,6 +79,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final double fontSize;
   final int tabSize;
   final Map<int, String> gitLineChanges;
+  final Duration diagnosticGraceDuration;
 
   @override
   State<InteractiveCodeEditor> createState() => _InteractiveCodeEditorState();
@@ -109,6 +112,39 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   GutterHoverHit? _hoveredGutter;
   bool _gutterPressed = false;
   MouseCursor _cursor = SystemMouseCursors.text;
+  Timer? _diagnosticGraceTimer;
+  int? _suppressedDiagnosticLine;
+  bool _editRefreshInProgress = false;
+
+  void _markTypingActivity({int? explicitLine}) {
+    final int targetLine = explicitLine ?? (widget.snapshot.activeLine + 1);
+    _diagnosticGraceTimer?.cancel();
+    if (_suppressedDiagnosticLine != targetLine) {
+      if (mounted) {
+        setState(() => _suppressedDiagnosticLine = targetLine);
+      } else {
+        _suppressedDiagnosticLine = targetLine;
+      }
+    }
+    _diagnosticGraceTimer = Timer(widget.diagnosticGraceDuration, () {
+      if (!mounted) return;
+      if (_suppressedDiagnosticLine != null) {
+        setState(() => _suppressedDiagnosticLine = null);
+      }
+    });
+  }
+
+  void _clearDiagnosticGrace() {
+    _diagnosticGraceTimer?.cancel();
+    _diagnosticGraceTimer = null;
+    if (_suppressedDiagnosticLine != null) {
+      if (mounted) {
+        setState(() => _suppressedDiagnosticLine = null);
+      } else {
+        _suppressedDiagnosticLine = null;
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -124,11 +160,19 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     if (oldWidget.snapshot.docId != widget.snapshot.docId) {
       _viewportStartLine = widget.snapshot.startLine;
       _scrollAccumPx = 0.0;
+      _clearDiagnosticGrace();
+    } else if (!_editRefreshInProgress &&
+        _suppressedDiagnosticLine != null &&
+        widget.snapshot.activeLine + 1 != _suppressedDiagnosticLine) {
+      // User navigated away from the line they were editing: reveal diagnostics right away.
+      _clearDiagnosticGrace();
     }
   }
 
   @override
   void dispose() {
+    _diagnosticGraceTimer?.cancel();
+    _diagnosticGraceTimer = null;
     _detachIme();
     _focusNode.removeListener(_handleFocusChange);
     _focusNode.dispose();
@@ -258,18 +302,33 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     Map<String, dynamic> params, {
     bool ensureCaretVisible = true,
   }) async {
+    final bool isTypingEdit = _mutatingEditCommands.contains(commandId) &&
+        commandId != 'editor.format';
+    if (isTypingEdit) {
+      _editRefreshInProgress = true;
+      _markTypingActivity();
+    }
     try {
       await widget.client.dispatchCommand(commandId, params);
       await _refreshSnapshot(ensureCaretVisible: ensureCaretVisible);
+      if (commandId == 'editor.newlineIndent') {
+        // Move grace window to the newly created line so any error on the completed line appears.
+        _markTypingActivity(explicitLine: widget.snapshot.activeLine + 1);
+      }
       if (_mutatingEditCommands.contains(commandId)) {
         widget.onBufferEdited?.call();
       }
     } catch (err) {
       widget.onStatusMessage?.call('$commandId failed: $err');
+    } finally {
+      if (isTypingEdit) {
+        _editRefreshInProgress = false;
+      }
     }
   }
 
   Future<void> _saveActiveDocument() async {
+    _clearDiagnosticGrace();
     try {
       final dynamic res = await widget.client.dispatchCommand(
         'doc.save',
@@ -286,6 +345,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   }
 
   Future<void> _formatActiveDocument() async {
+    _clearDiagnosticGrace();
     try {
       final dynamic res = await widget.client.dispatchCommand(
         'editor.format',
@@ -353,6 +413,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         final bool lineFallback =
             selRes is Map<String, dynamic> && (selRes['usedLineFallback'] as bool? ?? false);
         if (selected.isNotEmpty && !lineFallback) {
+          _markTypingActivity();
           await widget.client.dispatchCommand(
             'editor.typeText',
             <String, dynamic>{'docId': widget.snapshot.docId, 'text': '$ch$selected$closer'},
@@ -418,6 +479,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           widget.onDismissOverlays?.call();
         }
         try {
+          _markTypingActivity();
           await widget.client.dispatchCommand(
             'editor.typeText',
             <String, dynamic>{'docId': widget.snapshot.docId, 'text': '$ch$closer'},
@@ -474,6 +536,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         };
         if (emptyPairs[around.$1] == around.$2 && around.$2.isNotEmpty) {
           try {
+            _markTypingActivity();
             await widget.client.dispatchCommand(
               'editor.deleteForward',
               <String, dynamic>{'docId': widget.snapshot.docId},
@@ -1392,6 +1455,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     hoveredGutter: _hoveredGutter,
                     gutterPressed: _gutterPressed,
                     gitLineChanges: widget.gitLineChanges,
+                    suppressedDiagnosticLine: _suppressedDiagnosticLine,
                   ),
                 ),
               ),

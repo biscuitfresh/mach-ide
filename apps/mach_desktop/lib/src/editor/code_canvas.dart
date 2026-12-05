@@ -57,6 +57,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
     this.hoveredGutter,
     this.gutterPressed = false,
     this.gitLineChanges = const <int, String>{},
+    this.suppressedDiagnosticLine,
   });
 
   final EditorDisplaySnapshotDto snapshot;
@@ -68,6 +69,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final GutterHoverHit? hoveredGutter;
   final bool gutterPressed;
   final Map<int, String> gitLineChanges;
+  final int? suppressedDiagnosticLine;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -81,6 +83,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       hoveredGutter: hoveredGutter,
       gutterPressed: gutterPressed,
       gitLineChanges: gitLineChanges,
+      suppressedDiagnosticLine: suppressedDiagnosticLine,
     );
   }
 
@@ -98,7 +101,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..hasFocus = hasFocus
       ..hoveredGutter = hoveredGutter
       ..gutterPressed = gutterPressed
-      ..gitLineChanges = gitLineChanges;
+      ..gitLineChanges = gitLineChanges
+      ..suppressedDiagnosticLine = suppressedDiagnosticLine;
   }
 }
 
@@ -113,6 +117,7 @@ class CodeCanvasRenderBox extends RenderBox {
     GutterHoverHit? hoveredGutter,
     bool gutterPressed = false,
     Map<int, String> gitLineChanges = const <int, String>{},
+    int? suppressedDiagnosticLine,
   }) {
     _snapshot = snapshot;
     _tokens = tokens;
@@ -123,6 +128,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _hoveredGutter = hoveredGutter;
     _gutterPressed = gutterPressed;
     _gitLineChanges = gitLineChanges;
+    _suppressedDiagnosticLine = suppressedDiagnosticLine;
     _rebuildCachedStyles();
   }
 
@@ -135,6 +141,7 @@ class CodeCanvasRenderBox extends RenderBox {
   GutterHoverHit? _hoveredGutter;
   bool _gutterPressed = false;
   Map<int, String> _gitLineChanges = const <int, String>{};
+  int? _suppressedDiagnosticLine;
   double? _cachedCharWidth;
 
   // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
@@ -148,6 +155,20 @@ class CodeCanvasRenderBox extends RenderBox {
   late Paint _gitAddedPaint;
   late Paint _gitModifiedPaint;
   late Paint _gitDeletedPaint;
+  late Paint _canvasBgPaint;
+  late Paint _panelBgPaint;
+  late Paint _gutterBorderPaint;
+  late Paint _activeLinePaint;
+  late Paint _selectionPaint;
+  late Paint _caretPaint;
+  late Paint _foldBadgePaint;
+  late Paint _foldExpandedPaint;
+  late Paint _foldCollapsedPaint;
+  late Paint _indentGuidePaint;
+  late Paint _wordOccurPaint;
+  late Paint _bracketFillPaint;
+  late Paint _bracketStrokePaint;
+  late Paint _errorPaint;
 
   static const int _maxParagraphCacheEntries = 512;
   final LinkedHashMap<String, ui.Paragraph> _codeParaCache =
@@ -193,6 +214,29 @@ class CodeCanvasRenderBox extends RenderBox {
     _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: 0.56);
     _gitModifiedPaint = Paint()..color = _tokens.accent.withValues(alpha: 0.58);
     _gitDeletedPaint = Paint()..color = _tokens.errorRed.withValues(alpha: 0.65);
+    _canvasBgPaint = Paint()..color = _tokens.canvasBg;
+    _panelBgPaint = Paint()..color = _tokens.panelBg;
+    _gutterBorderPaint = Paint()
+      ..color = _tokens.borderSubtle
+      ..strokeWidth = 1.0;
+    _activeLinePaint = Paint()..color = _tokens.activeLineBg;
+    _selectionPaint = Paint()..color = _tokens.selectionBg;
+    _caretPaint = Paint()..color = _tokens.accent;
+    _foldBadgePaint = Paint()..color = _tokens.foldBadgeBg;
+    _foldExpandedPaint = Paint()..color = _tokens.textSecondary;
+    _foldCollapsedPaint = Paint()..color = _tokens.accent;
+    _indentGuidePaint = Paint()
+      ..color = _tokens.borderSubtle.withValues(alpha: 0.45)
+      ..strokeWidth = 1.0;
+    _wordOccurPaint = Paint()..color = _tokens.foldBadgeBg;
+    _bracketFillPaint = Paint()..color = _tokens.selectionBg;
+    _bracketStrokePaint = Paint()
+      ..color = _tokens.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    _errorPaint = Paint()
+      ..color = _tokens.errorRed
+      ..strokeWidth = 1.5;
   }
 
   void _clearParagraphCaches() {
@@ -288,6 +332,13 @@ class CodeCanvasRenderBox extends RenderBox {
   set gitLineChanges(Map<int, String> value) {
     if (identical(_gitLineChanges, value)) return;
     _gitLineChanges = value;
+    markNeedsPaint();
+  }
+
+  int? get suppressedDiagnosticLine => _suppressedDiagnosticLine;
+  set suppressedDiagnosticLine(int? value) {
+    if (_suppressedDiagnosticLine == value) return;
+    _suppressedDiagnosticLine = value;
     markNeedsPaint();
   }
 
@@ -472,20 +523,18 @@ class CodeCanvasRenderBox extends RenderBox {
     canvas.clipRect(bounds);
 
     // 1. Canvas & Gutter surfaces from theme tokens
-    canvas.drawRect(bounds, Paint()..color = _tokens.canvasBg);
+    canvas.drawRect(bounds, _canvasBgPaint);
     final Rect gutterRect = Rect.fromLTWH(
       offset.dx,
       offset.dy,
       gutterWidth,
       size.height,
     );
-    canvas.drawRect(gutterRect, Paint()..color = _tokens.panelBg);
+    canvas.drawRect(gutterRect, _panelBgPaint);
     canvas.drawLine(
       Offset(offset.dx + gutterWidth, offset.dy),
       Offset(offset.dx + gutterWidth, offset.dy + size.height),
-      Paint()
-        ..color = _tokens.borderSubtle
-        ..strokeWidth = 1.0,
+      _gutterBorderPaint,
     );
 
     final double rowH = lineHeight;
@@ -494,24 +543,17 @@ class CodeCanvasRenderBox extends RenderBox {
     final double maxCodeWidth =
         (size.width - gutterWidth - horizontalPadding * 2).clamp(40.0, 10000.0);
 
-    final Paint activeLinePaint = Paint()..color = _tokens.activeLineBg;
-    final Paint selectionPaint = Paint()..color = _tokens.selectionBg;
-    final Paint caretPaint = Paint()..color = _tokens.accent;
-    final Paint foldBadgePaint = Paint()..color = _tokens.foldBadgeBg;
-    final Paint foldExpandedPaint = Paint()..color = _tokens.textSecondary;
-    final Paint foldCollapsedPaint = Paint()..color = _tokens.accent;
-    final Paint indentGuidePaint = Paint()
-      ..color = _tokens.borderSubtle.withValues(alpha: 0.45)
-      ..strokeWidth = 1.0;
-    final Paint wordOccurPaint = Paint()..color = _tokens.foldBadgeBg;
-    final Paint bracketFillPaint = Paint()..color = _tokens.selectionBg;
-    final Paint bracketStrokePaint = Paint()
-      ..color = _tokens.accent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    final Paint errorPaint = Paint()
-      ..color = _tokens.errorRed
-      ..strokeWidth = 1.5;
+    final Paint activeLinePaint = _activeLinePaint;
+    final Paint selectionPaint = _selectionPaint;
+    final Paint caretPaint = _caretPaint;
+    final Paint foldBadgePaint = _foldBadgePaint;
+    final Paint foldExpandedPaint = _foldExpandedPaint;
+    final Paint foldCollapsedPaint = _foldCollapsedPaint;
+    final Paint indentGuidePaint = _indentGuidePaint;
+    final Paint wordOccurPaint = _wordOccurPaint;
+    final Paint bracketFillPaint = _bracketFillPaint;
+    final Paint bracketStrokePaint = _bracketStrokePaint;
+    final Paint errorPaint = _errorPaint;
 
     // Fast O(visible rows) bracket match & caret-word occurrence detection.
     final ((int, int), (int, int))? bracketPair = _findVisibleBracketPair();
@@ -794,7 +836,12 @@ class CodeCanvasRenderBox extends RenderBox {
       canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
 
       // 6b. Live diagnostic squiggle underlines (error / warning / info)
-      if (row.diagnostics.isNotEmpty) {
+      //     Suppressed briefly on the line being actively typed so unfinished
+      //     expressions do not flash red mid-keystroke.
+      final bool suppressDiagsOnRow = _suppressedDiagnosticLine != null &&
+          (row.lineNumber == _suppressedDiagnosticLine ||
+              row.lineNumber == _suppressedDiagnosticLine! + 1);
+      if (!suppressDiagsOnRow && row.diagnostics.isNotEmpty) {
         for (final DiagnosticSpanDto dg in row.diagnostics) {
           final int sIdx = isAscii
               ? dg.startCol.clamp(0, row.text.length)
@@ -889,7 +936,7 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
-      if (row.hasError) {
+      if (!suppressDiagsOnRow && row.hasError) {
         canvas.drawLine(
           Offset(codeStartX, rowTop + rowH - 2.0),
           Offset(codeStartX + codePara.longestLine, rowTop + rowH - 2.0),
