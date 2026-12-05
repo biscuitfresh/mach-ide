@@ -327,6 +327,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}
 			delete(s.docs, id)
 			delete(s.selectionStack, id)
+			s.viewCache.Forget(id)
 			if tree, tok := s.syntaxTrees[id]; tok && tree != nil {
 				tree.Close()
 				delete(s.syntaxTrees, id)
@@ -545,6 +546,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				if snap.Path == absPath || strings.HasPrefix(snap.Path, prefix) {
 					delete(s.docs, id)
 					delete(s.selectionStack, id)
+					s.viewCache.Forget(id)
 					if tree, ok := s.syntaxTrees[id]; ok {
 						if tree != nil {
 							tree.Close()

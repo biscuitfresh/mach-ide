@@ -130,6 +130,7 @@ type Session struct {
 	dartDAPEnv        []string
 	reloadCount       int
 	recentProjects    []RecentProject
+	viewCache         *editorview.Cache // gutter/fold memoization for editor.displaySnapshot
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -160,6 +161,7 @@ func New(fsys vfs.FS) *Session {
 		breakpoints:    make(map[string][]dap.Breakpoint),
 		coverageLines:  make(map[string]map[int]string),
 		profileHints:   make(map[string]map[int]string),
+		viewCache:      editorview.NewCache(),
 	}
 	return s
 }
@@ -1125,6 +1127,7 @@ func NewDefaultRegistry() *CommandRegistry {
 					BreakpointLines: bpLines,
 					CoverageLines:   covLines,
 					ProfileHints:    profHints,
+					Cache:           s.viewCache,
 				},
 			), nil
 		},

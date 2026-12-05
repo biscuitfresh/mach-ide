@@ -11,8 +11,6 @@ import (
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
-	"mach.dev/engine/langflutter"
-	"mach.dev/engine/langgo"
 	"mach.dev/engine/syntax"
 	"mach.dev/engine/text"
 )
@@ -93,6 +91,10 @@ type Options struct {
 	BreakpointLines map[int]string // 1-based line -> condition ("" if unconditional)
 	CoverageLines   map[int]string // 1-based line -> "covered" | "uncovered"
 	ProfileHints    map[int]string // 1-based line -> inline CPU/alloc annotation label
+
+	// Cache, when non-nil, memoizes whole-buffer gutter inspection and the
+	// foldable-node list across snapshots of an unchanged document.
+	Cache *Cache
 }
 
 // BuildSnapshot materializes at most maxLines starting at startLine (0-based)
@@ -153,8 +155,8 @@ func BuildSnapshotWithOptions(
 
 	// Estimate logical end line conservatively to compute gutter & foldable blocks.
 	scanEnd := min(total, startLine+maxLines*2)
-	gutterByLine := computeViewportGutter(snap, startLine, scanEnd)
-	foldableStarts := DiscoverFoldRanges(snap.Rope, tree, startLine, scanEnd)
+	gutterByLine := opts.Cache.gutterFor(snap)
+	foldableStarts := discoverFolds(opts.Cache.foldCandidatesFor(snap.ID, tree), snap.Rope, startLine, scanEnd)
 
 	var errLines map[int]bool
 	var diagByLine map[int][]DiagnosticSpan
@@ -328,8 +330,14 @@ func BuildSnapshotWithOptions(
 // DiscoverFoldRanges returns a map from 0-based startLine -> FoldRange for
 // collapsible multi-line CST blocks overlapping [startLine, endLine).
 func DiscoverFoldRanges(rp text.Rope, tree *syntax.Tree, startLine, endLine int) map[int]doc.FoldRange {
+	return discoverFolds(collectFoldCandidates(tree), rp, startLine, endLine)
+}
+
+// discoverFolds resolves the foldable candidates overlapping the viewport to
+// line ranges. Only candidates that overlap pay for line/column lookups.
+func discoverFolds(cands []foldCandidate, rp text.Rope, startLine, endLine int) map[int]doc.FoldRange {
 	out := make(map[int]doc.FoldRange)
-	if tree == nil || tree.Root() == 0 {
+	if len(cands) == 0 {
 		return out
 	}
 	vpStart, err := rp.LineColToByte(text.LineCol{Line: max(0, startLine), Col: 0})
@@ -344,16 +352,12 @@ func DiscoverFoldRanges(rp text.Rope, tree *syntax.Tree, startLine, endLine int)
 		}
 	}
 
-	for id := syntax.NodeID(1); int(id) < len(tree.Nodes); id++ {
-		n := tree.Nodes[id]
-		if !n.Named || int(n.EndByte) <= vpStart || int(n.StartByte) > vpEnd {
+	for _, c := range cands {
+		if int(c.end) <= vpStart || int(c.start) > vpEnd {
 			continue
 		}
-		if !isFoldableKind(tree.KindOf(id)) {
-			continue
-		}
-		sLC, err1 := rp.ByteToLineCol(int(n.StartByte))
-		eLC, err2 := rp.ByteToLineCol(int(n.EndByte))
+		sLC, err1 := rp.ByteToLineCol(int(c.start))
+		eLC, err2 := rp.ByteToLineCol(int(c.end))
 		if err1 != nil || err2 != nil || eLC.Line <= sLC.Line {
 			continue
 		}
@@ -449,44 +453,4 @@ func clampOffset(off, limit int) int {
 type gutterEntry struct {
 	icon GutterIconKind
 	name string
-}
-
-func computeViewportGutter(snap doc.BufferSnapshot, startLine, endLine int) map[int]gutterEntry {
-	out := make(map[int]gutterEntry)
-	if snap.Rope.ByteLen() > 256<<10 {
-		return out
-	}
-	switch snap.Language {
-	case doc.LangGo:
-		targets, _, _ := langgo.InspectSource(snap.Path, snap.Rope.String())
-		for _, t := range targets {
-			if t.Line-1 < startLine || t.Line-1 >= endLine {
-				continue
-			}
-			kind := GutterRunTest
-			switch t.Kind {
-			case langgo.TargetMain:
-				kind = GutterRunMain
-			case langgo.TargetBenchmark:
-				kind = GutterRunBenchmark
-			}
-			out[t.Line] = gutterEntry{icon: kind, name: t.Name}
-		}
-	case doc.LangDart:
-		targets, _ := langflutter.InspectDartSource(snap.Path, snap.Rope.String())
-		for _, t := range targets {
-			if t.Line-1 < startLine || t.Line-1 >= endLine {
-				continue
-			}
-			kind := GutterRunTest
-			switch t.Kind {
-			case langflutter.TargetDartMain:
-				kind = GutterRunMain
-			case langflutter.TargetWidget:
-				kind = GutterFlutterWidget
-			}
-			out[t.Line] = gutterEntry{icon: kind, name: t.Name}
-		}
-	}
-	return out
 }
