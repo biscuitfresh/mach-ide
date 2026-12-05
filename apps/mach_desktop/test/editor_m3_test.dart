@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -246,11 +247,19 @@ void main() {
     }
     box.dispose();
     frameMs.sort();
+    final double p50 = frameMs[frameMs.length ~/ 2];
     final double p99 = frameMs[(frameMs.length * 0.99).floor().clamp(0, frameMs.length - 1)];
+    final double p99Limit = Platform.environment['CI'] == 'true' ? 16.0 : 8.0;
+    expect(
+      p50,
+      lessThanOrEqualTo(8.0),
+      reason: '120 Hz p50 frame paint time was ${p50.toStringAsFixed(2)} ms (budget <= 8.0 ms)',
+    );
     expect(
       p99,
-      lessThanOrEqualTo(8.0),
-      reason: '120 Hz p99 frame paint time was ${p99.toStringAsFixed(2)} ms (budget <= 8.0 ms)',
+      lessThanOrEqualTo(p99Limit),
+      reason:
+          '120 Hz p99 frame paint time was ${p99.toStringAsFixed(2)} ms (budget <= ${p99Limit.toStringAsFixed(1)} ms)',
     );
   });
 

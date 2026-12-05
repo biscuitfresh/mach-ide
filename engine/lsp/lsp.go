@@ -126,7 +126,12 @@ func URIToPath(rawURI string) string {
 	if err != nil {
 		p = u.Path
 	}
-	return filepath.FromSlash(p)
+	// Strip leading slash before Windows drive letters (e.g. "/C:/Users/..." -> "C:/Users/...").
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' &&
+		((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) {
+		p = p[1:]
+	}
+	return filepath.Clean(filepath.FromSlash(p))
 }
 
 type rpcEnvelope struct {
@@ -220,6 +225,8 @@ type Supervisor struct {
 	syncedRev    uint64
 	onDiagChange func(path string, diags []PublishedDiagnostic)
 	doneCh       chan struct{}
+	stopped      bool
+	startCancel  context.CancelFunc
 }
 
 // NewSupervisor creates a stopped Supervisor for spec.
@@ -261,6 +268,10 @@ func (s *Supervisor) Status() Status {
 // the supervisor as StateDegraded with an honest error instead of panicking.
 func (s *Supervisor) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return errors.New("lsp: supervisor stopped")
+	}
 	if s.state == StateReady {
 		s.mu.Unlock()
 		return nil
@@ -278,9 +289,12 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		s.mu.Unlock()
 		return err
 	}
+	startCtx, startCancel := context.WithCancel(ctx)
+	s.startCancel = startCancel
 	s.state = StateStarting
 	s.lastErr = ""
 	s.mu.Unlock()
+	defer startCancel()
 
 	cmd := exec.Command(binPath, s.spec.Args...)
 	if s.spec.RootDir != "" {
@@ -308,6 +322,15 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	doneCh := make(chan struct{})
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		return errors.New("lsp: supervisor stopped during start")
+	}
 	s.cmd = cmd
 	s.stdin = stdin
 	s.doneCh = doneCh
@@ -330,7 +353,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		},
 	}
 	var initResult json.RawMessage
-	if err := s.call(ctx, "initialize", initParams, &initResult); err != nil {
+	if err := s.call(startCtx, "initialize", initParams, &initResult); err != nil {
 		_ = s.Stop(context.Background())
 		s.markDegraded(err)
 		return err
@@ -342,6 +365,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return errors.New("lsp: supervisor stopped")
+	}
 	s.state = StateReady
 	s.lastErr = ""
 	s.mu.Unlock()
@@ -351,6 +378,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 // Stop sends LSP `shutdown` + `exit` and waits cleanly for the child process.
 func (s *Supervisor) Stop(ctx context.Context) error {
 	s.mu.Lock()
+	s.stopped = true
+	cancelStart := s.startCancel
+	s.startCancel = nil
 	cmd := s.cmd
 	stdin := s.stdin
 	doneCh := s.doneCh
@@ -359,6 +389,10 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	s.state = StateStopped
 	s.openedDocs = make(map[string]uint64)
 	s.mu.Unlock()
+
+	if cancelStart != nil {
+		cancelStart()
+	}
 
 	if stdin != nil {
 		_ = s.notify("exit", nil)
