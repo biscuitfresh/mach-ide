@@ -1,8 +1,16 @@
-# Mach
+<p align="center">
+  <img src="assets/logo.png" alt="Mach IDE Logo" height="96" />
+</p>
 
-**An IntelliJ-class polyglot IDE built for Go and Flutter — powered by a headless Go IDE Engine and a 120 Hz Flutter Impeller desktop shell.**
+<h1 align="center">Mach <sub>v0.2.0</sub></h1>
 
-`100% CGO_ENABLED=0 Go Engine` · `Flutter Desktop (Linux · macOS · Windows)` · `MIT OR Apache-2.0` · `Stage: M0 Skeleton`
+<p align="center">
+  <strong>An IntelliJ-class polyglot IDE built for Go and Flutter — powered by a headless Go IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>
+</p>
+
+<p align="center">
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v0.2.0</code>
+</p>
 
 ---
 
@@ -27,13 +35,17 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 # 1. Start everything (Go Engine Daemon + Flutter Desktop shell) in one command
 ./scripts/run.sh
 
-# 2. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
+# 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
+./scripts/build-deb.sh 0.2.0
+sudo apt install ./dist/mach-ide_0.2.0_amd64.deb
+
+# 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
 
-# 3. Inspect Mach's own polyglot Go + Flutter workspace from the headless CLI
+# 4. Inspect Mach's own polyglot Go + Flutter workspace from the headless CLI
 go run ./cmd/mach-cli inspect --workspace .
 
-# 4. List all registered Engine commands
+# 5. List all registered Engine commands
 go run ./cmd/mach-cli commands
 ```
 

@@ -2,6 +2,20 @@ import 'package:flutter/material.dart';
 
 import '../theme/mach_tokens.dart';
 
+/// Current Mach IDE display version shown in the Welcome Screen and header.
+const String kMachVersion = '0.2.0';
+
+/// Reusable Mach supersonic wing logo image with safe vector fallback.
+Widget buildMachLogo(MachTokens tokens, {double height = 24}) {
+  return Image.asset(
+    'assets/logo.png',
+    height: height,
+    fit: BoxFit.contain,
+    filterQuality: FilterQuality.medium,
+    errorBuilder: (_, _, _) => Icon(Icons.bolt, size: height, color: tokens.accent),
+  );
+}
+
 /// JetBrains-inspired first-time installer & project hub Welcome Screen.
 ///
 /// Shown on fresh launches when no workspace is specified and no recent
@@ -13,6 +27,7 @@ class MachWelcomeScreen extends StatefulWidget {
     required this.recentProjects,
     required this.zoom,
     required this.hasOpenWorkspace,
+    this.version = kMachVersion,
     required this.onNewProject,
     required this.onOpenFolder,
     required this.onCloneRepository,
@@ -28,6 +43,7 @@ class MachWelcomeScreen extends StatefulWidget {
   final List<Map<String, dynamic>> recentProjects;
   final double zoom;
   final bool hasOpenWorkspace;
+  final String version;
   final VoidCallback onNewProject;
   final VoidCallback onOpenFolder;
   final VoidCallback onCloneRepository;
@@ -78,32 +94,47 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Container(
-                      width: 34,
-                      height: 34,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: tokens.accent.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: tokens.accent.withValues(alpha: 0.55)),
-                      ),
-                      child: Icon(Icons.bolt, size: 20, color: tokens.accent),
-                    ),
+                    buildMachLogo(tokens, height: 28),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Text(
-                            'Mach IDE',
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          Row(
+                            children: <Widget>[
+                              Text(
+                                'Mach',
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: tokens.accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: tokens.accent.withValues(alpha: 0.45),
+                                  ),
+                                ),
+                                child: Text(
+                                  'v${widget.version}',
+                                  style: TextStyle(
+                                    color: tokens.accent,
+                                    fontFamily: 'monospace',
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
+                          const SizedBox(height: 1),
                           Text(
-                            'Go & Flutter Studio',
+                            'Go & Flutter IDE',
                             style: TextStyle(
                               color: tokens.textSecondary,
                               fontSize: 11,
@@ -252,18 +283,54 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          'Welcome to Mach IDE',
-          style: TextStyle(
-            color: tokens.textPrimary,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'Native Go & Flutter polyglot workspace with instant AST intelligence, 120 Hz canvas, and built-in Git 3-way merge.',
-          style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            buildMachLogo(tokens, height: 42),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        'Welcome to Mach',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: tokens.panelBg,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: tokens.borderSubtle),
+                        ),
+                        child: Text(
+                          'v${widget.version}',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Native Go & Flutter polyglot workspace with instant AST intelligence, 120 Hz canvas, and built-in Git 3-way merge.',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 22),
 

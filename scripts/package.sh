@@ -45,14 +45,14 @@ done
 if command -v dpkg-deb >/dev/null 2>&1; then
   deb_root="${OUT_DIR}/deb-amd64"
   mkdir -p "${deb_root}/DEBIAN" "${deb_root}/usr/bin" "${deb_root}/usr/share/applications" \
-    "${deb_root}/usr/share/icons/hicolor/scalable/apps" "${deb_root}/usr/share/metainfo"
+    "${deb_root}/usr/share/icons/hicolor/256x256/apps" "${deb_root}/usr/share/metainfo"
   cp "${OUT_DIR}/mach-${VERSION}-linux-amd64/bin/mach-cli" "${deb_root}/usr/bin/mach-cli"
   sed -e "s/{{VERSION}}/${VERSION}/g" \
     "${ROOT_DIR}/packaging/linux/mach-desktop.tmpl" > "${deb_root}/usr/bin/mach-desktop"
   chmod 0755 "${deb_root}/usr/bin/mach-desktop"
   ln -sf "mach-desktop" "${deb_root}/usr/bin/mach"
   install -Dm0644 "${ROOT_DIR}/packaging/linux/mach.desktop" "${deb_root}/usr/share/applications/dev.mach.IDE.desktop"
-  install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.svg" "${deb_root}/usr/share/icons/hicolor/scalable/apps/dev.mach.IDE.svg"
+  install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.png" "${deb_root}/usr/share/icons/hicolor/256x256/apps/dev.mach.IDE.png"
   install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.metainfo.xml" "${deb_root}/usr/share/metainfo/dev.mach.IDE.metainfo.xml"
   install -Dm0755 "${ROOT_DIR}/packaging/linux/deb-postinst" "${deb_root}/DEBIAN/postinst"
   install -Dm0755 "${ROOT_DIR}/packaging/linux/deb-postrm" "${deb_root}/DEBIAN/postrm"

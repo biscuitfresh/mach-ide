@@ -81,7 +81,7 @@ mkdir -p \
   "${DEB_ROOT}/opt/mach-ide/desktop" \
   "${DEB_ROOT}/usr/bin" \
   "${DEB_ROOT}/usr/share/applications" \
-  "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps" \
+  "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps" \
   "${DEB_ROOT}/usr/share/metainfo" \
   "${DEB_ROOT}/usr/share/doc/mach-ide" \
   "${OUT_DIR}"
@@ -116,11 +116,11 @@ sed -e "s/{{VERSION}}/${VERSION}/g" \
 chmod 0755 "${DEB_ROOT}/usr/bin/mach-desktop"
 ln -sf "mach-desktop" "${DEB_ROOT}/usr/bin/mach"
 
-# Desktop entry, vector icon, AppStream metainfo, and docs
+# Desktop entry, 256px PNG app icon, AppStream metainfo, and docs
 install -Dm0644 "${ROOT_DIR}/packaging/linux/mach.desktop" \
   "${DEB_ROOT}/usr/share/applications/dev.mach.IDE.desktop"
-install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.svg" \
-  "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/dev.mach.IDE.svg"
+install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.png" \
+  "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps/dev.mach.IDE.png"
 install -Dm0644 "${ROOT_DIR}/packaging/linux/dev.mach.IDE.metainfo.xml" \
   "${DEB_ROOT}/usr/share/metainfo/dev.mach.IDE.metainfo.xml"
 if [[ -f "${ROOT_DIR}/LICENSE" ]]; then

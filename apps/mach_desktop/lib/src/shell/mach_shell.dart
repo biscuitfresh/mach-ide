@@ -3688,8 +3688,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(Icons.bolt, size: 18, color: tokens.accent),
-                  const SizedBox(width: 5),
+                  Tooltip(
+                    message: 'Mach v$kMachVersion',
+                    child: buildMachLogo(tokens, height: 18),
+                  ),
+                  const SizedBox(width: 6),
                   Text(
                     'Mach',
                     style: TextStyle(

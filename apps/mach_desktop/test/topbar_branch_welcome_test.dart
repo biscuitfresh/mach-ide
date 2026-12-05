@@ -70,7 +70,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('mach_welcome_screen')), findsOneWidget);
-    expect(find.text('Welcome to Mach IDE'), findsOneWidget);
+    expect(find.text('Welcome to Mach'), findsOneWidget);
+    expect(find.text('v0.2.0'), findsAtLeastNWidgets(1));
+    expect(find.byType(Image), findsAtLeastNWidgets(1));
     expect(find.text('New Project'), findsOneWidget);
     expect(find.text('Open Folder'), findsOneWidget);
     expect(find.text('Clone Repository'), findsOneWidget);
