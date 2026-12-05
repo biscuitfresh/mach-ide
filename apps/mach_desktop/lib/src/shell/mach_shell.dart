@@ -135,6 +135,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _treeEntries = const <Map<String, dynamic>>[];
   final Set<String> _expandedDirs = <String>{'engine', 'engine/session', 'apps'};
   String _selectedTreePath = '';
+  String? _treeDropTargetDir;
+  Timer? _treeHoverExpandTimer;
   bool _showFindBar = false;
   bool _showReplaceRow = false;
   bool _findCaseSensitive = false;
@@ -359,6 +361,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
     _outputCopiedTimer?.cancel();
+    _treeHoverExpandTimer?.cancel();
     _logPollTimer?.cancel();
     _terminalPollTimer?.cancel();
     _terminalInputController.dispose();
@@ -2140,6 +2143,131 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  String _parentRelDir(String relPath) {
+    final String normalized = relPath.replaceAll('\\', '/');
+    final int slash = normalized.lastIndexOf('/');
+    return slash > 0 ? normalized.substring(0, slash) : '';
+  }
+
+  String _baseRelName(String relPath) {
+    final String normalized = relPath.replaceAll('\\', '/');
+    final int slash = normalized.lastIndexOf('/');
+    return slash >= 0 ? normalized.substring(slash + 1) : normalized;
+  }
+
+  bool _canDropTreeItem(String draggedRel, String targetDirRel) {
+    if (draggedRel.isEmpty) return false;
+    if (draggedRel == targetDirRel) return false;
+    if (targetDirRel.isNotEmpty && targetDirRel.startsWith('$draggedRel/')) {
+      return false;
+    }
+    if (_parentRelDir(draggedRel) == targetDirRel) {
+      return false;
+    }
+    return true;
+  }
+
+  void _scheduleHoverExpandDir(String dirRel, bool alreadyExpanded) {
+    _treeHoverExpandTimer?.cancel();
+    if (dirRel.isEmpty || alreadyExpanded) return;
+    _treeHoverExpandTimer = Timer(const Duration(milliseconds: 650), () {
+      if (!mounted) return;
+      if (_treeDropTargetDir == dirRel && !_expandedDirs.contains(dirRel)) {
+        setState(() => _expandedDirs.add(dirRel));
+      }
+    });
+  }
+
+  Future<void> _moveTreeEntry(String oldRel, String targetDirRel) async {
+    if (!_canDropTreeItem(oldRel, targetDirRel)) return;
+    final String baseName = _baseRelName(oldRel);
+    final String newRel = targetDirRel.isEmpty ? baseName : '$targetDirRel/$baseName';
+    await _renameOrMoveTreeEntry(oldRel, newRel, verb: 'Moved');
+  }
+
+  Future<void> _renameOrMoveTreeEntry(
+    String oldRel,
+    String newRel, {
+    required String verb,
+  }) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.renameFile',
+        <String, dynamic>{'oldPath': oldRel, 'newPath': newRel},
+      );
+      final Map<String, dynamic> res =
+          raw is Map<String, dynamic> ? raw : const <String, dynamic>{};
+      final String oldAbs = (res['oldPath'] as String?) ?? oldRel;
+      final String newAbs = (res['newPath'] as String?) ?? newRel;
+
+      final String oldAbsSlash = oldAbs.replaceAll('\\', '/');
+      final String oldAbsPrefix = '$oldAbsSlash/';
+      final String oldRelPrefix = '$oldRel/';
+
+      String? movedActiveDocId;
+      if (mounted) {
+        setState(() {
+          // Keep destination folder expanded and rewrite expanded subpaths if a directory moved.
+          final String destParent = _parentRelDir(newRel);
+          if (destParent.isNotEmpty) {
+            _expandedDirs.add(destParent);
+          }
+          final List<String> rewriteExpanded = _expandedDirs
+              .where((String d) => d == oldRel || d.startsWith(oldRelPrefix))
+              .toList(growable: false);
+          for (final String d in rewriteExpanded) {
+            _expandedDirs.remove(d);
+            _expandedDirs.add(
+              d == oldRel ? newRel : '$newRel/${d.substring(oldRelPrefix.length)}',
+            );
+          }
+
+          // Update open tab docId/path/label when a moved file or folder contains open tabs.
+          for (int i = 0; i < _openTabs.length; i++) {
+            final Map<String, dynamic> tab = _openTabs[i];
+            final String tabPath = ((tab['path'] as String?) ?? '').replaceAll('\\', '/');
+            final String tabDocId = ((tab['docId'] as String?) ?? '').replaceAll('\\', '/');
+            String? nextPath;
+            if (tabPath == oldAbsSlash || tabPath == oldRel) {
+              nextPath = newAbs;
+            } else if (tabPath.startsWith(oldAbsPrefix)) {
+              nextPath = '$newAbs/${tabPath.substring(oldAbsPrefix.length)}';
+            } else if (tabPath.startsWith(oldRelPrefix)) {
+              nextPath = '$newRel/${tabPath.substring(oldRelPrefix.length)}';
+            }
+            if (nextPath != null) {
+              final String nextLabel = _baseRelName(nextPath);
+              final bool wasActive = tabDocId == _activeSnapshot.docId.replaceAll('\\', '/') ||
+                  tabPath == _activeSnapshot.path.replaceAll('\\', '/');
+              _openTabs[i] = <String, dynamic>{
+                ...tab,
+                'docId': nextPath,
+                'path': nextPath,
+                'label': nextLabel.isEmpty ? nextPath : nextLabel,
+              };
+              if (wasActive) {
+                movedActiveDocId = nextPath;
+              }
+            }
+          }
+
+          _selectedTreePath = newRel;
+          _statusMessage = '$verb $oldRel → $newRel';
+        });
+      }
+
+      if (movedActiveDocId != null && movedActiveDocId!.isNotEmpty) {
+        await _switchToTab(movedActiveDocId!);
+      }
+      await _refreshWorkspaceTree();
+      unawaited(_refreshGitBranchHeader());
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.renameFile failed: $err');
+      }
+    }
+  }
+
   Future<void> _promptRenameSelectedTreeEntry() async {
     if (_selectedTreePath.isEmpty) {
       setState(() => _statusMessage = 'Select a file or folder in the Project tree first');
@@ -2156,24 +2284,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       ),
     );
     if (nextRel == null || nextRel.isEmpty || nextRel == _selectedTreePath || !mounted) return;
-    try {
-      final String oldRel = _selectedTreePath;
-      await widget.client.dispatchCommand(
-        'workspace.renameFile',
-        <String, dynamic>{'oldPath': oldRel, 'newPath': nextRel},
-      );
-      await _refreshWorkspaceTree();
-      if (mounted) {
-        setState(() {
-          _selectedTreePath = nextRel;
-          _statusMessage = 'Renamed $oldRel → $nextRel';
-        });
-      }
-    } catch (err) {
-      if (mounted) {
-        setState(() => _statusMessage = 'workspace.renameFile failed: $err');
-      }
-    }
+    await _renameOrMoveTreeEntry(_selectedTreePath, nextRel, verb: 'Renamed');
   }
 
   Future<void> _deleteSelectedTreeEntry() async {
@@ -4421,96 +4532,245 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 6),
           Expanded(
-            child: ListView.builder(
-              itemCount: visible.length,
-              itemBuilder: (BuildContext ctx, int i) {
-                final Map<String, dynamic> entry = visible[i];
-                final String name = (entry['name'] as String?) ?? '';
-                final String relPath = (entry['relPath'] as String?) ?? '';
-                final String fullPath = (entry['path'] as String?) ?? relPath;
-                final bool isDir = (entry['isDir'] as bool?) ?? false;
-                final int depth = (entry['depth'] as num?)?.toInt() ?? 0;
-                final bool expanded = isDir && _expandedDirs.contains(relPath);
-                final bool isOpen = !isDir && (_activeSnapshot.path == fullPath || _activeSnapshot.path.endsWith('/$relPath') || _activeSnapshot.path == relPath);
-                final bool isSelected = _selectedTreePath == relPath;
-                return GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onSecondaryTapDown: (TapDownDetails details) =>
-                      _showTreeEntryContextMenu(details.globalPosition, entry),
-                  child: InkWell(
+            child: DragTarget<String>(
+              key: const Key('mach_project_tree_root_drop'),
+              onWillAcceptWithDetails: (DragTargetDetails<String> details) {
+                final bool ok = _canDropTreeItem(details.data, '');
+                if (ok && _treeDropTargetDir != '') {
+                  setState(() => _treeDropTargetDir = '');
+                }
+                return ok;
+              },
+              onLeave: (_) {
+                if (_treeDropTargetDir == '') {
+                  setState(() => _treeDropTargetDir = null);
+                }
+              },
+              onAcceptWithDetails: (DragTargetDetails<String> details) {
+                _treeHoverExpandTimer?.cancel();
+                setState(() => _treeDropTargetDir = null);
+                unawaited(_moveTreeEntry(details.data, ''));
+              },
+              builder: (BuildContext _, List<String?> rootCandidates, List<dynamic> _) {
+                final bool rootHover = rootCandidates.isNotEmpty || _treeDropTargetDir == '';
+                return Container(
+                  decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                    onTap: () {
-                      setState(() => _selectedTreePath = relPath);
-                      if (isDir) {
-                        setState(() {
-                          if (expanded) {
-                            _expandedDirs.remove(relPath);
-                          } else {
-                            _expandedDirs.add(relPath);
-                          }
-                        });
-                      } else {
-                        _openWorkspaceFile(fullPath);
-                      }
-                    },
-                    child: Container(
-                      padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
-                      decoration: BoxDecoration(
-                        color: isOpen
-                            ? tokens.activeLineBg
-                            : (isSelected ? tokens.selectionBg : Colors.transparent),
-                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          if (isDir)
-                            Icon(
-                              expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
-                              size: 14,
-                              color: tokens.textSecondary,
-                            )
-                          else
-                            const SizedBox(width: 14),
-                          Icon(
-                            _treeEntryIcon(name, isDir, expanded),
-                            size: 14,
-                            color: isDir
-                                ? tokens.accent
-                                : (isOpen ? tokens.textPrimary : tokens.textSecondary),
-                          ),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: tokens.textPrimary,
-                                fontSize: 11.5,
-                                fontWeight: isOpen ? FontWeight.w600 : FontWeight.w400,
-                              ),
+                    border: rootHover
+                        ? Border.all(color: tokens.accent.withValues(alpha: 0.7), width: 1.2)
+                        : null,
+                    color: rootHover ? tokens.accent.withValues(alpha: 0.06) : Colors.transparent,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (rootHover)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
+                          child: Text(
+                            'Drop to move to workspace root',
+                            style: TextStyle(
+                              color: tokens.accent,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (!isDir && _isRunnableSidebarFile(name))
-                            Tooltip(
-                              message: 'Run $name',
-                              child: InkWell(
-                                key: Key('mach_sidebar_run_$relPath'),
-                                borderRadius: BorderRadius.circular(3),
-                                onTap: () => _runProjectSidebarFile(fullPath, name),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                                  child: Icon(
-                                    Icons.play_arrow,
+                        ),
+                      Expanded(
+                        child: ListView.builder(
+                          itemCount: visible.length,
+                          itemBuilder: (BuildContext ctx, int i) {
+                            final Map<String, dynamic> entry = visible[i];
+                            final String name = (entry['name'] as String?) ?? '';
+                            final String relPath = (entry['relPath'] as String?) ?? '';
+                            final String fullPath = (entry['path'] as String?) ?? relPath;
+                            final bool isDir = (entry['isDir'] as bool?) ?? false;
+                            final int depth = (entry['depth'] as num?)?.toInt() ?? 0;
+                            final bool expanded = isDir && _expandedDirs.contains(relPath);
+                            final bool isOpen = !isDir &&
+                                (_activeSnapshot.path == fullPath ||
+                                    _activeSnapshot.path.endsWith('/$relPath') ||
+                                    _activeSnapshot.path == relPath);
+                            final bool isSelected = _selectedTreePath == relPath;
+                            final String dropTargetDir = isDir ? relPath : _parentRelDir(relPath);
+                            final bool isDropHighlighted =
+                                isDir && _treeDropTargetDir == relPath;
+
+                            final Widget rowContent = Container(
+                              padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
+                              decoration: BoxDecoration(
+                                color: isDropHighlighted
+                                    ? tokens.accent.withValues(alpha: 0.18)
+                                    : (isOpen
+                                        ? tokens.activeLineBg
+                                        : (isSelected
+                                            ? tokens.selectionBg
+                                            : Colors.transparent)),
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                border: isDropHighlighted
+                                    ? Border.all(color: tokens.accent, width: 1.0)
+                                    : null,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  if (isDir)
+                                    Icon(
+                                      expanded
+                                          ? Icons.keyboard_arrow_down
+                                          : Icons.keyboard_arrow_right,
+                                      size: 14,
+                                      color: tokens.textSecondary,
+                                    )
+                                  else
+                                    const SizedBox(width: 14),
+                                  Icon(
+                                    _treeEntryIcon(name, isDir, expanded),
                                     size: 14,
-                                    color: tokens.runGreen,
+                                    color: isDir
+                                        ? tokens.accent
+                                        : (isOpen ? tokens.textPrimary : tokens.textSecondary),
                                   ),
-                                ),
+                                  const SizedBox(width: 5),
+                                  Expanded(
+                                    child: Text(
+                                      name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: tokens.textPrimary,
+                                        fontSize: 11.5,
+                                        fontWeight:
+                                            isOpen ? FontWeight.w600 : FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isDir && _isRunnableSidebarFile(name))
+                                    Tooltip(
+                                      message: 'Run $name',
+                                      child: InkWell(
+                                        key: Key('mach_sidebar_run_$relPath'),
+                                        borderRadius: BorderRadius.circular(3),
+                                        onTap: () => _runProjectSidebarFile(fullPath, name),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 3, vertical: 1),
+                                          child: Icon(
+                                            Icons.play_arrow,
+                                            size: 14,
+                                            color: tokens.runGreen,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
-                            ),
-                        ],
+                            );
+
+                            return DragTarget<String>(
+                              key: Key('mach_tree_drop_$relPath'),
+                              onWillAcceptWithDetails: (DragTargetDetails<String> details) {
+                                final bool ok = _canDropTreeItem(details.data, dropTargetDir);
+                                if (ok) {
+                                  if (_treeDropTargetDir != dropTargetDir) {
+                                    setState(() => _treeDropTargetDir = dropTargetDir);
+                                  }
+                                  if (isDir) {
+                                    _scheduleHoverExpandDir(relPath, expanded);
+                                  }
+                                }
+                                return ok;
+                              },
+                              onLeave: (_) {
+                                _treeHoverExpandTimer?.cancel();
+                                if (_treeDropTargetDir == dropTargetDir) {
+                                  setState(() => _treeDropTargetDir = null);
+                                }
+                              },
+                              onAcceptWithDetails: (DragTargetDetails<String> details) {
+                                _treeHoverExpandTimer?.cancel();
+                                setState(() => _treeDropTargetDir = null);
+                                unawaited(_moveTreeEntry(details.data, dropTargetDir));
+                              },
+                              builder: (BuildContext _, List<String?> _, List<dynamic> _) {
+                                return Draggable<String>(
+                                  key: Key('mach_tree_item_$relPath'),
+                                  data: relPath,
+                                  maxSimultaneousDrags: 1,
+                                  dragAnchorStrategy: pointerDragAnchorStrategy,
+                                  onDragEnd: (_) {
+                                    _treeHoverExpandTimer?.cancel();
+                                    if (_treeDropTargetDir != null && mounted) {
+                                      setState(() => _treeDropTargetDir = null);
+                                    }
+                                  },
+                                  feedback: Material(
+                                    color: Colors.transparent,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: tokens.panelBg.withValues(alpha: 0.94),
+                                        borderRadius:
+                                            BorderRadius.circular(tokens.cornerRadius / 2),
+                                        border: Border.all(color: tokens.accent),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Icon(
+                                            _treeEntryIcon(name, isDir, expanded),
+                                            size: 14,
+                                            color: isDir ? tokens.accent : tokens.textPrimary,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            name,
+                                            style: TextStyle(
+                                              color: tokens.textPrimary,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  childWhenDragging: Opacity(
+                                    opacity: 0.35,
+                                    child: rowContent,
+                                  ),
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onSecondaryTapDown: (TapDownDetails details) =>
+                                        _showTreeEntryContextMenu(
+                                            details.globalPosition, entry),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                          tokens.cornerRadius / 2),
+                                      onTap: () {
+                                        setState(() => _selectedTreePath = relPath);
+                                        if (isDir) {
+                                          setState(() {
+                                            if (expanded) {
+                                              _expandedDirs.remove(relPath);
+                                            } else {
+                                              _expandedDirs.add(relPath);
+                                            }
+                                          });
+                                        } else {
+                                          _openWorkspaceFile(fullPath);
+                                        }
+                                      },
+                                      child: rowContent,
+                                    ),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 );
               },

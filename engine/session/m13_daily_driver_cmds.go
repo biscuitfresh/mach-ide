@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -465,12 +466,20 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 					"updatedDocs": 0,
 				}, nil
 			}
+			oldPrefix := oldAbs + string(filepath.Separator)
+			if strings.HasPrefix(newAbs, oldPrefix) {
+				return nil, fmt.Errorf("%w: cannot move %q into itself (%q)", ErrInvalidParams, oldRel, newRel)
+			}
+			if !strings.EqualFold(oldAbs, newAbs) {
+				if _, statErr := os.Lstat(newAbs); statErr == nil {
+					return nil, fmt.Errorf("%w: destination %q already exists", ErrInvalidParams, newRel)
+				}
+			}
 			if err := s.fsys.Rename(oldAbs, newAbs); err != nil {
 				return nil, err
 			}
 
 			updated := 0
-			oldPrefix := oldAbs + string(filepath.Separator)
 			s.mu.Lock()
 			type movedDoc struct {
 				oldID doc.DocID

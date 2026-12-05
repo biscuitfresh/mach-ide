@@ -96,9 +96,40 @@ func TestM13WorkspaceTreeFileOpsAndPathContainment(t *testing.T) {
 		t.Fatalf("expected 1 open doc updated on rename, got %+v", rawRen)
 	}
 
-	// Delete renamed file -> auto-closes open doc.
+	// Guard: moving a folder into itself is rejected cleanly.
+	if _, err := s.Dispatch("workspace.renameFile", mustJSON(t, map[string]any{
+		"oldPath": "pkg/util",
+		"newPath": "pkg/util/nested",
+	})); err == nil {
+		t.Fatalf("expected error moving directory into itself")
+	}
+
+	// Guard: moving onto an already-existing file is rejected without clobbering it.
+	if _, err := s.Dispatch("workspace.renameFile", mustJSON(t, map[string]any{
+		"oldPath": "pkg/util/calc.go",
+		"newPath": "main.go",
+	})); err == nil {
+		t.Fatalf("expected error overwriting existing file main.go")
+	}
+
+	// Move entire directory into another folder -> updates open doc inside it.
+	if _, err := s.Dispatch("workspace.createFile", mustJSON(t, map[string]any{"path": "internal", "isDir": true})); err != nil {
+		t.Fatalf("workspace.createFile internal: %v", err)
+	}
+	rawMoveDir, err := s.Dispatch("workspace.renameFile", mustJSON(t, map[string]any{
+		"oldPath": "pkg/util",
+		"newPath": "internal/util",
+	}))
+	if err != nil {
+		t.Fatalf("workspace.renameFile move dir: %v", err)
+	}
+	if rawMoveDir.(map[string]any)["updatedDocs"].(int) != 1 {
+		t.Fatalf("expected 1 open doc updated on dir move, got %+v", rawMoveDir)
+	}
+
+	// Delete moved file -> auto-closes open doc.
 	rawDel, err := s.Dispatch("workspace.deleteFile", mustJSON(t, map[string]any{
-		"path": "pkg/util/calc.go",
+		"path": "internal/util/calc.go",
 	}))
 	if err != nil {
 		t.Fatalf("workspace.deleteFile: %v", err)

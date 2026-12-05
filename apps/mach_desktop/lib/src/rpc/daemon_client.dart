@@ -2255,13 +2255,63 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       case 'workspace.renameFile':
         final String oldPath = ((params['oldPath'] as String?) ?? '').trim();
         final String newPath = ((params['newPath'] as String?) ?? '').trim();
+        int updatedDocs = 0;
+        if (oldPath == newPath) {
+          return <String, dynamic>{
+            'oldPath': oldPath,
+            'newPath': newPath,
+            'oldRelPath': oldPath,
+            'newRelPath': newPath,
+            'updatedDocs': 0,
+          };
+        }
+        if (newPath.startsWith('$oldPath/')) {
+          throw StateError('cannot move $oldPath into itself ($newPath)');
+        }
+        if (_previewFiles.containsKey(newPath) || _previewDirs.contains(newPath)) {
+          throw StateError('destination $newPath already exists');
+        }
         if (_previewFiles.containsKey(oldPath)) {
           _previewFiles[newPath] = _previewFiles.remove(oldPath)!;
           final int idx = _previewOpenDocs.indexOf(oldPath);
-          if (idx >= 0) _previewOpenDocs[idx] = newPath;
+          if (idx >= 0) {
+            _previewOpenDocs[idx] = newPath;
+            updatedDocs++;
+          }
           if (_activePreviewDoc == oldPath) _activePreviewDoc = newPath;
         }
-        return <String, dynamic>{'oldPath': oldPath, 'newPath': newPath, 'updatedDocs': 1};
+        final String oldPrefix = '$oldPath/';
+        final bool movedDir = _previewDirs.remove(oldPath);
+        if (movedDir) {
+          _previewDirs.add(newPath);
+        }
+        final List<String> subDirs = _previewDirs
+            .where((String d) => d.startsWith(oldPrefix))
+            .toList(growable: false);
+        for (final String d in subDirs) {
+          _previewDirs.remove(d);
+          _previewDirs.add('$newPath/${d.substring(oldPrefix.length)}');
+        }
+        final List<String> subFiles = _previewFiles.keys
+            .where((String k) => k.startsWith(oldPrefix))
+            .toList(growable: false);
+        for (final String k in subFiles) {
+          final String dst = '$newPath/${k.substring(oldPrefix.length)}';
+          _previewFiles[dst] = _previewFiles.remove(k)!;
+          final int idx = _previewOpenDocs.indexOf(k);
+          if (idx >= 0) {
+            _previewOpenDocs[idx] = dst;
+            updatedDocs++;
+          }
+          if (_activePreviewDoc == k) _activePreviewDoc = dst;
+        }
+        return <String, dynamic>{
+          'oldPath': oldPath,
+          'newPath': newPath,
+          'oldRelPath': oldPath,
+          'newRelPath': newPath,
+          'updatedDocs': updatedDocs,
+        };
       case 'workspace.deleteFile':
         final String path = ((params['path'] as String?) ?? '').trim();
         _previewFiles.remove(path);
