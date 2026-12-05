@@ -117,8 +117,10 @@ func Use(u UserRecord) string {
 		"endOffset":   endOff,
 	})
 
-	// Security boundary check: attempt to open /etc/passwd MUST fail closed with CodeForbiddenPath.
-	callTool(999, "doc_open", map[string]any{"path": "/etc/passwd"})
+	// Security boundary check: attempt to open a path outside the authorized root MUST fail closed with CodeForbiddenPath.
+	outsideSecret := filepath.Join(t.TempDir(), "outside-secret.txt")
+	_ = os.WriteFile(outsideSecret, []byte("top-secret\n"), 0o600)
+	callTool(999, "doc_open", map[string]any{"path": outsideSecret})
 
 	var outBuf bytes.Buffer
 	if err := automation.ServeMCPStdio(s, auth, &inBuf, &outBuf); err != nil {

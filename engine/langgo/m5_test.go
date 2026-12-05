@@ -80,12 +80,12 @@ func TestM5FindDeclarationsAndInterfaceImplementations(t *testing.T) {
 
 	// Line 7 in impl.go: `func Use(e Engine) error { return e.Run() }` -> col 12 is `Engine`.
 	decls := langgo.FindDeclarations(mem, "/ws", nil, "/ws/impl.go", 7, 12)
-	if len(decls) != 1 || decls[0].Path != "/ws/iface.go" || decls[0].Kind != "interface" {
+	if len(decls) != 1 || filepath.ToSlash(decls[0].Path) != "/ws/iface.go" || decls[0].Kind != "interface" {
 		t.Fatalf("expected Engine interface declaration in iface.go, got %+v", decls)
 	}
 
 	impls := langgo.FindImplementations(mem, "/ws", nil, "/ws/impl.go", 7, 12)
-	if len(impls) != 1 || impls[0].Name != "MemEngine" || impls[0].Path != "/ws/impl.go" {
+	if len(impls) != 1 || impls[0].Name != "MemEngine" || filepath.ToSlash(impls[0].Path) != "/ws/impl.go" {
 		t.Fatalf("expected MemEngine implementation of Engine, got %+v", impls)
 	}
 }

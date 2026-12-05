@@ -3,6 +3,7 @@ package vfs_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestOSFSAtomicWritePreservesPermissionsAndRecordsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if info.Mode().Perm() != 0o750 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o750 {
 		t.Fatalf("permissions = %o, want 0750", info.Mode().Perm())
 	}
 

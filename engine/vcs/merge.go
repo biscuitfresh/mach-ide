@@ -59,7 +59,7 @@ type ResolvedMerge struct {
 // ParseConflictMarkers parses Git conflict markers (both 2-way and diff3 3-way
 // `<<<<<<<` / `|||||||` / `=======` / `>>>>>>>`) into structured MergeRegions.
 func ParseConflictMarkers(path, content string) MergeDocument {
-	lines := strings.Split(content, "\n")
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	doc := MergeDocument{
 		Path:    path,
 		Regions: []MergeRegion{},

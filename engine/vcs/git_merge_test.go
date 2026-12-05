@@ -37,6 +37,7 @@ func TestM9GitStatusHunkStageRollbackCommitAndLog(t *testing.T) {
 
 	dir := t.TempDir()
 	runGitCmd(t, dir, "init", "-b", "main")
+	runGitCmd(t, dir, "config", "core.autocrlf", "false")
 	runGitCmd(t, dir, "config", "user.name", "Mach Tester")
 	runGitCmd(t, dir, "config", "user.email", "test@mach.dev")
 
@@ -91,7 +92,8 @@ func TestM9GitStatusHunkStageRollbackCommitAndLog(t *testing.T) {
 		t.Fatalf("RollbackHunk 0: %v", err)
 	}
 	afterRollback, _ := os.ReadFile(file)
-	if !strings.Contains(string(afterRollback), "return 10") || !strings.Contains(string(afterRollback), "return 2\n") {
+	normRollback := strings.ReplaceAll(string(afterRollback), "\r\n", "\n")
+	if !strings.Contains(normRollback, "return 10") || !strings.Contains(normRollback, "return 2\n") {
 		t.Fatalf("expected A=10 preserved and B rolled back to 2, got:\n%s", string(afterRollback))
 	}
 
@@ -116,6 +118,7 @@ func TestM9ThreeWayMergeConflictInspectAndResolve(t *testing.T) {
 
 	dir := t.TempDir()
 	runGitCmd(t, dir, "init", "-b", "main")
+	runGitCmd(t, dir, "config", "core.autocrlf", "false")
 	runGitCmd(t, dir, "config", "user.name", "Mach Tester")
 	runGitCmd(t, dir, "config", "user.email", "test@mach.dev")
 

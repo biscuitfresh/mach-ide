@@ -238,7 +238,8 @@ func TestSub(t *testing.T) {
 	}
 
 	// 4. Go to Declaration & Implementation via AST fallback first (`Runner` on line 14 col 9).
-	implRes, err := s.Dispatch("navigate.goToImplementation", json.RawMessage(`{"docId":"`+testPath+`","line":14,"col":9}`))
+	implReq, _ := json.Marshal(map[string]any{"docId": testPath, "line": 14, "col": 9})
+	implRes, err := s.Dispatch("navigate.goToImplementation", implReq)
 	if err != nil {
 		t.Fatalf("goToImplementation: %v", err)
 	}
@@ -266,7 +267,8 @@ func TestSub(t *testing.T) {
 		t.Fatalf("expected go.lspStatus attached=true")
 	}
 
-	declRes, err := s.Dispatch("navigate.goToDeclaration", json.RawMessage(`{"docId":"`+testPath+`","line":14,"col":9}`))
+	declReq, _ := json.Marshal(map[string]any{"docId": testPath, "line": 14, "col": 9})
+	declRes, err := s.Dispatch("navigate.goToDeclaration", declReq)
 	if err != nil {
 		t.Fatalf("goToDeclaration via gopls: %v", err)
 	}

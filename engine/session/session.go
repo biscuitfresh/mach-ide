@@ -536,6 +536,10 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, fmt.Errorf("%w: path is required", ErrInvalidParams)
 			}
 			clean := filepath.Clean(p.Path)
+			docKey := clean
+			if strings.HasPrefix(p.Path, "/") && !strings.ContainsRune(p.Path, '\\') && !strings.ContainsRune(p.Path, ':') {
+				docKey = filepath.ToSlash(clean)
+			}
 			data, err := s.fsys.ReadFile(clean, 128<<20) // 128 MiB safety cap
 			if err != nil {
 				return nil, err
@@ -545,9 +549,9 @@ func NewDefaultRegistry() *CommandRegistry {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}
 			snap := doc.BufferSnapshot{
-				ID:         doc.DocID(clean),
-				Path:       clean,
-				Language:   doc.DetectLanguage(clean),
+				ID:         doc.DocID(docKey),
+				Path:       docKey,
+				Language:   doc.DetectLanguage(docKey),
 				Revision:   1,
 				Dirty:      false,
 				Rope:       rp,

@@ -166,7 +166,8 @@ func TestM6AlphaSelfHostingFlutterDartWorkflow(t *testing.T) {
 	if !lspSt.(lsp.Status).Attached {
 		t.Fatalf("expected dart-lsp attached=true")
 	}
-	declRes, err := s.Dispatch("navigate.goToDeclaration", json.RawMessage(`{"docId":"`+mainDart+`","line":1,"col":20}`))
+	declReq, _ := json.Marshal(map[string]any{"docId": mainDart, "line": 1, "col": 20})
+	declRes, err := s.Dispatch("navigate.goToDeclaration", declReq)
 	if err != nil || declRes.(map[string]any)["source"] != "dart-lsp" {
 		t.Fatalf("expected dart-lsp declaration, got %+v err=%v", declRes, err)
 	}

@@ -27,6 +27,18 @@ func PlanRename(
 	cleanTarget := filepath.Clean(docPath)
 	targetSnap, ok := snaps[cleanTarget]
 	if !ok {
+		targetSnap, ok = snaps[docPath]
+	}
+	if !ok {
+		for k, v := range snaps {
+			if filepath.Clean(k) == cleanTarget {
+				targetSnap = v
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
 		return Plan{}, fmt.Errorf("refactor: document %q is not loaded", docPath)
 	}
 	src := targetSnap.Rope.String()

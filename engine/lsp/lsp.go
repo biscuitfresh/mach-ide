@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/protocol"
@@ -364,9 +365,15 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 		_ = stdin.Close()
 	}
 	if cmd != nil && cmd.Process != nil {
+		waitCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			waitCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+		}
 		select {
 		case <-doneCh:
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 			_ = cmd.Process.Kill()
 			<-doneCh
 		}

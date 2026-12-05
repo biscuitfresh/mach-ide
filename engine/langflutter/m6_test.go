@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -236,7 +237,7 @@ func TestM6BidirectionalVMServiceWidgetInspectorAndDartNavigation(t *testing.T) 
 
 	// Direction 1: Widget Tree -> Source coordinates.
 	sel, err := insp.SelectWidget(ctx, "inspector-1")
-	if err != nil || sel.SourcePath != "/ws/lib/src/editor/code_canvas.dart" || sel.Line != 42 {
+	if err != nil || filepath.ToSlash(sel.SourcePath) != "/ws/lib/src/editor/code_canvas.dart" || sel.Line != 42 {
 		t.Fatalf("SelectWidget failed: sel=%+v err=%v", sel, err)
 	}
 
@@ -251,7 +252,7 @@ func TestM6BidirectionalVMServiceWidgetInspectorAndDartNavigation(t *testing.T) 
 	_, _ = mem.WriteFileAtomic("/ws/lib/canvas.dart", []byte("class CodeCanvas extends LeafRenderObjectWidget {}\n"), "seed")
 	_, _ = mem.WriteFileAtomic("/ws/lib/shell.dart", []byte("Widget build() => CodeCanvas();\n"), "seed")
 	decls := langflutter.FindDeclarations(mem, "/ws", nil, "/ws/lib/shell.dart", 0, 20)
-	if len(decls) != 1 || decls[0].Path != "/ws/lib/canvas.dart" || decls[0].Name != "CodeCanvas" {
+	if len(decls) != 1 || filepath.ToSlash(decls[0].Path) != "/ws/lib/canvas.dart" || decls[0].Name != "CodeCanvas" {
 		t.Fatalf("expected CodeCanvas declaration, got %+v", decls)
 	}
 }

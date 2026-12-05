@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"mach.dev/engine/automation"
@@ -45,7 +46,18 @@ func TestAuthorizedWorkspaceRejectsMissingRootsAndEscapes(t *testing.T) {
 }
 
 func TestUnixSocketDaemonRoundTripAndBearerToken(t *testing.T) {
-	tmp := t.TempDir()
+	var tmp string
+	if runtime.GOOS != "windows" {
+		// Keep Unix socket path short (< 104 bytes) to satisfy macOS sockaddr_un.sun_path limit.
+		var err error
+		tmp, err = os.MkdirTemp("/tmp", "machd-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	} else {
+		tmp = t.TempDir()
+	}
 	sock := filepath.Join(tmp, "machd.sock")
 	srv := &automation.DaemonServer{
 		Session: session.New(vfs.NewOSFS("")),

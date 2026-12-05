@@ -22,6 +22,7 @@ func TestBranchesCheckoutAndDiff3MergeConflictFlow(t *testing.T) {
 		}
 	}
 	mustGit("init", "-b", "main")
+	mustGit("config", "core.autocrlf", "false")
 	mustGit("config", "user.name", "Mach Tester")
 	mustGit("config", "user.email", "tester@mach.dev")
 

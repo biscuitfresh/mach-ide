@@ -137,7 +137,8 @@ func TestCrashRecoveryAcrossRestarts(t *testing.T) {
 		t.Fatalf("workspace.open: %v", err)
 	}
 	openJSON, _ := json.Marshal(openRes)
-	if !strings.Contains(string(openJSON), target) {
+	quotedTarget, _ := json.Marshal(target)
+	if !strings.Contains(string(openJSON), string(quotedTarget)) {
 		t.Fatalf("expected workspace.open recoverableDocs to list %s, got %s", target, string(openJSON))
 	}
 
