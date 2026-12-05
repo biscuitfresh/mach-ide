@@ -131,6 +131,7 @@ type Session struct {
 	reloadCount       int
 	recentProjects    []RecentProject
 	recovery          *recoveryWriter
+	lspEdits          map[doc.DocID]pendingLSPEdit // latest single edit per doc, for incremental didChange
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -162,6 +163,7 @@ func New(fsys vfs.FS) *Session {
 		coverageLines:  make(map[string]map[int]string),
 		profileHints:   make(map[string]map[int]string),
 		recovery:       newRecoveryWriter(fsys, recoveryDebounce),
+		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
 	}
 	return s
 }
@@ -597,6 +599,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
 			s.docs[before.ID] = after
 			s.rebaseBreakpointsLocked(after, p.Offset, 0, len(p.Text))
+			s.noteLSPEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.applySyntaxEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.history.Push(ops.Transaction{
 				Label: "Insert Text",
@@ -637,6 +640,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
 			s.docs[before.ID] = after
 			s.rebaseBreakpointsLocked(after, p.Start, p.End-p.Start, 0)
+			s.noteLSPEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.applySyntaxEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.history.Push(ops.Transaction{
 				Label: "Delete Text",

@@ -862,6 +862,7 @@ func runMultiCursorDelete(
 func (s *Session) commitEditLocked(before, after doc.BufferSnapshot, label string, editStart, deleted, inserted int) {
 	s.docs[before.ID] = after
 	s.rebaseBreakpointsLocked(after, editStart, deleted, inserted)
+	s.noteLSPEditLocked(before, after, editStart, deleted, inserted)
 	s.applySyntaxEditLocked(before, after, editStart, deleted, inserted)
 	s.history.Push(ops.Transaction{
 		Label: label,

@@ -329,6 +329,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				tree.Close()
 				delete(s.syntaxTrees, id)
 			}
+			delete(s.lspEdits, id)
 			remaining := make([]string, 0, len(s.docs))
 			for remID := range s.docs {
 				remaining = append(remaining, string(remID))

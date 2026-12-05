@@ -197,6 +197,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 			s.docs[before.ID] = after
 			if singleEdit.valid {
 				s.rebaseBreakpointsLocked(after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
+				s.noteLSPEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 				s.applySyntaxEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 			} else {
 				s.rebuildSyntaxTreeLocked(after)
@@ -257,6 +258,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 				s.docs[before.ID] = after
 				if singleEdit.valid {
 					s.rebaseBreakpointsLocked(after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
+					s.noteLSPEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 					s.applySyntaxEditLocked(before, after, singleEdit.start, singleEdit.deleted, singleEdit.inserted)
 				} else {
 					s.rebuildSyntaxTreeLocked(after)
