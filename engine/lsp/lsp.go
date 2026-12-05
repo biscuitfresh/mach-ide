@@ -220,7 +220,9 @@ type Supervisor struct {
 	writeMu      sync.Mutex
 	nextID       atomic.Int64
 	pending      map[int64]chan rpcEnvelope
-	openedDocs   map[string]uint64 // uri -> synced revision
+	openedDocs   map[string]syncedDoc // uri -> last state the server has
+	syncKind     TextDocumentSyncKind // negotiated in initialize
+	syncMu       sync.Mutex           // serializes document sync so incremental deltas apply in order
 	diagnostics  map[string][]PublishedDiagnostic
 	syncedRev    uint64
 	onDiagChange func(path string, diags []PublishedDiagnostic)
@@ -235,7 +237,7 @@ func NewSupervisor(spec SupervisorSpec) *Supervisor {
 		spec:        spec,
 		state:       StateStopped,
 		pending:     make(map[int64]chan rpcEnvelope),
-		openedDocs:  make(map[string]uint64),
+		openedDocs:  make(map[string]syncedDoc),
 		diagnostics: make(map[string][]PublishedDiagnostic),
 	}
 }
@@ -334,7 +336,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.cmd = cmd
 	s.stdin = stdin
 	s.doneCh = doneCh
-	s.openedDocs = make(map[string]uint64)
+	s.openedDocs = make(map[string]syncedDoc)
 	s.mu.Unlock()
 
 	go s.readLoop(stdout, cmd, doneCh)
@@ -358,6 +360,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		s.markDegraded(err)
 		return err
 	}
+	s.mu.Lock()
+	s.syncKind = parseTextDocumentSyncKind(initResult)
+	s.mu.Unlock()
 	if err := s.notify("initialized", map[string]any{}); err != nil {
 		_ = s.Stop(context.Background())
 		s.markDegraded(err)
@@ -387,7 +392,7 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	s.cmd = nil
 	s.stdin = nil
 	s.state = StateStopped
-	s.openedDocs = make(map[string]uint64)
+	s.openedDocs = make(map[string]syncedDoc)
 	s.mu.Unlock()
 
 	if cancelStart != nil {
@@ -415,49 +420,177 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	return nil
 }
 
+// TextDocumentSyncKind mirrors LSP `TextDocumentSyncKind`.
+type TextDocumentSyncKind int
+
+const (
+	SyncNone        TextDocumentSyncKind = 0
+	SyncFull        TextDocumentSyncKind = 1
+	SyncIncremental TextDocumentSyncKind = 2
+)
+
+// parseTextDocumentSyncKind reads `capabilities.textDocumentSync` from an
+// initialize result. Servers may send either a bare kind number or a
+// TextDocumentSyncOptions object with a `change` field. Anything unreadable
+// falls back to full-document sync, which every server accepts.
+func parseTextDocumentSyncKind(initResult json.RawMessage) TextDocumentSyncKind {
+	var res struct {
+		Capabilities struct {
+			TextDocumentSync json.RawMessage `json:"textDocumentSync"`
+		} `json:"capabilities"`
+	}
+	if len(initResult) == 0 || json.Unmarshal(initResult, &res) != nil {
+		return SyncFull
+	}
+	raw := res.Capabilities.TextDocumentSync
+	var kind int
+	if json.Unmarshal(raw, &kind) != nil {
+		var opts struct {
+			Change *int `json:"change"`
+		}
+		if json.Unmarshal(raw, &opts) != nil || opts.Change == nil {
+			return SyncFull
+		}
+		kind = *opts.Change
+	}
+	if kind == int(SyncIncremental) {
+		return SyncIncremental
+	}
+	return SyncFull
+}
+
+// TextEdit describes the single contiguous byte edit that turned Before into
+// the snapshot being synced: Deleted bytes at Start were replaced by Inserted
+// bytes. Offsets are UTF-8 byte offsets.
+type TextEdit struct {
+	Before   text.Rope
+	Start    int
+	Deleted  int
+	Inserted int
+}
+
+type syncedDoc struct {
+	revision uint64
+	version  uint64    // LSP version last sent; strictly increasing per document
+	rope     text.Rope // exact content the server holds
+}
+
 // SyncDocument pushes an unsaved immutable BufferSnapshot to the supervised LSP server
-// via `textDocument/didOpen` or `textDocument/didChange`.
+// via `textDocument/didOpen` or a full-text `textDocument/didChange`.
 func (s *Supervisor) SyncDocument(snap doc.BufferSnapshot) error {
+	return s.syncDocument(snap, nil)
+}
+
+// SyncDocumentEdit is SyncDocument for a snapshot produced by one contiguous
+// edit. When the server advertised incremental sync and it already holds
+// exactly edit.Before, only the changed range is sent; otherwise it falls back
+// to a full-text sync, so callers can always use it safely.
+func (s *Supervisor) SyncDocumentEdit(snap doc.BufferSnapshot, edit TextEdit) error {
+	return s.syncDocument(snap, &edit)
+}
+
+func (s *Supervisor) syncDocument(snap doc.BufferSnapshot, edit *TextEdit) error {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	s.mu.RLock()
 	ready := s.state == StateReady
 	uri := PathToURI(snap.Path)
-	prevRev, opened := s.openedDocs[uri]
+	prev, opened := s.openedDocs[uri]
+	kind := s.syncKind
 	s.mu.RUnlock()
 	if !ready {
 		return nil
 	}
-	if opened && prevRev == snap.Revision {
+	if opened && prev.revision == snap.Revision && prev.rope.SameAs(snap.Rope) {
 		return nil
 	}
-	content := snap.Rope.String()
+	// LSP requires versions to increase; snapshot revisions can repeat or go
+	// backwards after undo, so never send a version the server already saw.
+	version := snap.Revision
+	if opened && version <= prev.version {
+		version = prev.version + 1
+	}
 	var err error
-	if !opened {
+	switch {
+	case !opened:
 		err = s.notify("textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{
 				"uri":        uri,
 				"languageId": string(snap.Language),
-				"version":    snap.Revision,
-				"text":       content,
+				"version":    version,
+				"text":       snap.Rope.String(),
 			},
 		})
-	} else {
+	default:
+		change, ok := map[string]any(nil), false
+		if kind == SyncIncremental && edit != nil && prev.rope.SameAs(edit.Before) {
+			change, ok = incrementalChange(edit.Before, snap.Rope, *edit)
+		}
+		if !ok {
+			change = map[string]any{"text": snap.Rope.String()}
+		}
 		err = s.notify("textDocument/didChange", map[string]any{
 			"textDocument": map[string]any{
 				"uri":     uri,
-				"version": snap.Revision,
+				"version": version,
 			},
-			"contentChanges": []map[string]any{
-				{"text": content},
-			},
+			"contentChanges": []map[string]any{change},
 		})
 	}
 	if err == nil {
 		s.mu.Lock()
-		s.openedDocs[uri] = snap.Revision
+		s.openedDocs[uri] = syncedDoc{revision: snap.Revision, version: version, rope: snap.Rope}
 		s.syncedRev = snap.Revision
 		s.mu.Unlock()
 	}
 	return err
+}
+
+// incrementalChange builds a ranged TextDocumentContentChangeEvent for edit.
+// It returns ok=false when the edit does not line up with the ropes, in which
+// case the caller sends the full text instead.
+func incrementalChange(before, after text.Rope, edit TextEdit) (map[string]any, bool) {
+	if edit.Start < 0 || edit.Deleted < 0 || edit.Inserted < 0 ||
+		edit.Start+edit.Deleted > before.ByteLen() ||
+		edit.Start+edit.Inserted > after.ByteLen() ||
+		before.ByteLen()-edit.Deleted+edit.Inserted != after.ByteLen() {
+		return nil, false
+	}
+	startPos, err := byteOffsetToLSPPos(before, edit.Start)
+	if err != nil {
+		return nil, false
+	}
+	endPos, err := byteOffsetToLSPPos(before, edit.Start+edit.Deleted)
+	if err != nil {
+		return nil, false
+	}
+	inserted, err := after.Slice(edit.Start, edit.Start+edit.Inserted)
+	if err != nil {
+		return nil, false
+	}
+	return map[string]any{
+		"range": Range{Start: startPos, End: endPos},
+		"text":  inserted,
+	}, true
+}
+
+// byteOffsetToLSPPos converts a UTF-8 byte offset into a 0-based LSP
+// line/UTF-16 character position in O(log N) without materializing text.
+func byteOffsetToLSPPos(rp text.Rope, offset int) (Position, error) {
+	lc, err := rp.ByteToLineCol(offset)
+	if err != nil {
+		return Position{}, err
+	}
+	u16, err := rp.ByteToUTF16(offset)
+	if err != nil {
+		return Position{}, err
+	}
+	lineU16, err := rp.ByteToUTF16(offset - lc.Col)
+	if err != nil {
+		return Position{}, err
+	}
+	return Position{Line: lc.Line, Character: u16 - lineU16}, nil
 }
 
 // Definition queries `textDocument/definition` for (line, utf16Col).
