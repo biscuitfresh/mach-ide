@@ -111,7 +111,7 @@ func TestM6AlphaSelfHostingFlutterDartWorkflow(t *testing.T) {
 					"result": map[string]any{
 						"valueId":           "w-root",
 						"widgetRuntimeType": "MachPreview",
-						"creationLocation":  map[string]any{"file": "file://" + mainDart, "line": 1},
+						"creationLocation":  map[string]any{"file": "file:///" + strings.TrimPrefix(filepath.ToSlash(mainDart), "/"), "line": 1},
 					},
 				},
 			})
@@ -122,7 +122,7 @@ func TestM6AlphaSelfHostingFlutterDartWorkflow(t *testing.T) {
 					"result": map[string]any{
 						"valueId":           "w-root",
 						"widgetRuntimeType": "MachPreview",
-						"creationLocation":  map[string]any{"file": "file://" + mainDart, "line": 1},
+						"creationLocation":  map[string]any{"file": "file:///" + strings.TrimPrefix(filepath.ToSlash(mainDart), "/"), "line": 1},
 					},
 				},
 			})

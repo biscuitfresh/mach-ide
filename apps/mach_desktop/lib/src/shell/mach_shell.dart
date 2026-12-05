@@ -114,6 +114,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   List<FlutterDeviceDto> _flutterDevices = const <FlutterDeviceDto>[];
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
+  bool _outputCopied = false;
+  Timer? _outputCopiedTimer;
   late EditorDisplaySnapshotDto _activeSnapshot;
   bool _softWrapEnabled = false;
   bool _autoSaveEnabled = true;
@@ -356,6 +358,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
+    _outputCopiedTimer?.cancel();
     _logPollTimer?.cancel();
     _terminalPollTimer?.cancel();
     _terminalInputController.dispose();
@@ -1226,7 +1229,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    // Create new branch inline bar
+                    // Create new branch (or initialize Git repo) inline bar
                     Padding(
                       padding: const EdgeInsets.all(8),
                       child: Row(
@@ -1246,7 +1249,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     valueListenable: newBranchCtrl,
                                     builder: (_, TextEditingValue val, _) => val.text.isEmpty
                                         ? Text(
-                                            'New branch name…',
+                                            _gitIsRepo
+                                                ? 'New branch name…'
+                                                : 'Initial branch (default: main)…',
                                             style: TextStyle(
                                               color: tokens.textSecondary,
                                               fontFamily: 'monospace',
@@ -1267,6 +1272,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     backgroundCursorColor: tokens.selectionBg,
                                     onSubmitted: (String val) async {
                                       final String name = val.trim();
+                                      if (!_gitIsRepo) {
+                                        Navigator.of(dialogCtx).pop();
+                                        await _initGitRepository(
+                                          initialBranch: name.isEmpty ? 'main' : name,
+                                        );
+                                        return;
+                                      }
                                       if (name.isEmpty) return;
                                       Navigator.of(dialogCtx).pop();
                                       await _checkoutGitBranch(name, create: true);
@@ -1281,6 +1293,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
                             onTap: () async {
                               final String name = newBranchCtrl.text.trim();
+                              if (!_gitIsRepo) {
+                                Navigator.of(dialogCtx).pop();
+                                await _initGitRepository(
+                                  initialBranch: name.isEmpty ? 'main' : name,
+                                );
+                                return;
+                              }
                               if (name.isEmpty) return;
                               Navigator.of(dialogCtx).pop();
                               await _checkoutGitBranch(name, create: true);
@@ -1292,7 +1311,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
                               ),
                               child: Text(
-                                '+ New',
+                                _gitIsRepo ? '+ New' : '+ Init',
                                 style: TextStyle(
                                   color: tokens.canvasBg,
                                   fontSize: 11,
@@ -1308,9 +1327,41 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                     if (!_gitIsRepo)
                       Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Text(
-                          'Current workspace is not a Git repository.',
-                          style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              'Current workspace is not a Git repository.',
+                              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                key: const Key('mach_git_menu_init_repo_btn'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: tokens.accent,
+                                  foregroundColor: tokens.canvasBg,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  final String name = newBranchCtrl.text.trim();
+                                  Navigator.of(dialogCtx).pop();
+                                  await _initGitRepository(
+                                    initialBranch: name.isEmpty ? 'main' : name,
+                                  );
+                                },
+                                icon: const Icon(Icons.call_split, size: 14),
+                                label: const Text(
+                                  'Initialize Git Repository',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       )
                     else
@@ -5072,8 +5123,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     try {
       final dynamic stRaw =
           await widget.client.dispatchCommand('vcs.status', const <String, dynamic>{});
-      final dynamic logRaw =
-          await widget.client.dispatchCommand('vcs.log', const <String, dynamic>{'limit': 40});
+      dynamic logRaw;
+      try {
+        logRaw =
+            await widget.client.dispatchCommand('vcs.log', const <String, dynamic>{'limit': 40});
+      } catch (_) {}
       dynamic branchesRaw;
       try {
         branchesRaw = await widget.client.dispatchCommand('vcs.branches', const <String, dynamic>{});
@@ -5267,6 +5321,51 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       }
       return false;
     }
+  }
+
+  Future<void> _initGitRepository({String? initialBranch}) async {
+    final String branch = (initialBranch ?? '').trim();
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.init',
+        <String, dynamic>{if (branch.isNotEmpty) 'branch': branch},
+      );
+      final String createdBranch = (raw is Map<String, dynamic>
+              ? (raw['branch'] as String?)
+              : null) ??
+          (branch.isNotEmpty ? branch : 'main');
+      if (mounted) {
+        setState(() {
+          _gitIsRepo = true;
+          _gitBranch = createdBranch;
+          _statusMessage = 'Initialized Git repository on branch $createdBranch';
+        });
+      }
+      await _refreshGitBranchHeader();
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.init failed: $err');
+      }
+    }
+  }
+
+  Future<void> _copyCurrentBottomOutput() async {
+    final String text = _bottomTab == 'debug'
+        ? _debugSummary
+        : (_bottomTab == 'problems'
+            ? _problemsSummary
+            : (_bottomTab == 'polyglot' ? _polyglotSummary : _statusMessage));
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _outputCopiedTimer?.cancel();
+    setState(() => _outputCopied = true);
+    _outputCopiedTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) {
+        setState(() => _outputCopied = false);
+      }
+    });
   }
 
   Future<void> _checkoutGitBranch(String branch, {required bool create}) async {
@@ -6198,6 +6297,26 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   ),
                 ),
               ],
+              if (_bottomTab == 'run' ||
+                  _bottomTab == 'debug' ||
+                  _bottomTab == 'problems' ||
+                  _bottomTab == 'polyglot')
+                IconButton(
+                  key: const Key('mach_copy_output_btn'),
+                  tooltip: _outputCopied ? 'Copied to Clipboard' : 'Copy Output',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(
+                    _outputCopied ? Icons.check : Icons.copy_outlined,
+                    size: 14,
+                    color: _outputCopied ? tokens.runGreen : tokens.textSecondary,
+                  ),
+                  onPressed: _copyCurrentBottomOutput,
+                ),
               IconButton(
                 tooltip: 'Detach Run Dock',
                 padding: EdgeInsets.zero,
@@ -6388,6 +6507,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         onCheckoutBranch: _checkoutGitBranch,
         onMergeBranch: _mergeGitBranch,
         onAbortMerge: _abortGitMerge,
+        onInitRepo: () => _initGitRepository(initialBranch: 'main'),
       );
     }
     if (_bottomTab == 'terminal') {
@@ -6409,133 +6529,153 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
     if (_bottomTab == 'polyglot') {
       if (_polyglotEdges.isEmpty) {
-        return SingleChildScrollView(
-          child: Text(
-            _polyglotSummary,
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontFamily: 'monospace',
-              fontSize: 12,
+        return SelectionArea(
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: double.infinity,
+              child: Text(
+                _polyglotSummary,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                ),
+              ),
             ),
           ),
         );
       }
-      return ListView.builder(
-        itemCount: _polyglotEdges.length,
-        itemBuilder: (BuildContext ctx, int idx) {
-          final Map<String, dynamic> e = _polyglotEdges[idx];
-          final String kind = (e['kind'] as String?) ?? '';
-          final String contract = (e['contract'] as String?) ?? '';
-          final Map<String, dynamic> goSide =
-              e['goSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
-          final Map<String, dynamic> dartSide =
-              e['dartSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
-          final String goPath = (goSide['path'] as String?) ?? '';
-          final int goLine = (goSide['line'] as num?)?.toInt() ?? 1;
-          final String dartPath = (dartSide['path'] as String?) ?? '';
-          final int dartLine = (dartSide['line'] as num?)?.toInt() ?? 1;
-          return InkWell(
-            onTap: () {
-              if (goPath.isNotEmpty && File(goPath).existsSync()) {
-                _openWorkspaceFile(goPath);
-              } else {
-                setState(() => _statusMessage = 'Polyglot edge [$kind] $contract -> $goPath:$goLine');
-              }
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text(
-                '[$kind] $contract   Go: $goPath:$goLine  ↔  Dart: $dartPath:$dartLine',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontFamily: 'monospace',
-                  fontSize: 11.5,
+      return SelectionArea(
+        child: ListView.builder(
+          itemCount: _polyglotEdges.length,
+          itemBuilder: (BuildContext ctx, int idx) {
+            final Map<String, dynamic> e = _polyglotEdges[idx];
+            final String kind = (e['kind'] as String?) ?? '';
+            final String contract = (e['contract'] as String?) ?? '';
+            final Map<String, dynamic> goSide =
+                e['goSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+            final Map<String, dynamic> dartSide =
+                e['dartSide'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+            final String goPath = (goSide['path'] as String?) ?? '';
+            final int goLine = (goSide['line'] as num?)?.toInt() ?? 1;
+            final String dartPath = (dartSide['path'] as String?) ?? '';
+            final int dartLine = (dartSide['line'] as num?)?.toInt() ?? 1;
+            return InkWell(
+              onTap: () {
+                if (goPath.isNotEmpty && File(goPath).existsSync()) {
+                  _openWorkspaceFile(goPath);
+                } else {
+                  setState(() => _statusMessage = 'Polyglot edge [$kind] $contract -> $goPath:$goLine');
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  '[$kind] $contract   Go: $goPath:$goLine  ↔  Dart: $dartPath:$dartLine',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontFamily: 'monospace',
+                    fontSize: 11.5,
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       );
     }
     if (_bottomTab == 'problems') {
       if (_problemItems.isEmpty) {
-        return SingleChildScrollView(
-          child: Text(
-            _problemsSummary,
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontFamily: 'monospace',
-              fontSize: 12,
+        return SelectionArea(
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: double.infinity,
+              child: Text(
+                _problemsSummary,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                ),
+              ),
             ),
           ),
         );
       }
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            _problemsSummary.split('\n').first,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: ListView.builder(
-              itemCount: _problemItems.length,
-              itemBuilder: (BuildContext ctx, int idx) {
-                final Map<String, dynamic> p = _problemItems[idx];
-                final String sev = (p['severity'] as String?) ?? 'error';
-                final String path = (p['path'] as String?) ?? '';
-                final int line = (p['line'] as num?)?.toInt() ?? 1;
-                final int col = (p['col'] as num?)?.toInt() ?? 1;
-                final String msg = (p['message'] as String?) ?? '';
-                return InkWell(
-                  onTap: () => _jumpToProblem(p),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          sev == 'error' ? Icons.error_outline : Icons.warning_amber_outlined,
-                          size: 13,
-                          color: sev == 'error' ? tokens.errorRed : tokens.syntaxFunction,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            '$path:$line:$col — $msg',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontFamily: 'monospace',
-                              fontSize: 11.5,
+      return SelectionArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              _problemsSummary.split('\n').first,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+            ),
+            const SizedBox(height: 4),
+            Expanded(
+              child: ListView.builder(
+                itemCount: _problemItems.length,
+                itemBuilder: (BuildContext ctx, int idx) {
+                  final Map<String, dynamic> p = _problemItems[idx];
+                  final String sev = (p['severity'] as String?) ?? 'error';
+                  final String path = (p['path'] as String?) ?? '';
+                  final int line = (p['line'] as num?)?.toInt() ?? 1;
+                  final int col = (p['col'] as num?)?.toInt() ?? 1;
+                  final String msg = (p['message'] as String?) ?? '';
+                  return InkWell(
+                    onTap: () => _jumpToProblem(p),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: <Widget>[
+                          Icon(
+                            sev == 'error' ? Icons.error_outline : Icons.warning_amber_outlined,
+                            size: 13,
+                            color: sev == 'error' ? tokens.errorRed : tokens.syntaxFunction,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '$path:$line:$col — $msg',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontFamily: 'monospace',
+                                fontSize: 11.5,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
     final String bodyText = _bottomTab == 'debug'
         ? _debugSummary
         : _statusMessage;
-    return SingleChildScrollView(
-      child: Text(
-        bodyText,
-        style: TextStyle(
-          color: tokens.textPrimary,
-          fontFamily: 'monospace',
-          fontSize: 12,
+    return SelectionArea(
+      key: const Key('mach_output_selectable_text'),
+      child: SingleChildScrollView(
+        child: SizedBox(
+          width: double.infinity,
+          child: Text(
+            bodyText,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontFamily: 'monospace',
+              fontSize: 12,
+            ),
+          ),
         ),
       ),
     );

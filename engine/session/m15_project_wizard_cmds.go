@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"unicode"
 
 	"mach.dev/engine/project"
+	"mach.dev/engine/vcs"
 	"mach.dev/engine/vfs"
 )
 
@@ -423,7 +425,7 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "workspace.createProject",
 		Summary:     "Scaffold a new Go, Flutter, Polyglot, or Empty project and optionally open it as the active workspace",
-		ParamSchema: `{"parentDir": "string", "name": "string", "template": "string", "modulePath": "optional string", "openAfterCreate": "optional bool"}`,
+		ParamSchema: `{"parentDir": "string", "name": "string", "template": "string", "modulePath": "optional string", "openAfterCreate": "optional bool", "initGit": "optional bool"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				ParentDir       string `json:"parentDir"`
@@ -431,6 +433,7 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 				Template        string `json:"template"`
 				ModulePath      string `json:"modulePath"`
 				OpenAfterCreate *bool  `json:"openAfterCreate"`
+				InitGit         *bool  `json:"initGit"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
@@ -471,6 +474,19 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 				createdRel = append(createdRel, rel)
 			}
 
+			initGit := true
+			if p.InitGit != nil {
+				initGit = *p.InitGit
+			}
+			gitInitialized := false
+			if initGit {
+				gctx, gcancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if st, gitErr := vcs.InitRepository(gctx, targetRoot, "main"); gitErr == nil && st.IsRepo {
+					gitInitialized = true
+				}
+				gcancel()
+			}
+
 			entryAbs := filepath.Join(targetRoot, filepath.FromSlash(entryRel))
 			openAfter := true
 			if p.OpenAfterCreate != nil {
@@ -490,14 +506,15 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 			}
 
 			return map[string]any{
-				"rootDir":    targetRoot,
-				"name":       strings.TrimSpace(p.Name),
-				"template":   tmplID,
-				"entryFile":  entryAbs,
-				"entryRel":   entryRel,
-				"files":      createdRel,
-				"opened":     openAfter,
-				"workspace":  openResult,
+				"rootDir":        targetRoot,
+				"name":           strings.TrimSpace(p.Name),
+				"template":       tmplID,
+				"entryFile":      entryAbs,
+				"entryRel":       entryRel,
+				"files":          createdRel,
+				"opened":         openAfter,
+				"gitInitialized": gitInitialized,
+				"workspace":      openResult,
 			}, nil
 		},
 	})

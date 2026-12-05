@@ -396,7 +396,11 @@ func Log(ctx context.Context, rootDir string, limit int) ([]CommitEntry, error) 
 	format := strings.Join([]string{"%H", "%h", "%P", "%an", "%ad", "%s", "%D"}, sep)
 	out, stderr, err := runGit(ctx, rootDir, nil, "log", "-n", strconv.Itoa(limit), "--date=short", "--format="+format)
 	if err != nil {
-		return nil, fmt.Errorf("git log failed: %s", strings.TrimSpace(stderr))
+		trimmed := strings.TrimSpace(stderr)
+		if strings.Contains(strings.ToLower(trimmed), "does not have any commits yet") {
+			return []CommitEntry{}, nil
+		}
+		return nil, fmt.Errorf("git log failed: %s", trimmed)
 	}
 
 	var entries []CommitEntry

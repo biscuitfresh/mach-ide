@@ -122,3 +122,45 @@ func TestM17VCSBranchesMergeAndCustomThreeWayResolution(t *testing.T) {
 		t.Fatalf("merge commit failed: %v", err)
 	}
 }
+
+func TestVCSInitAndUnbornBranchCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(vfs.NewOSFS(filepath.Join(t.TempDir(), "history")))
+	defer s.Close()
+	openRaw, _ := json.Marshal(map[string]any{"rootDir": dir})
+	if _, err := s.Dispatch("workspace.open", openRaw); err != nil {
+		t.Fatalf("workspace.open failed: %v", err)
+	}
+
+	// Before vcs.init, vcs.checkout returns a clear non-repo message.
+	if _, err := s.Dispatch("vcs.checkout", json.RawMessage(`{"branch":"feat/a","create":true}`)); err == nil || !strings.Contains(err.Error(), "not a Git repository") {
+		t.Fatalf("expected non-repo error before vcs.init, got %v", err)
+	}
+
+	// Initialize Git repository with default branch "main".
+	initRaw, err := s.Dispatch("vcs.init", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("vcs.init failed: %v", err)
+	}
+	initBytes, _ := json.Marshal(initRaw)
+	if !strings.Contains(string(initBytes), `"initialized":true`) || !strings.Contains(string(initBytes), `"branch":"main"`) {
+		t.Fatalf("unexpected vcs.init response: %s", string(initBytes))
+	}
+
+	// Creating a new branch on an unborn repo (0 commits yet) works seamlessly.
+	coRaw, err := s.Dispatch("vcs.checkout", json.RawMessage(`{"branch":"feat/init","create":true}`))
+	if err != nil {
+		t.Fatalf("vcs.checkout on unborn repo failed: %v", err)
+	}
+	coBytes, _ := json.Marshal(coRaw)
+	if !strings.Contains(string(coBytes), `"branch":"feat/init"`) {
+		t.Fatalf("expected feat/init branch, got %s", string(coBytes))
+	}
+}

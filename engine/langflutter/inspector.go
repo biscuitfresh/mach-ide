@@ -258,10 +258,14 @@ func convertDiagnosticsNode(raw rawDiagnosticsNode) WidgetInspectorNode {
 
 func normalizeFileURI(raw string) string {
 	if strings.HasPrefix(raw, "file://") {
-		if u, err := url.Parse(raw); err == nil {
+		slashed := strings.ReplaceAll(raw, `\`, `/`)
+		if u, err := url.Parse(slashed); err == nil {
 			p := u.Path
 			if unescaped, err2 := url.PathUnescape(u.Path); err2 == nil {
 				p = unescaped
+			}
+			if u.Host != "" && len(u.Host) == 2 && u.Host[1] == ':' {
+				p = u.Host + p
 			}
 			if len(p) >= 3 && p[0] == '/' && p[2] == ':' &&
 				((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) {
@@ -269,6 +273,11 @@ func normalizeFileURI(raw string) string {
 			}
 			return filepath.Clean(filepath.FromSlash(p))
 		}
+		trimmed := strings.TrimPrefix(slashed, "file://")
+		if len(trimmed) >= 3 && trimmed[0] == '/' && trimmed[2] == ':' {
+			trimmed = trimmed[1:]
+		}
+		return filepath.Clean(filepath.FromSlash(trimmed))
 	}
 	return raw
 }

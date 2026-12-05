@@ -269,16 +269,18 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        txt,
-                        softWrap: true,
-                        style: TextStyle(
-                          color: lineColor,
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                          height: 1.35,
-                          fontWeight: isInputEcho ? FontWeight.w600 : FontWeight.w400,
-                          fontStyle: stream == 'system' ? FontStyle.italic : FontStyle.normal,
+                      SelectionArea(
+                        child: Text(
+                          txt,
+                          softWrap: true,
+                          style: TextStyle(
+                            color: lineColor,
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            height: 1.35,
+                            fontWeight: isInputEcho ? FontWeight.w600 : FontWeight.w400,
+                            fontStyle: stream == 'system' ? FontStyle.italic : FontStyle.normal,
+                          ),
                         ),
                       ),
                       if (links.isNotEmpty)

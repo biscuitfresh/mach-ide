@@ -96,4 +96,63 @@ void main() {
     expect(find.text('Keyboard Shortcuts & Tips'), findsOneWidget);
     expect(find.text('Ctrl+Shift+A'), findsOneWidget);
   });
+
+  testWidgets('Output window is selectable/copyable and non-Git workspace offers Initialize Git Repository in dropdown',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final _NonRepoClient client = _NonRepoClient();
+    await tester.pumpWidget(MachApp(client: client));
+    await tester.pumpAndSettle();
+
+    // RUN · OUTPUT uses SelectableText and provides a Copy Output button.
+    expect(find.byKey(const Key('mach_output_selectable_text')), findsOneWidget);
+    expect(find.byKey(const Key('mach_copy_output_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('mach_copy_output_btn')));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Opening Git branch dropdown when not a Git repo offers Initialize Git Repository.
+    await tester.tap(find.byKey(const Key('mach_git_branch_dropdown')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_git_menu_init_repo_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('mach_git_menu_init_repo_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.init'));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('mach_git_branch_dropdown')),
+        matching: find.text('main'),
+      ),
+      findsOneWidget,
+    );
+  });
+}
+
+class _NonRepoClient extends FallbackPreviewEngineClient {
+  bool _initialized = false;
+
+  @override
+  Future<dynamic> dispatchCommand(String commandId, Map<String, dynamic> params) async {
+    if (commandId == 'vcs.status' && !_initialized) {
+      dispatchedCommands.add(commandId);
+      return <String, dynamic>{
+        'gitAvailable': true,
+        'isRepo': false,
+        'branch': '',
+        'ahead': 0,
+        'behind': 0,
+        'files': const <Map<String, dynamic>>[],
+        'conflicts': 0,
+        'error': 'fatal: not a git repository',
+      };
+    }
+    if (commandId == 'vcs.branches' && !_initialized) {
+      dispatchedCommands.add(commandId);
+      throw StateError('vcs: not a git repository');
+    }
+    if (commandId == 'vcs.init') {
+      _initialized = true;
+    }
+    return super.dispatchCommand(commandId, params);
+  }
 }

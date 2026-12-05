@@ -30,6 +30,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   List<Map<String, dynamic>> _templates = const <Map<String, dynamic>>[];
   String _selectedTemplateId = 'go-cli';
   bool _moduleCustomized = false;
+  bool _initGit = true;
   bool _creating = false;
   String _error = '';
 
@@ -128,6 +129,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           if (_showsGoModule && _moduleController.text.trim().isNotEmpty)
             'modulePath': _moduleController.text.trim(),
           'openAfterCreate': true,
+          'initGit': _initGit,
         },
       );
       if (!mounted) return;
@@ -444,6 +446,42 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                     .toList(growable: false),
                               ),
                             ],
+                            const SizedBox(height: 10),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: () => setState(() => _initGit = !_initGit),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: Checkbox(
+                                        value: _initGit,
+                                        activeColor: tokens.accent,
+                                        checkColor: tokens.canvasBg,
+                                        side: BorderSide(color: tokens.borderSubtle),
+                                        onChanged: (bool? v) =>
+                                            setState(() => _initGit = v ?? true),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        'Initialize Git repository (branch: main)',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: tokens.textPrimary,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                             if (_error.isNotEmpty) ...<Widget>[
                               const SizedBox(height: 8),
                               Text(

@@ -443,6 +443,35 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 	})
 
 	reg.Register(CommandSpec{
+		ID:          "vcs.init",
+		Summary:     "Initialize a new Git repository in the active workspace with an optional initial branch name",
+		ParamSchema: `{"branch": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Branch string `json:"branch"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := vcs.InitRepository(ctx, root, p.Branch)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return map[string]any{
+				"initialized": st.IsRepo,
+				"branch":      st.Branch,
+				"status":      st,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
 		ID:          "vcs.checkout",
 		Summary:     "Switch to an existing Git branch or create and switch to a new branch",
 		ParamSchema: `{"branch": "string", "create": "optional bool"}`,

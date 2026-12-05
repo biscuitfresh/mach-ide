@@ -134,11 +134,51 @@ func ListBranches(ctx context.Context, rootDir string) (BranchesResult, error) {
 	return res, nil
 }
 
+// InitRepository initializes a Git repository in rootDir with initialBranch (default "main").
+// If rootDir is already a Git repository, it returns its current status without failing.
+func InitRepository(ctx context.Context, rootDir, initialBranch string) (RepoStatus, error) {
+	dir := strings.TrimSpace(rootDir)
+	if dir == "" {
+		return RepoStatus{}, errors.New("vcs: workspace rootDir is required")
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return RepoStatus{}, fmt.Errorf("vcs: directory %q does not exist", dir)
+	}
+	branch := strings.TrimSpace(initialBranch)
+	if branch == "" {
+		branch = "main"
+	} else {
+		clean, err := sanitizeBranchName(branch)
+		if err != nil {
+			return RepoStatus{}, err
+		}
+		branch = clean
+	}
+	if cur := Status(ctx, dir); cur.IsRepo {
+		return cur, nil
+	}
+	if _, stderr, err := runGit(ctx, dir, nil, "init", "-b", branch); err != nil {
+		// Fallback for older Git binaries that do not support `git init -b`.
+		if _, stderr2, err2 := runGit(ctx, dir, nil, "init"); err2 != nil {
+			msg := strings.TrimSpace(stderr2)
+			if msg == "" {
+				msg = strings.TrimSpace(stderr)
+			}
+			return RepoStatus{}, fmt.Errorf("git init failed: %s", msg)
+		}
+		_, _, _ = runGit(ctx, dir, nil, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	}
+	return Status(ctx, dir), nil
+}
+
 // CheckoutBranch switches to an existing branch or creates and switches to a new branch when create=true.
 func CheckoutBranch(ctx context.Context, rootDir, branch string, create bool) (RepoStatus, error) {
 	clean, err := sanitizeBranchName(branch)
 	if err != nil {
 		return RepoStatus{}, err
+	}
+	if st := Status(ctx, rootDir); !st.IsRepo {
+		return RepoStatus{}, errors.New("vcs: workspace is not a Git repository (initialize Git with vcs.init first)")
 	}
 	var args []string
 	if create {

@@ -158,6 +158,7 @@ func Items() []Item {
 		{ID: "vcs.commit", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Commit…"}, Label: "Commit Staged Changes…", DefaultShortcut: "Ctrl+K", ExpectedReach: ReachEngine},
 		{ID: "vcs.log", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Show Log Graph"}, Label: "Show Git Log Graph", ExpectedReach: ReachEngine},
 		{ID: "vcs.branches", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Branches…"}, Label: "List Git Branches…", ExpectedReach: ReachEngine},
+		{ID: "vcs.init", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Initialize Git Repository"}, Label: "Initialize Git Repository", ExpectedReach: ReachEngine},
 		{ID: "vcs.checkout", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Checkout Branch…"}, Label: "Checkout or Create Branch…", ExpectedReach: ReachEngine},
 		{ID: "vcs.merge", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Merge Branch…"}, Label: "Merge Branch into Current…", ExpectedReach: ReachEngine},
 		{ID: "vcs.clone", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Clone Repository…"}, Label: "Clone Git Repository…", ExpectedReach: ReachEngine},

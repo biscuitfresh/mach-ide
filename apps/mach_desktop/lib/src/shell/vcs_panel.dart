@@ -39,6 +39,7 @@ class MachVcsPanel extends StatefulWidget {
     required this.onCheckoutBranch,
     required this.onMergeBranch,
     required this.onAbortMerge,
+    this.onInitRepo,
   });
 
   final String branch;
@@ -68,6 +69,7 @@ class MachVcsPanel extends StatefulWidget {
   final Future<void> Function(String branch, {required bool create}) onCheckoutBranch;
   final Future<void> Function(String sourceBranch) onMergeBranch;
   final Future<void> Function() onAbortMerge;
+  final Future<void> Function()? onInitRepo;
 
   @override
   State<MachVcsPanel> createState() => _MachVcsPanelState();
@@ -559,9 +561,35 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
   }) {
     if (!widget.isRepo) {
       return Center(
-        child: Text(
-          widget.summary,
-          style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              widget.summary.isNotEmpty
+                  ? widget.summary
+                  : 'Current workspace is not a Git repository.',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+            ),
+            if (widget.onInitRepo != null) ...<Widget>[
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                key: const Key('mach_vcs_panel_init_git_btn'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: tokens.accent,
+                  foregroundColor: tokens.canvasBg,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: widget.onInitRepo,
+                icon: const Icon(Icons.call_split, size: 14),
+                label: const Text(
+                  'Initialize Git Repository',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ],
         ),
       );
     }

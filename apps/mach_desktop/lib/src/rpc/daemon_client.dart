@@ -1278,6 +1278,23 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               )
               .toList(growable: false),
         };
+      case 'vcs.init':
+        final String initBranch = ((params['branch'] as String?) ?? '').trim();
+        _previewBranch = initBranch.isEmpty ? 'main' : initBranch;
+        if (!_previewBranches.any((Map<String, dynamic> b) => b['name'] == _previewBranch)) {
+          _previewBranches.insert(0, <String, dynamic>{
+            'name': _previewBranch,
+            'current': true,
+            'shortHash': '',
+            'subject': 'Initial branch $_previewBranch',
+            'remote': false,
+          });
+        }
+        return <String, dynamic>{
+          'initialized': true,
+          'branch': _previewBranch,
+          'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
+        };
       case 'vcs.checkout':
         final String nextBranch = ((params['branch'] as String?) ?? '').trim();
         final bool create = (params['create'] as bool?) ?? false;
