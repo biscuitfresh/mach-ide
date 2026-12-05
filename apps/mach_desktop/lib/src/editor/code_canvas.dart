@@ -433,12 +433,24 @@ class CodeCanvasRenderBox extends RenderBox {
   @override
   bool hitTestSelf(Offset position) => true;
 
+  /// Returns the cached paragraph width for [lineText] (used in resize regression tests).
+  double? debugCachedLineWidth(String lineText) {
+    final ui.Paragraph? para = _codeParaCache[lineText];
+    return para?.longestLine;
+  }
+
   /// Number of visible rows fitting in the current painted viewport height.
   int get visibleLineCount =>
       hasSize ? ((size.height - topPadding) / lineHeight).floor().clamp(1, 500) : 40;
 
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
+
+  @override
+  void performResize() {
+    super.performResize();
+    markNeedsPaint();
+  }
 
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
@@ -778,7 +790,7 @@ class CodeCanvasRenderBox extends RenderBox {
 
       // 6. Syntax-highlighted source line via cached ParagraphBuilder
       final ui.Paragraph codePara =
-          _getTokenizedLineParagraph(row, isAscii, hasTabs, maxCodeWidth);
+          _getTokenizedLineParagraph(row, isAscii, hasTabs);
       canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
 
       // 6b. Live diagnostic squiggle underlines (error / warning / info)
@@ -952,7 +964,6 @@ class CodeCanvasRenderBox extends RenderBox {
     DisplayLineDto row,
     bool isAscii,
     bool hasTabs,
-    double maxWidth,
   ) {
     final String cacheKey = row.tokens.isEmpty
         ? row.text
@@ -1004,7 +1015,8 @@ class CodeCanvasRenderBox extends RenderBox {
         pb.pop();
       }
     }
-    final ui.Paragraph built = pb.build()..layout(ui.ParagraphConstraints(width: maxWidth));
+    final ui.Paragraph built = pb.build()
+      ..layout(const ui.ParagraphConstraints(width: double.infinity));
     _codeParaCache[cacheKey] = built;
     if (_codeParaCache.length > _maxParagraphCacheEntries) {
       final String oldest = _codeParaCache.keys.first;
