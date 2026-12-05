@@ -65,6 +65,21 @@ type StubIndex struct {
 	files    []fileRecord
 	stubs    []indexedStub
 	trigrams map[uint32][]uint32 // lowercase 3-byte trigram -> sorted fileIDs
+
+	// gen counts committed content changes; savedGen is the gen last
+	// persisted to (or loaded from) disk. They let callers skip a no-op save.
+	gen       uint64
+	savedGen  uint64
+	persisted bool // true once Load/Save has synced savedGen with disk
+}
+
+// NeedsSave reports whether the in-memory index differs from the last copy
+// loaded from or saved to disk. A never-loaded, never-saved index reports
+// true so a first save still happens.
+func (idx *StubIndex) NeedsSave() bool {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return !idx.persisted || idx.gen != idx.savedGen
 }
 
 func NewStubIndex() *StubIndex {
@@ -99,6 +114,7 @@ func (idx *StubIndex) ReplaceAll(stubs []SymbolStub) {
 	idx.files = files
 	idx.stubs = items
 	idx.trigrams = make(map[uint32][]uint32)
+	idx.gen++
 	idx.mu.Unlock()
 }
 

@@ -161,7 +161,7 @@ func registerM4KeymapAndJobCommands(reg *CommandRegistry) {
 					return nil
 				}
 				report(0.9)
-				if _, isOSFS := s.fsys.(*vfs.OSFS); isOSFS {
+				if _, isOSFS := s.fsys.(*vfs.OSFS); isOSFS && s.stubIndex.NeedsSave() {
 					_ = s.stubIndex.SaveFile(filepath.Join(cleanRoot, ".mach", "index", "mach.idx"))
 				}
 				return nil

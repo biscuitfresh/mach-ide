@@ -352,7 +352,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			if idxErr != nil {
 				return nil, idxErr
 			}
-			if isOSFS {
+			// After a warm load with no changes the on-disk index is already
+			// current, so skip re-encoding and rewriting it.
+			if isOSFS && s.stubIndex.NeedsSave() {
 				_ = s.stubIndex.SaveFile(indexPath)
 			}
 

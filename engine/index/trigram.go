@@ -60,39 +60,28 @@ func (idx *StubIndex) IndexWorkspaceCancelable(fsys vfs.FS, rootDir string, extr
 		extractor = ScanDefaultSymbols
 	}
 
-	// Build lookup of previously cached files, stubs, and per-file trigrams for incremental reuse.
+	// Cheap pass first: only file fingerprints, so an unchanged workspace
+	// never pays for rebuilding per-file stub/trigram tables.
 	idx.mu.RLock()
-	prevFileByPath := make(map[string]uint32, len(idx.files))
-	for i, f := range idx.files {
-		prevFileByPath[f.Path] = uint32(i)
-	}
+	prevGen := idx.gen
 	prevFiles := idx.files
-	prevStubsByFile := make([][]SymbolStub, len(idx.files))
-	for i := range idx.stubs {
-		it := &idx.stubs[i]
-		if int(it.fileID) < len(prevStubsByFile) {
-			prevStubsByFile[it.fileID] = append(prevStubsByFile[it.fileID], it.stub)
-		}
-	}
-	prevTrisByFile := make([][]uint32, len(idx.files))
-	for tri, postings := range idx.trigrams {
-		for _, fid := range postings {
-			if int(fid) < len(prevTrisByFile) {
-				prevTrisByFile[fid] = append(prevTrisByFile[fid], tri)
-			}
-		}
+	prevFileByPath := make(map[string]uint32, len(prevFiles))
+	for i, f := range prevFiles {
+		prevFileByPath[f.Path] = uint32(i)
 	}
 	idx.mu.RUnlock()
 
 	type fileResult struct {
-		rec   fileRecord
-		stubs []SymbolStub
-		tris  []uint32
+		rec    fileRecord
+		stubs  []SymbolStub
+		tris   []uint32
 		reused bool
+		oldID  uint32
 	}
 
 	results := make([]fileResult, len(files))
 	var toIndex []int
+	sameLayout := len(files) == len(prevFiles)
 
 	for i, p := range files {
 		if tok.IsCancelled() {
@@ -113,17 +102,61 @@ func (idx *StubIndex) IndexWorkspaceCancelable(fsys vfs.FS, rootDir string, extr
 		if oldID, ok := prevFileByPath[p]; ok {
 			oldRec := prevFiles[oldID]
 			if oldRec.ModTimeUnixNano == modNano && oldRec.SizeBytes == sizeBytes && modNano != 0 {
-				results[i] = fileResult{
-					rec:    rec,
-					stubs:  prevStubsByFile[oldID],
-					tris:   prevTrisByFile[oldID],
-					reused: true,
+				results[i] = fileResult{rec: rec, reused: true, oldID: oldID}
+				if int(oldID) != i {
+					sameLayout = false
 				}
 				continue
 			}
 		}
+		sameLayout = false
 		results[i].rec = rec
 		toIndex = append(toIndex, i)
+	}
+
+	// Nothing changed (same files, same order, same fingerprints): the
+	// committed index is already exactly what a rebuild would produce.
+	if sameLayout {
+		idx.mu.RLock()
+		if idx.gen == prevGen {
+			stats := IndexStats{
+				TotalFiles:   len(idx.files),
+				ReusedFiles:  len(idx.files),
+				TotalSymbols: len(idx.stubs),
+				TrigramKeys:  len(idx.trigrams),
+			}
+			idx.mu.RUnlock()
+			return stats, nil
+		}
+		idx.mu.RUnlock()
+	}
+
+	// Something changed: gather the previous per-file stubs and trigrams for reuse.
+	idx.mu.RLock()
+	prevStubsByFile := make([][]SymbolStub, len(idx.files))
+	for i := range idx.stubs {
+		it := &idx.stubs[i]
+		if int(it.fileID) < len(prevStubsByFile) {
+			prevStubsByFile[it.fileID] = append(prevStubsByFile[it.fileID], it.stub)
+		}
+	}
+	prevTrisByFile := make([][]uint32, len(idx.files))
+	for tri, postings := range idx.trigrams {
+		for _, fid := range postings {
+			if int(fid) < len(prevTrisByFile) {
+				prevTrisByFile[fid] = append(prevTrisByFile[fid], tri)
+			}
+		}
+	}
+	idx.mu.RUnlock()
+	for i := range results {
+		if results[i].reused {
+			old := results[i].oldID
+			if int(old) < len(prevStubsByFile) {
+				results[i].stubs = prevStubsByFile[old]
+				results[i].tris = prevTrisByFile[old]
+			}
+		}
 	}
 
 	if len(toIndex) > 0 {
@@ -204,6 +237,7 @@ func (idx *StubIndex) IndexWorkspaceCancelable(fsys vfs.FS, rootDir string, extr
 	idx.files = nextFiles
 	idx.stubs = nextStubs
 	idx.trigrams = nextTris
+	idx.gen++
 	idx.mu.Unlock()
 
 	return IndexStats{

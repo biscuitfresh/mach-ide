@@ -91,6 +91,7 @@ func (idx *StubIndex) SaveFile(path string) error {
 
 	idx.mu.RLock()
 	payload := idx.encodePayloadLocked()
+	savedGen := idx.gen
 	idx.mu.RUnlock()
 
 	checksum := crc32.ChecksumIEEE(payload)
@@ -135,6 +136,10 @@ func (idx *StubIndex) SaveFile(path string) error {
 		return err
 	}
 	cleanup = false
+	idx.mu.Lock()
+	idx.savedGen = savedGen
+	idx.persisted = true
+	idx.mu.Unlock()
 	return nil
 }
 
@@ -168,6 +173,9 @@ func (idx *StubIndex) LoadFile(path string) error {
 	idx.files = files
 	idx.stubs = stubs
 	idx.trigrams = trigrams
+	idx.gen++
+	idx.savedGen = idx.gen
+	idx.persisted = true
 	idx.mu.Unlock()
 	return nil
 }
