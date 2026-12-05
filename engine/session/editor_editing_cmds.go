@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -14,7 +13,6 @@ import (
 	"mach.dev/engine/langgo"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/text"
-	"mach.dev/engine/vfs"
 )
 
 func registerEditorPowerEditingCommands(reg *CommandRegistry) {
@@ -873,13 +871,7 @@ func (s *Session) commitEditLocked(before, after doc.BufferSnapshot, label strin
 
 func (s *Session) postEditSync(after doc.BufferSnapshot) {
 	s.syncDocToLSP(after)
-	_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-		DocID:    string(after.ID),
-		Path:     after.Path,
-		Revision: after.Revision,
-		SavedAt:  time.Now().UTC(),
-		Content:  after.Rope.String(),
-	})
+	s.recovery.schedule(after)
 }
 
 type charClass int

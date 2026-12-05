@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"time"
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/editorview"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/text"
-	"mach.dev/engine/vfs"
 )
 
 func registerEditorAndDockCommands(reg *CommandRegistry) {
@@ -210,13 +208,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 			s.mu.Unlock()
 			s.syncDocToLSP(after)
 
-			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-				DocID:    string(after.ID),
-				Path:     after.Path,
-				Revision: after.Revision,
-				SavedAt:  time.Now().UTC(),
-				Content:  after.Rope.String(),
-			})
+			s.recovery.schedule(after)
 			return map[string]any{
 				"docId":      after.ID,
 				"revision":   after.Revision,
@@ -280,13 +272,7 @@ func registerEditorAndDockCommands(reg *CommandRegistry) {
 			}
 
 			if changed {
-				_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-					DocID:    string(after.ID),
-					Path:     after.Path,
-					Revision: after.Revision,
-					SavedAt:  time.Now().UTC(),
-					Content:  after.Rope.String(),
-				})
+				s.recovery.schedule(after)
 			}
 			return map[string]any{
 				"docId":      after.ID,

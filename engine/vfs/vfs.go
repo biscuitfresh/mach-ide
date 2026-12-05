@@ -363,11 +363,9 @@ func (o *OSFS) SaveRecovery(entry RecoveryEntry) error {
 			_ = os.Remove(tmpName)
 		}
 	}()
+	// os.CreateTemp already creates the file with mode 0600, so no extra
+	// chmod syscall is needed on the recovery write path.
 	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return err
 	}
