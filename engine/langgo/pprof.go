@@ -69,7 +69,7 @@ var pprofTopLineRe = regexp.MustCompile(
 // FlameNodes and a 2-level Flamegraph tree (root -> package/function -> line frames).
 func ParsePprofTopLines(rootName, raw string) (FlameNode, []FlameNode) {
 	var flat []FlameNode
-	for _, ln := range strings.Split(raw, "\n") {
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		m := pprofTopLineRe.FindStringSubmatch(ln)
 		if m == nil {
 			continue

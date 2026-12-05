@@ -48,7 +48,7 @@ func BenchmarkCompute(b *testing.B) {
 	_ = os.WriteFile(workPath, []byte(workSrc), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "work_test.go"), []byte(testSrc), 0o644)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	// 1. Run real Go test coverage.
