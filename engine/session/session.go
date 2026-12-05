@@ -130,6 +130,8 @@ type Session struct {
 	dartDAPEnv        []string
 	reloadCount       int
 	recentProjects    []RecentProject
+	recovery          *recoveryWriter
+	lspEdits          map[doc.DocID]pendingLSPEdit // latest single edit per doc, for incremental didChange
 	viewCache         *editorview.Cache // gutter/fold memoization for editor.displaySnapshot
 }
 
@@ -161,6 +163,8 @@ func New(fsys vfs.FS) *Session {
 		breakpoints:    make(map[string][]dap.Breakpoint),
 		coverageLines:  make(map[string]map[int]string),
 		profileHints:   make(map[string]map[int]string),
+		recovery:       newRecoveryWriter(fsys, recoveryDebounce),
+		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
 		viewCache:      editorview.NewCache(),
 	}
 	return s
@@ -174,6 +178,8 @@ func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 
 // Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
 func (s *Session) Close() {
+	// Persist any debounced crash-recovery snapshots before tearing down.
+	s.recovery.close()
 	if s.jobPool != nil {
 		s.jobPool.Close()
 	}
@@ -396,7 +402,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				"warmIndexLoaded":   warmLoaded,
 				"runConfigurations": activeConfigs,
 				"polyglotEdges":     len(polyGraph.Edges),
-				"recoverableDocs":   recoverySummaries(s.fsys),
+				"recoverableDocs":   recoverySummaries(s.recovery),
 			}, nil
 		},
 	})
@@ -425,7 +431,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				"workspace":         ws,
 				"indexedSymbols":    s.stubIndex.Count(),
 				"runConfigurations": cfgs,
-				"recoverableDocs":   recoverySummaries(s.fsys),
+				"recoverableDocs":   recoverySummaries(s.recovery),
 			}, nil
 		},
 	})
@@ -441,7 +447,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
 			}
-			entries, err := s.fsys.ListRecovery()
+			entries, err := s.recovery.list()
 			if err != nil {
 				return nil, err
 			}
@@ -597,6 +603,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			after := before.RebaseAfterEdit(nextRope, p.Offset, 0, len(p.Text))
 			s.docs[before.ID] = after
 			s.rebaseBreakpointsLocked(after, p.Offset, 0, len(p.Text))
+			s.noteLSPEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.applySyntaxEditLocked(before, after, p.Offset, 0, len(p.Text))
 			s.history.Push(ops.Transaction{
 				Label: "Insert Text",
@@ -605,13 +612,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Unlock()
 			s.syncDocToLSP(after)
 
-			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-				DocID:    string(after.ID),
-				Path:     after.Path,
-				Revision: after.Revision,
-				SavedAt:  time.Now().UTC(),
-				Content:  after.Rope.String(),
-			})
+			s.recovery.schedule(after)
 			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
 		},
 	})
@@ -643,6 +644,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			after := before.RebaseAfterEdit(nextRope, p.Start, p.End-p.Start, 0)
 			s.docs[before.ID] = after
 			s.rebaseBreakpointsLocked(after, p.Start, p.End-p.Start, 0)
+			s.noteLSPEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.applySyntaxEditLocked(before, after, p.Start, p.End-p.Start, 0)
 			s.history.Push(ops.Transaction{
 				Label: "Delete Text",
@@ -651,13 +653,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.mu.Unlock()
 			s.syncDocToLSP(after)
 
-			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-				DocID:    string(after.ID),
-				Path:     after.Path,
-				Revision: after.Revision,
-				SavedAt:  time.Now().UTC(),
-				Content:  after.Rope.String(),
-			})
+			s.recovery.schedule(after)
 			return map[string]any{"revision": after.Revision, "bytes": after.Rope.ByteLen()}, nil
 		},
 	})
@@ -725,7 +721,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, err
 			}
-			_ = s.fsys.ClearRecovery(string(snap.ID))
+			_ = s.recovery.clear(string(snap.ID))
 
 			s.mu.Lock()
 			if cur, exists := s.docs[snap.ID]; exists && cur.Revision == snap.Revision {
@@ -897,7 +893,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, err
 			}
-			_ = s.fsys.ClearRecovery(cleanPath)
+			_ = s.recovery.clear(cleanPath)
 
 			reloadedOpenDoc := false
 			s.mu.Lock()
@@ -1360,8 +1356,8 @@ type recoverySummary struct {
 	SavedAt  string `json:"savedAt"`
 }
 
-func recoverySummaries(fsys vfs.FS) []recoverySummary {
-	entries, err := fsys.ListRecovery()
+func recoverySummaries(w *recoveryWriter) []recoverySummary {
+	entries, err := w.list()
 	if err != nil || len(entries) == 0 {
 		return nil
 	}

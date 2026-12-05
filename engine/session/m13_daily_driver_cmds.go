@@ -8,14 +8,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/text"
-	"mach.dev/engine/vfs"
 )
 
 // DocFindMatch describes one in-buffer search hit returned by `editor.findInDoc`.
@@ -332,14 +330,18 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				tree.Close()
 				delete(s.syntaxTrees, id)
 			}
+			delete(s.lspEdits, id)
 			remaining := make([]string, 0, len(s.docs))
 			for remID := range s.docs {
 				remaining = append(remaining, string(remID))
 			}
 			s.mu.Unlock()
 			sort.Strings(remaining)
-			if !snap.Dirty {
-				_ = s.fsys.ClearRecovery(string(id))
+			if snap.Dirty {
+				// Keep the unsaved buffer recoverable: write any debounced snapshot now.
+				s.recovery.flush(id)
+			} else {
+				_ = s.recovery.clear(string(id))
 			}
 			return map[string]any{
 				"closedDocId":  string(id),
@@ -695,13 +697,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			s.mu.Unlock()
 
 			s.syncDocToLSP(after)
-			_ = s.fsys.SaveRecovery(vfs.RecoveryEntry{
-				DocID:    string(after.ID),
-				Path:     after.Path,
-				Revision: after.Revision,
-				SavedAt:  time.Now().UTC(),
-				Content:  nextText,
-			})
+			s.recovery.scheduleContent(after, nextText)
 			return map[string]any{
 				"docId":         string(after.ID),
 				"replacedCount": len(targets),

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mach.dev/engine/editorview"
 	"mach.dev/engine/session"
@@ -130,6 +131,10 @@ func TestCrashRecoveryAcrossRestarts(t *testing.T) {
 		t.Fatalf("doc.insert: %v", err)
 	}
 
+	// Recovery writes are debounced off the edit path; a crash after the
+	// debounce window must still leave a journal entry behind.
+	waitForRecoveryEntry(t, histDir, target)
+
 	// Session 2 starts after crash and opens workspace.
 	s2 := session.New(vfs.NewOSFS(histDir))
 	openRes, err := s2.Dispatch("workspace.open", mustJSON(t, map[string]any{"rootDir": wsRoot}))
@@ -174,5 +179,24 @@ func TestCrashRecoveryAcrossRestarts(t *testing.T) {
 	inspectMap := inspectRes.(map[string]any)
 	if inspectMap["recoverableDocs"] != nil && strings.Contains(string(mustJSON(t, inspectMap["recoverableDocs"])), target) {
 		t.Fatalf("expected recovery entry cleared after save, got %+v", inspectMap["recoverableDocs"])
+	}
+}
+
+func waitForRecoveryEntry(t *testing.T, histDir, docID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entries, err := vfs.NewOSFS(histDir).ListRecovery()
+		if err == nil {
+			for _, e := range entries {
+				if e.DocID == docID {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("recovery entry for %s was not written within 5s (entries=%+v, err=%v)", docID, entries, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -92,6 +92,22 @@ func (s *Session) applyPublishedDiagnostics(path string, published []lsp.Publish
 	}
 }
 
+// pendingLSPEdit remembers the single contiguous edit that produced a
+// snapshot so syncDocToLSP can send an incremental didChange (issue #2).
+type pendingLSPEdit struct {
+	after text.Rope
+	edit  lsp.TextEdit
+}
+
+// noteLSPEditLocked records that after was produced from before by replacing
+// deleted bytes at start with inserted bytes. Caller holds s.mu.
+func (s *Session) noteLSPEditLocked(before, after doc.BufferSnapshot, start, deleted, inserted int) {
+	s.lspEdits[after.ID] = pendingLSPEdit{
+		after: after.Rope,
+		edit:  lsp.TextEdit{Before: before.Rope, Start: start, Deleted: deleted, Inserted: inserted},
+	}
+}
+
 func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
 	s.mu.RLock()
 	var sup *lsp.Supervisor
@@ -101,9 +117,16 @@ func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
 	case doc.LangDart:
 		sup = s.dartLSP
 	}
+	pe, hasEdit := s.lspEdits[snap.ID]
 	s.mu.RUnlock()
 	if sup != nil && sup.Status().Attached {
-		_ = sup.SyncDocument(snap)
+		if hasEdit && pe.after.SameAs(snap.Rope) {
+			// The supervisor falls back to full text if the server lacks
+			// incremental sync or does not hold exactly pe.edit.Before.
+			_ = sup.SyncDocumentEdit(snap, pe.edit)
+		} else {
+			_ = sup.SyncDocument(snap)
+		}
 		return
 	}
 	s.applyFallbackDiagnostics(snap)
