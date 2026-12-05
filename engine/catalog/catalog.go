@@ -100,6 +100,7 @@ func Items() []Item {
 		{ID: "window.toggleProblemsDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Problems"}, Label: "Problems Tool Window", DefaultShortcut: "Alt+6", ExpectedReach: ReachWindow},
 		{ID: "window.toggleTerminalDock", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Terminal"}, Label: "Terminal Tool Window", DefaultShortcut: "Alt+F12", ExpectedReach: ReachWindow},
 		{ID: "window.toggleFlutterInspector", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Flutter Inspector"}, Label: "Flutter Inspector", ExpectedReach: ReachWindow},
+		{ID: "window.toggleAllToolWindows", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Hide / Restore All Islands"}, Label: "Hide / Restore All Tool Windows", DefaultShortcut: "Ctrl+Shift+F12", ExpectedReach: ReachWindow},
 		{ID: "window.cycleTheme", Menu: "View", MenuPath: []string{"View", "Appearance", "Switch Theme"}, Label: "Switch Theme", DefaultShortcut: "Ctrl+`", ExpectedReach: ReachWindow},
 
 		// Navigate

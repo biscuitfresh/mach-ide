@@ -63,6 +63,7 @@ class MachShell extends StatefulWidget {
 
 class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   DockLayoutDto _layout = const DockLayoutDto();
+  (bool, bool, bool)? _savedIslandsBeforeCollapseAll;
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
@@ -2336,7 +2337,21 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       case 'window.toggleRunDock':
         await _updateLayout(_layout.copyWith(showBottom: !_layout.showBottom));
         return;
+      case 'window.toggleProblemsDock':
+        if (_layout.showBottom && _bottomTab == 'problems') {
+          await _updateLayout(_layout.copyWith(showBottom: false));
+          return;
+        }
+        if (!_layout.showBottom) {
+          await _updateLayout(_layout.copyWith(showBottom: true));
+        }
+        await _refreshProblems();
+        return;
       case 'window.toggleTerminalDock':
+        if (_layout.showBottom && _bottomTab == 'terminal') {
+          await _updateLayout(_layout.copyWith(showBottom: false));
+          return;
+        }
         if (!_layout.showBottom) {
           await _updateLayout(_layout.copyWith(showBottom: true));
         }
@@ -2346,6 +2361,34 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         await _updateLayout(
           _layout.copyWith(showFlutterInspector: !_layout.showFlutterInspector),
         );
+        return;
+      case 'window.toggleAllToolWindows':
+        final bool anyOpen =
+            _layout.showProject || _layout.showBottom || _layout.showFlutterInspector;
+        if (anyOpen) {
+          _savedIslandsBeforeCollapseAll = (
+            _layout.showProject,
+            _layout.showBottom,
+            _layout.showFlutterInspector,
+          );
+          await _updateLayout(
+            _layout.copyWith(
+              showProject: false,
+              showBottom: false,
+              showFlutterInspector: false,
+            ),
+          );
+        } else {
+          final (bool p, bool b, bool r) =
+              _savedIslandsBeforeCollapseAll ?? (true, true, false);
+          await _updateLayout(
+            _layout.copyWith(
+              showProject: p,
+              showBottom: b,
+              showFlutterInspector: r,
+            ),
+          );
+        }
         return;
       case 'window.splitEditorVertical':
         final String nextMode =
@@ -2394,7 +2437,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       ('window.openKeymap', 'Keymap Editor…', 'Ctrl+Alt+K'),
       ('window.cycleTheme', 'Switch Appearance Theme', 'Ctrl+`'),
       ('window.toggleProjectDock', 'Toggle Project Tool Window', 'Alt+1'),
+      ('window.toggleRunDock', 'Toggle Bottom Tool Window', 'Alt+4'),
       ('window.toggleFlutterInspector', 'Toggle Flutter Inspector', 'Inspector'),
+      ('window.toggleAllToolWindows', 'Hide / Restore All Islands', 'Ctrl+Shift+F12'),
     ];
 
     final String? chosen = await showDialog<String>(
@@ -2473,8 +2518,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _invokeCommand('window.toggleProjectDock'),
         const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
             _invokeCommand('window.toggleRunDock'),
+        const SingleActivator(LogicalKeyboardKey.digit6, alt: true): () =>
+            _invokeCommand('window.toggleProblemsDock'),
         const SingleActivator(LogicalKeyboardKey.f12, alt: true): () =>
             _invokeCommand('window.toggleTerminalDock'),
+        const SingleActivator(LogicalKeyboardKey.f12, control: true, shift: true): () =>
+            _invokeCommand('window.toggleAllToolWindows'),
         const SingleActivator(LogicalKeyboardKey.backslash, control: true, shift: true): () =>
             _invokeCommand('window.splitEditorVertical'),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true, alt: true): () =>
@@ -2547,12 +2596,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         final bool showLeft = _layout.showProject;
                         final bool showRight = _layout.showFlutterInspector && !inspectorDetached;
                         final bool showBottom = _layout.showBottom && !runDetached;
+                        final bool showCollapsedRight = !showRight && !inspectorDetached;
+                        final bool showCollapsedBottom = !showBottom && !runDetached;
                         const double stripeWidth = 36.0;
+                        final double collapsedRightW = showCollapsedRight ? 24.0 : 0.0;
                         final double splittersW = (showLeft ? 10.0 : 0.0) + (showRight ? 10.0 : 0.0);
                         final double minCenterW =
                             bodyConstraints.maxWidth >= 420.0 ? 300.0 : (bodyConstraints.maxWidth * 0.55);
-                        final double sideBudget = (bodyConstraints.maxWidth - stripeWidth - splittersW - minCenterW)
-                            .clamp(0.0, double.infinity);
+                        final double sideBudget =
+                            (bodyConstraints.maxWidth - stripeWidth - collapsedRightW - splittersW - minCenterW)
+                                .clamp(0.0, double.infinity);
 
                         double effectiveLeftW = showLeft ? _layout.leftWidth : 0.0;
                         double effectiveRightW = showRight ? _layout.rightWidth : 0.0;
@@ -2580,7 +2633,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   _layout.copyWith(leftWidth: _layout.leftWidth + dx),
                                   persist: false,
                                 ),
-                                onDragEnd: () => _updateLayout(_layout),
+                                onDragEnd: () {
+                                  if (_layout.leftWidth < 115.0) {
+                                    _updateLayout(
+                                      _layout.copyWith(showProject: false, leftWidth: 220.0),
+                                    );
+                                  } else {
+                                    _updateLayout(_layout);
+                                  }
+                                },
                               ),
                             ],
                             Expanded(
@@ -2630,10 +2691,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                         _layout.copyWith(bottomHeight: _layout.bottomHeight - dy),
                                         persist: false,
                                       ),
-                                      onDragEnd: () => _updateLayout(_layout),
+                                      onDragEnd: () {
+                                        if (_layout.bottomHeight < 72.0) {
+                                          _updateLayout(
+                                            _layout.copyWith(showBottom: false, bottomHeight: 210.0),
+                                          );
+                                        } else {
+                                          _updateLayout(_layout);
+                                        }
+                                      },
                                     ),
                                     _buildBottomRunDock(tokens, height: effectiveBottomH),
-                                  ],
+                                  ] else if (showCollapsedBottom)
+                                    _buildCollapsedBottomBar(tokens),
                                 ],
                               ),
                             ),
@@ -2644,10 +2714,22 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   _layout.copyWith(rightWidth: _layout.rightWidth - dx),
                                   persist: false,
                                 ),
-                                onDragEnd: () => _updateLayout(_layout),
+                                onDragEnd: () {
+                                  if (_layout.rightWidth < 115.0) {
+                                    _updateLayout(
+                                      _layout.copyWith(
+                                        showFlutterInspector: false,
+                                        rightWidth: 260.0,
+                                      ),
+                                    );
+                                  } else {
+                                    _updateLayout(_layout);
+                                  }
+                                },
                               ),
                               _buildFlutterInspectorDock(tokens, width: effectiveRightW),
-                            ],
+                            ] else if (showCollapsedRight)
+                              _buildCollapsedRightRail(tokens),
                           ],
                         );
                       },
@@ -3257,6 +3339,73 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildLeftStripe(MachTokens tokens) {
+    final bool anyOpen =
+        _layout.showProject || _layout.showBottom || _layout.showFlutterInspector;
+
+    Widget stripeButton({
+      required String tooltip,
+      required IconData icon,
+      required bool active,
+      required VoidCallback onPressed,
+      bool showAlertDot = false,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            if (active)
+              Positioned(
+                left: 0,
+                top: 5,
+                bottom: 5,
+                child: Container(
+                  width: 2.5,
+                  decoration: BoxDecoration(
+                    color: tokens.accent,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(2)),
+                  ),
+                ),
+              ),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: active
+                  ? BoxDecoration(
+                      color: tokens.selectionBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    )
+                  : null,
+              child: IconButton(
+                tooltip: tooltip,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                icon: Icon(
+                  icon,
+                  size: 16,
+                  color: active ? tokens.accent : tokens.textSecondary,
+                ),
+                onPressed: onPressed,
+              ),
+            ),
+            if (showAlertDot)
+              Positioned(
+                right: 4,
+                top: 4,
+                child: Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: tokens.errorRed,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       width: 36,
       decoration: BoxDecoration(
@@ -3265,32 +3414,173 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       ),
       child: Column(
         children: <Widget>[
-          IconButton(
+          const SizedBox(height: 4),
+          stripeButton(
             tooltip: 'Project (Alt+1)',
-            icon: Icon(
-              Icons.folder_outlined,
-              size: 17,
-              color: _layout.showProject ? tokens.accent : tokens.textSecondary,
-            ),
+            icon: Icons.folder_outlined,
+            active: _layout.showProject,
             onPressed: () => _invokeCommand('window.toggleProjectDock'),
           ),
-          IconButton(
+          stripeButton(
             tooltip: 'Run & Problems (Alt+4)',
-            icon: Icon(
-              Icons.terminal,
-              size: 17,
-              color: _layout.showBottom ? tokens.accent : tokens.textSecondary,
-            ),
+            icon: Icons.play_circle_outline,
+            active: _layout.showBottom &&
+                (_bottomTab == 'run' || _bottomTab == 'problems' || _bottomTab == 'debug'),
             onPressed: () => _invokeCommand('window.toggleRunDock'),
+          ),
+          stripeButton(
+            tooltip: 'Git Version Control',
+            icon: Icons.account_tree_outlined,
+            active: _layout.showBottom && _bottomTab == 'git',
+            showAlertDot: _gitConflicts > 0,
+            onPressed: () async {
+              if (_layout.showBottom && _bottomTab == 'git') {
+                await _updateLayout(_layout.copyWith(showBottom: false));
+                return;
+              }
+              if (!_layout.showBottom) {
+                await _updateLayout(_layout.copyWith(showBottom: true));
+              }
+              await _refreshGit();
+            },
+          ),
+          stripeButton(
+            tooltip: 'Terminal (Alt+F12)',
+            icon: Icons.terminal,
+            active: _layout.showBottom && _bottomTab == 'terminal',
+            onPressed: () => _invokeCommand('window.toggleTerminalDock'),
+          ),
+          stripeButton(
+            tooltip: 'Flutter Widget Inspector',
+            icon: Icons.widgets_outlined,
+            active: _layout.showFlutterInspector,
+            onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
+          ),
+          const Spacer(),
+          stripeButton(
+            tooltip: anyOpen
+                ? 'Collapse All Islands (Ctrl+Shift+F12)'
+                : 'Restore Islands (Ctrl+Shift+F12)',
+            icon: anyOpen ? Icons.unfold_less : Icons.unfold_more,
+            active: !anyOpen,
+            onPressed: () => _invokeCommand('window.toggleAllToolWindows'),
+          ),
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollapsedRightRail(MachTokens tokens) {
+    return Container(
+      width: 24,
+      margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Column(
+        children: <Widget>[
+          const SizedBox(height: 4),
+          IconButton(
+            tooltip: 'Expand Flutter Inspector Island',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
+            icon: Icon(Icons.chevron_left, size: 15, color: tokens.textSecondary),
+            onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
           ),
           IconButton(
             tooltip: 'Flutter Widget Inspector',
-            icon: Icon(
-              Icons.widgets_outlined,
-              size: 17,
-              color: _layout.showFlutterInspector ? tokens.accent : tokens.textSecondary,
-            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
+            icon: Icon(Icons.widgets_outlined, size: 14, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollapsedBottomBar(MachTokens tokens) {
+    Future<void> expandToTab(String tab) async {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+      if (!mounted) return;
+      switch (tab) {
+        case 'problems':
+          await _refreshProblems();
+          break;
+        case 'polyglot':
+          await _refreshPolyglotGraph();
+          break;
+        case 'git':
+          await _refreshGit();
+          break;
+        case 'terminal':
+          await _openOrRefreshTerminal();
+          break;
+        default:
+          setState(() => _bottomTab = tab);
+      }
+    }
+
+    Widget tabPill(String id, String label, {Color? color}) {
+      final bool isLastActive = _bottomTab == id;
+      return InkWell(
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+        onTap: () => expandToTab(id),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: color ?? (isLastActive ? tokens.textPrimary : tokens.textSecondary),
+              fontSize: 10.5,
+              fontWeight: isLastActive ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      height: 24,
+      margin: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  tabPill('run', 'RUN'),
+                  tabPill('problems', 'PROBLEMS'),
+                  tabPill('debug', 'DEBUG'),
+                  tabPill('polyglot', 'POLYGLOT'),
+                  tabPill(
+                    'git',
+                    _gitConflicts > 0 ? 'GIT ($_gitConflicts!)' : 'GIT',
+                    color: _gitConflicts > 0 ? tokens.errorRed : null,
+                  ),
+                  tabPill('terminal', 'TERMINAL'),
+                  tabPill('profiler', 'PROFILER'),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Expand Bottom Island (Alt+4)',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 20),
+            icon: Icon(Icons.keyboard_arrow_up, size: 15, color: tokens.textSecondary),
+            onPressed: () => _invokeCommand('window.toggleRunDock'),
           ),
         ],
       ),
@@ -3394,6 +3684,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 tooltip: 'Refresh Project Tree',
                 icon: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
                 onPressed: _refreshWorkspaceTree,
+              ),
+              IconButton(
+                style: miniIcon,
+                tooltip: 'Collapse Project Island (Alt+1)',
+                icon: Icon(Icons.chevron_left, size: 15, color: tokens.textSecondary),
+                onPressed: () => _invokeCommand('window.toggleProjectDock'),
               ),
             ],
           ),
@@ -5222,6 +5518,17 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 icon: Icon(Icons.open_in_new, size: 14, color: tokens.textSecondary),
                 onPressed: () => _toggleDetachPanel('run'),
               ),
+              IconButton(
+                tooltip: 'Collapse Bottom Island (Alt+4)',
+                padding: EdgeInsets.zero,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                icon: Icon(Icons.keyboard_arrow_down, size: 16, color: tokens.textSecondary),
+                onPressed: () => _invokeCommand('window.toggleRunDock'),
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -5658,6 +5965,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 tooltip: 'Detach Flutter Inspector',
                 icon: Icon(Icons.open_in_new, size: 14, color: tokens.textSecondary),
                 onPressed: () => _toggleDetachPanel('flutterInspector'),
+              ),
+              IconButton(
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(24, 24),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                tooltip: 'Collapse Flutter Inspector Island',
+                icon: Icon(Icons.chevron_right, size: 15, color: tokens.textSecondary),
+                onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
               ),
             ],
           ),
