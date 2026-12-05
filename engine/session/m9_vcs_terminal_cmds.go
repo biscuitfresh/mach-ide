@@ -518,6 +518,31 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 		},
 	})
 
+	reg.Register(CommandSpec{
+		ID:          "vcs.clone",
+		Summary:     "Clone a Git repository URL into a local target directory",
+		ParamSchema: `{"url": "string", "targetDir": "string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				URL       string `json:"url"`
+				TargetDir string `json:"targetDir"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.URL) == "" || strings.TrimSpace(p.TargetDir) == "" {
+				return nil, fmt.Errorf("%w: url and targetDir are required", ErrInvalidParams)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			res, err := vcs.CloneRepository(ctx, p.URL, p.TargetDir)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return res, nil
+		},
+	})
+
 	// Integrated Terminal commands
 	reg.Register(CommandSpec{
 		ID:          "terminal.open",

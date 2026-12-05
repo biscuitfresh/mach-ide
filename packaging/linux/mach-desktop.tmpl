@@ -151,11 +151,12 @@ fi
 
 if [[ -n "$WORKSPACE_DIR" ]]; then
   export MACH_WORKSPACE="$WORKSPACE_DIR"
+  unset MACH_SHOW_WELCOME 2>/dev/null || true
 else
   unset MACH_WORKSPACE 2>/dev/null || true
+  export MACH_SHOW_WELCOME="${MACH_SHOW_WELCOME:-1}"
 fi
 
-export MACH_DEFAULT_WORKSPACE="${MACH_DEFAULT_WORKSPACE:-$HOME}"
 export MACH_SOCKET
 export MACH_TOKEN
 export MACH_ZOOM="${MACH_ZOOM:-1.35}"

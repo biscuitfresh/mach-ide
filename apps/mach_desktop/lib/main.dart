@@ -17,6 +17,7 @@ void main() {
   final String? rawFallback = Platform.environment['MACH_DEFAULT_WORKSPACE']?.trim();
   final String? fallbackWorkspaceDir =
       (rawFallback != null && rawFallback.isNotEmpty) ? rawFallback : null;
+  final bool showWelcomeIfEmpty = Platform.environment['MACH_SHOW_WELCOME'] == '1';
   final int? bridgePort = int.tryParse(Platform.environment['MACH_UI_BRIDGE_PORT'] ?? '');
   final String bridgeToken = Platform.environment['MACH_UI_BRIDGE_TOKEN'] ?? token;
   final double initialZoom =
@@ -39,6 +40,7 @@ void main() {
       client: client,
       workspaceDir: workspaceDir,
       fallbackWorkspaceDir: fallbackWorkspaceDir,
+      showWelcomeIfEmpty: showWelcomeIfEmpty,
       uiBridge: bridge,
       initialZoom: initialZoom,
     ),
@@ -52,6 +54,7 @@ class MachApp extends StatefulWidget {
     this.initialThemeId = 'islands-dark',
     this.workspaceDir,
     this.fallbackWorkspaceDir,
+    this.showWelcomeIfEmpty = false,
     this.uiBridge,
     this.initialZoom = 1.0,
   });
@@ -60,6 +63,7 @@ class MachApp extends StatefulWidget {
   final String initialThemeId;
   final String? workspaceDir;
   final String? fallbackWorkspaceDir;
+  final bool showWelcomeIfEmpty;
   final UiControlBridge? uiBridge;
   final double initialZoom;
 
@@ -214,6 +218,7 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           initialSnapshot: FallbackPreviewEngineClient.sampleSnapshot(),
           workspaceDir: widget.workspaceDir,
           fallbackWorkspaceDir: widget.fallbackWorkspaceDir,
+          showWelcomeIfEmpty: widget.showWelcomeIfEmpty,
           onCycleTheme: _cycleTheme,
           onSetTheme: setTheme,
           zoom: _zoom,

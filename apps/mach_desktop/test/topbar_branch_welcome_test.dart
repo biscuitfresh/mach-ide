@@ -1,0 +1,97 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mach_desktop/main.dart';
+import 'package:mach_desktop/src/rpc/daemon_client.dart';
+
+void main() {
+  testWidgets('Top bar right-aligns Settings cog as far-right button and places Git branch dropdown beside Project switcher',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(MachApp(client: client));
+    await tester.pumpAndSettle();
+
+    final Finder projFinder = find.byKey(const Key('mach_project_switcher_btn'));
+    final Finder branchFinder = find.byKey(const Key('mach_git_branch_dropdown'));
+    final Finder settingsFinder = find.byKey(const Key('mach_topbar_settings_btn'));
+    final Finder themeFinder = find.byTooltip('Switch Theme (Islands Dark)');
+
+    expect(projFinder, findsOneWidget);
+    expect(branchFinder, findsOneWidget);
+    expect(settingsFinder, findsOneWidget);
+    expect(themeFinder, findsOneWidget);
+
+    final Rect projRect = tester.getRect(projFinder);
+    final Rect branchRect = tester.getRect(branchFinder);
+    final Rect themeRect = tester.getRect(themeFinder);
+    final Rect settingsRect = tester.getRect(settingsFinder);
+
+    // Git branch dropdown sits right next to the Project switcher on the left.
+    expect(branchRect.left, greaterThanOrEqualTo(projRect.right));
+    expect(branchRect.left - projRect.right, lessThan(24.0));
+    expect(find.descendant(of: branchFinder, matching: find.text('main')), findsOneWidget);
+
+    // Settings cog is right-aligned at the far right edge, past Switch Theme.
+    expect(settingsRect.left, greaterThanOrEqualTo(themeRect.right - 1.0));
+    expect(settingsRect.right, greaterThan(1380.0));
+
+    // Clicking the top-bar Git branch dropdown opens the branch switcher popover and checks out a branch.
+    await tester.tap(branchFinder);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_git_branch_menu')), findsOneWidget);
+    expect(find.text('feature/vcs-studio'), findsOneWidget);
+
+    await tester.tap(find.text('Checkout').first);
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.checkout'));
+    expect(
+      find.descendant(of: branchFinder, matching: find.text('feature/vcs-studio')),
+      findsOneWidget,
+    );
+
+    // Project switcher menu also offers Welcome Screen navigation.
+    await tester.tap(projFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Welcome Screen'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_welcome_screen')), findsOneWidget);
+  });
+
+  testWidgets('First-time launch with no recent projects displays Mach Welcome Screen with Customize and Shortcuts tabs',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(
+      MachApp(
+        client: client,
+        showWelcomeIfEmpty: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('mach_welcome_screen')), findsOneWidget);
+    expect(find.text('Welcome to Mach IDE'), findsOneWidget);
+    expect(find.text('New Project'), findsOneWidget);
+    expect(find.text('Open Folder'), findsOneWidget);
+    expect(find.text('Clone Repository'), findsOneWidget);
+
+    // Clear any preview recent projects -> first-time Getting Started onboarding card appears.
+    while (find.byTooltip('Remove from Recent Projects').evaluate().isNotEmpty) {
+      await tester.tap(find.byTooltip('Remove from Recent Projects').first);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('GETTING STARTED'), findsOneWidget);
+
+    // Switch to Customize tab -> shows themes and zoom controls.
+    await tester.tap(find.text('Customize'));
+    await tester.pumpAndSettle();
+    expect(find.text('Customize Appearance'), findsOneWidget);
+    expect(find.text('Islands Light'), findsOneWidget);
+
+    // Switch to Shortcuts & Tips tab -> shows keyboard shortcuts.
+    await tester.tap(find.text('Shortcuts & Tips'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keyboard Shortcuts & Tips'), findsOneWidget);
+    expect(find.text('Ctrl+Shift+A'), findsOneWidget);
+  });
+}

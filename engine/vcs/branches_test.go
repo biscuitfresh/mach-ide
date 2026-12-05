@@ -115,3 +115,42 @@ func TestSanitizeBranchNameRejectsFlagInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestCloneRepositoryAndFlagRejection(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	if _, err := CloneRepository(ctx, "--upload-pack=evil", filepath.Join(t.TempDir(), "dst")); err == nil {
+		t.Fatal("expected option-flag URL to be rejected")
+	}
+
+	srcDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "core.autocrlf", "false"},
+		{"config", "user.name", "Mach Tester"},
+		{"config", "user.email", "tester@mach.dev"},
+	} {
+		if _, stderr, err := runGit(ctx, srcDir, nil, args...); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, stderr)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = runGit(ctx, srcDir, nil, "add", "README.md")
+	_, _, _ = runGit(ctx, srcDir, nil, "commit", "-m", "init")
+
+	dstDir := filepath.Join(t.TempDir(), "cloned")
+	res, err := CloneRepository(ctx, srcDir, dstDir)
+	if err != nil {
+		t.Fatalf("CloneRepository failed: %v", err)
+	}
+	if res.TargetDir != dstDir || res.Branch != "main" {
+		t.Fatalf("unexpected CloneResult: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "README.md")); err != nil {
+		t.Fatalf("expected cloned README.md: %v", err)
+	}
+}

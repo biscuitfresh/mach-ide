@@ -24,6 +24,7 @@ import 'settings_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 import 'vcs_panel.dart';
+import 'welcome_screen.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
 ///
@@ -38,6 +39,7 @@ class MachShell extends StatefulWidget {
     this.onSetTheme,
     this.workspaceDir,
     this.fallbackWorkspaceDir,
+    this.showWelcomeIfEmpty = false,
     this.autoBootstrap = false,
     this.zoom = 1.0,
     this.defaultZoom = 1.0,
@@ -51,6 +53,7 @@ class MachShell extends StatefulWidget {
   final Future<void> Function(String themeId)? onSetTheme;
   final String? workspaceDir;
   final String? fallbackWorkspaceDir;
+  final bool showWelcomeIfEmpty;
   final bool autoBootstrap;
   final double zoom;
   final double defaultZoom;
@@ -64,6 +67,7 @@ class MachShell extends StatefulWidget {
 class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   DockLayoutDto _layout = const DockLayoutDto();
   (bool, bool, bool)? _savedIslandsBeforeCollapseAll;
+  bool _showWelcomeScreen = false;
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
@@ -320,7 +324,17 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     } else {
       Future<void>.microtask(() async {
         await _loadKeymapAndJobs();
+        if (widget.showWelcomeIfEmpty) {
+          final String? wsDir = await _resolveStartupWorkspaceDir();
+          if (wsDir == null || wsDir.isEmpty) {
+            if (mounted) {
+              setState(() => _showWelcomeScreen = true);
+            }
+            return;
+          }
+        }
         await _refreshWorkspaceTree();
+        await _refreshGitBranchHeader();
       });
     }
   }
@@ -763,6 +777,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         await _loadKeymapAndJobs();
         await _refreshWorkspaceTree();
         await _refreshRecentProjects();
+        await _refreshGitBranchHeader();
         try {
           final dynamic prefsRaw =
               await widget.client.dispatchCommand('prefs.get', const <String, dynamic>{});
@@ -791,6 +806,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       } else if (mounted) {
         await _loadKeymapAndJobs();
         setState(() {
+          _showWelcomeScreen = widget.showWelcomeIfEmpty;
           _statusMessage = 'Connected to machd over Unix domain socket';
         });
       }
@@ -977,6 +993,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       }
     }
     setState(() {
+      _showWelcomeScreen = false;
       _activeWorkspaceDir = rootDir;
       _terminalPollTimer?.cancel();
       _terminalSessionId = '';
@@ -1061,6 +1078,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       if (!mounted) return;
       await _applyOpenedWorkspaceResult(targetDir.trim(), opened);
       await _refreshRecentProjects();
+      await _refreshGitBranchHeader();
     } catch (err) {
       if (mounted) {
         setState(() => _statusMessage = 'workspace.open failed: $err');
@@ -1142,6 +1160,527 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _statusMessage = 'Open in new window failed: $err');
       }
+    }
+  }
+
+  Future<void> _refreshGitBranchHeader() async {
+    try {
+      final dynamic stRaw =
+          await widget.client.dispatchCommand('vcs.status', const <String, dynamic>{});
+      dynamic branchesRaw;
+      try {
+        branchesRaw = await widget.client.dispatchCommand('vcs.branches', const <String, dynamic>{});
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        if (stRaw is Map<String, dynamic>) {
+          _gitBranch = (stRaw['branch'] as String?) ?? '';
+          _gitAhead = (stRaw['ahead'] as num?)?.toInt() ?? 0;
+          _gitBehind = (stRaw['behind'] as num?)?.toInt() ?? 0;
+          _gitIsRepo = (stRaw['isRepo'] as bool?) ?? false;
+          _gitConflicts = (stRaw['conflicts'] as num?)?.toInt() ?? 0;
+        }
+        if (branchesRaw is Map<String, dynamic>) {
+          _gitMerging = (branchesRaw['merging'] as bool?) ?? false;
+          final List<dynamic> blist = branchesRaw['branches'] as List<dynamic>? ?? const <dynamic>[];
+          _gitBranches = blist.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openGitBranchMenu() async {
+    await _refreshGitBranchHeader();
+    if (!mounted) return;
+    final MachTokens tokens = MachTokens.of(context);
+    final TextEditingController newBranchCtrl = TextEditingController();
+    final FocusNode newBranchFocus = FocusNode();
+
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (BuildContext dialogCtx) {
+        final List<Map<String, dynamic>> localBranches = _gitBranches
+            .where((Map<String, dynamic> b) => b['remote'] != true)
+            .toList(growable: false);
+        final List<Map<String, dynamic>> remoteBranches = _gitBranches
+            .where((Map<String, dynamic> b) => b['remote'] == true)
+            .toList(growable: false);
+
+        return Align(
+          alignment: Alignment.topLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 44, left: 220),
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                key: const Key('mach_git_branch_menu'),
+                width: 390,
+                constraints: const BoxConstraints(maxHeight: 440),
+                decoration: BoxDecoration(
+                  color: tokens.panelBg,
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                  border: Border.all(color: tokens.borderSubtle),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    // Create new branch inline bar
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: tokens.canvasBg,
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                border: Border.all(color: tokens.borderSubtle),
+                              ),
+                              child: Stack(
+                                alignment: Alignment.centerLeft,
+                                children: <Widget>[
+                                  ValueListenableBuilder<TextEditingValue>(
+                                    valueListenable: newBranchCtrl,
+                                    builder: (_, TextEditingValue val, _) => val.text.isEmpty
+                                        ? Text(
+                                            'New branch name…',
+                                            style: TextStyle(
+                                              color: tokens.textSecondary,
+                                              fontFamily: 'monospace',
+                                              fontSize: 11.5,
+                                            ),
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
+                                  EditableText(
+                                    controller: newBranchCtrl,
+                                    focusNode: newBranchFocus,
+                                    style: TextStyle(
+                                      color: tokens.textPrimary,
+                                      fontFamily: 'monospace',
+                                      fontSize: 11.5,
+                                    ),
+                                    cursorColor: tokens.accent,
+                                    backgroundCursorColor: tokens.selectionBg,
+                                    onSubmitted: (String val) async {
+                                      final String name = val.trim();
+                                      if (name.isEmpty) return;
+                                      Navigator.of(dialogCtx).pop();
+                                      await _checkoutGitBranch(name, create: true);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                            onTap: () async {
+                              final String name = newBranchCtrl.text.trim();
+                              if (name.isEmpty) return;
+                              Navigator.of(dialogCtx).pop();
+                              await _checkoutGitBranch(name, create: true);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: tokens.accent,
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                              ),
+                              child: Text(
+                                '+ New',
+                                style: TextStyle(
+                                  color: tokens.canvasBg,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Divider(color: tokens.borderSubtle, height: 1),
+                    if (!_gitIsRepo)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          'Current workspace is not a Git repository.',
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ListView(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.all(6),
+                          children: <Widget>[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+                              child: Text(
+                                'LOCAL BRANCHES (${localBranches.length})',
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            for (final Map<String, dynamic> b in localBranches)
+                              _buildTopBranchMenuRow(tokens, dialogCtx, b),
+                            if (remoteBranches.isNotEmpty) ...<Widget>[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+                                child: Text(
+                                  'REMOTE BRANCHES (${remoteBranches.length})',
+                                  style: TextStyle(
+                                    color: tokens.textSecondary,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              for (final Map<String, dynamic> b in remoteBranches)
+                                _buildTopBranchMenuRow(tokens, dialogCtx, b),
+                            ],
+                          ],
+                        ),
+                      ),
+                    Divider(color: tokens.borderSubtle, height: 1),
+                    Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: () {
+                                Navigator.of(dialogCtx).pop();
+                                _openCommitDialog();
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: tokens.runGreen,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.check_circle_outline, size: 14),
+                              label: const Text('Commit…', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ),
+                          if (_gitConflicts > 0)
+                            Expanded(
+                              child: TextButton.icon(
+                                onPressed: () {
+                                  Navigator.of(dialogCtx).pop();
+                                  _openThreeWayMergeDialog();
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: tokens.errorRed,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.merge_type, size: 14),
+                                label: const Text('Resolve…', style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ),
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: () async {
+                                Navigator.of(dialogCtx).pop();
+                                if (!_layout.showBottom) {
+                                  await _updateLayout(_layout.copyWith(showBottom: true));
+                                }
+                                await _refreshGit();
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: tokens.accent,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: const Icon(Icons.difference_outlined, size: 14),
+                              label: const Text('Git Panel', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    newBranchCtrl.dispose();
+    newBranchFocus.dispose();
+  }
+
+  Widget _buildTopBranchMenuRow(
+    MachTokens tokens,
+    BuildContext dialogCtx,
+    Map<String, dynamic> b,
+  ) {
+    final String name = (b['name'] as String?) ?? '';
+    final bool current = b['current'] == true;
+    final String shortHash = (b['shortHash'] as String?) ?? '';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+      decoration: BoxDecoration(
+        color: current ? tokens.selectionBg : Colors.transparent,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            current ? Icons.check : Icons.call_split,
+            size: 13,
+            color: current ? tokens.runGreen : tokens.textSecondary,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontFamily: 'monospace',
+                fontSize: 11.5,
+                fontWeight: current ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+          if (shortHash.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 5),
+            Text(
+              shortHash,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontFamily: 'monospace',
+                fontSize: 10,
+              ),
+            ),
+          ],
+          if (!current) ...<Widget>[
+            const SizedBox(width: 6),
+            InkWell(
+              onTap: () async {
+                Navigator.of(dialogCtx).pop();
+                await _checkoutGitBranch(name, create: false);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Text(
+                  'Checkout',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            InkWell(
+              onTap: () async {
+                Navigator.of(dialogCtx).pop();
+                await _mergeGitBranch(name);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Text(
+                  'Merge',
+                  style: TextStyle(
+                    color: tokens.accent,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openCloneRepositoryDialog() async {
+    final MachTokens tokens = MachTokens.of(context);
+    final TextEditingController urlCtrl = TextEditingController();
+    final TextEditingController dirCtrl = TextEditingController(
+      text: '${Platform.environment['HOME'] ?? '/tmp'}/projects/',
+    );
+    final FocusNode urlFocus = FocusNode();
+    final FocusNode dirFocus = FocusNode();
+    String? errorMsg;
+    bool cloning = false;
+
+    final String? clonedPath = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setDlgState) {
+            Future<void> runClone() async {
+              final String url = urlCtrl.text.trim();
+              final String target = dirCtrl.text.trim();
+              if (url.isEmpty || target.isEmpty) {
+                setDlgState(() => errorMsg = 'Repository URL and target directory are required');
+                return;
+              }
+              setDlgState(() {
+                cloning = true;
+                errorMsg = null;
+              });
+              try {
+                final dynamic res = await widget.client.dispatchCommand(
+                  'vcs.clone',
+                  <String, dynamic>{'url': url, 'targetDir': target},
+                );
+                if (!dialogCtx.mounted) return;
+                final String finalDir = (res is Map<String, dynamic>
+                        ? (res['targetDir'] as String?)
+                        : null) ??
+                    target;
+                Navigator.of(dialogCtx).pop(finalDir);
+              } catch (err) {
+                if (dialogCtx.mounted) {
+                  setDlgState(() {
+                    cloning = false;
+                    errorMsg = '$err';
+                  });
+                }
+              }
+            }
+
+            return Dialog(
+              backgroundColor: tokens.panelBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                side: BorderSide(color: tokens.borderSubtle),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.cloud_download_outlined, size: 18, color: tokens.accent),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Clone Git Repository',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Repository URL',
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: tokens.canvasBg,
+                          borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                          border: Border.all(color: tokens.borderSubtle),
+                        ),
+                        child: EditableText(
+                          controller: urlCtrl,
+                          focusNode: urlFocus,
+                          autofocus: true,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                          ),
+                          cursorColor: tokens.accent,
+                          backgroundCursorColor: tokens.selectionBg,
+                          onSubmitted: (_) => runClone(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Target Directory',
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: tokens.canvasBg,
+                          borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                          border: Border.all(color: tokens.borderSubtle),
+                        ),
+                        child: EditableText(
+                          controller: dirCtrl,
+                          focusNode: dirFocus,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                          ),
+                          cursorColor: tokens.accent,
+                          backgroundCursorColor: tokens.selectionBg,
+                          onSubmitted: (_) => runClone(),
+                        ),
+                      ),
+                      if (errorMsg != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(errorMsg!, style: TextStyle(color: tokens.errorRed, fontSize: 11.5)),
+                      ],
+                      const SizedBox(height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: cloning ? null : () => Navigator.of(dialogCtx).pop(),
+                            child: Text('Cancel', style: TextStyle(color: tokens.textSecondary)),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: tokens.accent,
+                              foregroundColor: tokens.canvasBg,
+                            ),
+                            onPressed: cloning ? null : runClone,
+                            child: Text(cloning ? 'Cloning…' : 'Clone & Open'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    urlCtrl.dispose();
+    dirCtrl.dispose();
+    urlFocus.dispose();
+    dirFocus.dispose();
+
+    if (clonedPath != null && clonedPath.isNotEmpty && mounted) {
+      await _switchToWorkspace(clonedPath);
     }
   }
 
@@ -1381,6 +1920,26 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                        Divider(color: tokens.borderSubtle, height: 1),
+                        InkWell(
+                          onTap: () {
+                            Navigator.of(dialogCtx).pop();
+                            setState(() => _showWelcomeScreen = true);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(Icons.home_outlined, size: 14, color: tokens.textSecondary),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Welcome Screen',
+                                  style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -2503,6 +3062,37 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final MachTokens tokens = MachTokens.of(context);
+    if (_showWelcomeScreen) {
+      return MachWelcomeScreen(
+        recentProjects: _recentProjects,
+        zoom: widget.zoom,
+        hasOpenWorkspace: _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty,
+        onNewProject: _openNewProjectDialog,
+        onOpenFolder: _openWorkspaceFolderDialog,
+        onCloneRepository: _openCloneRepositoryDialog,
+        onOpenProject: (String path) => _switchToWorkspace(path),
+        onRemoveRecentProject: (String path) async {
+          await widget.client.dispatchCommand(
+            'workspace.recentProjects',
+            <String, dynamic>{'action': 'remove', 'path': path},
+          );
+          await _refreshRecentProjects();
+        },
+        onSelectTheme: (String themeId) async {
+          await widget.onSetTheme?.call(themeId);
+          try {
+            await widget.client.dispatchCommand(
+              'prefs.set',
+              <String, dynamic>{'theme': themeId},
+            );
+          } catch (_) {}
+        },
+        onAdjustZoom: _adjustZoom,
+        onResetZoom: _resetZoom,
+        onOpenSettings: _openSettingsDialog,
+        onReturnToEditor: () => setState(() => _showWelcomeScreen = false),
+      );
+    }
     final bool inspectorDetached = _layout.isDetached('flutterInspector');
     final bool runDetached = _layout.isDetached('run');
 
@@ -3078,114 +3668,190 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
   Widget _buildTopHeaderBar(MachTokens tokens) {
     final ButtonStyle compactIconStyle = IconButton.styleFrom(
-      minimumSize: const Size(26, 28),
+      minimumSize: const Size(24, 28),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
     return Container(
       height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: tokens.headerBg,
         border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
       ),
       child: Row(
         children: <Widget>[
-          Icon(Icons.bolt, size: 18, color: tokens.accent),
-          const SizedBox(width: 6),
-          Text(
-            'Mach',
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontWeight: FontWeight.w700,
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(width: 6),
-          IconButton(
-            style: compactIconStyle,
-            tooltip: 'New Project… (Ctrl+Shift+N)',
-            icon: Icon(Icons.add_box_outlined, size: 17, color: tokens.accent),
-            onPressed: _openNewProjectDialog,
-          ),
-          IconButton(
-            style: compactIconStyle,
-            tooltip: 'Open Workspace Folder… (Ctrl+O)',
-            icon: Icon(Icons.folder_open_outlined, size: 17, color: tokens.textSecondary),
-            onPressed: _openWorkspaceFolderDialog,
-          ),
-          const SizedBox(width: 6),
+          // ── Left Cluster (expands to hold breathing space; scrolls cleanly only under extreme zoom) ──
           Expanded(
-            flex: 2,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Tooltip(
-                message: 'Switch Project · Recent Projects',
-                child: InkWell(
-                  key: const Key('mach_project_switcher_btn'),
-                  onTap: _openProjectSwitcherMenu,
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: tokens.panelBg,
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-                      border: Border.all(color: tokens.borderSubtle),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Container(
-                          width: 18,
-                          height: 18,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: tokens.accent,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            _projectMonogram(
-                              _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
-                                  ? _currentWorkspaceDir!.split('/').last
-                                  : 'ide',
-                            ),
-                            style: TextStyle(
-                              color: tokens.canvasBg,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
-                                ? _currentWorkspaceDir!.split('/').last
-                                : 'ide  [mach.dev]',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 3),
-                        Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
-                      ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.bolt, size: 18, color: tokens.accent),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Mach',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
                     ),
                   ),
-                ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    style: compactIconStyle,
+                    tooltip: 'New Project… (Ctrl+Shift+N)',
+                    icon: Icon(Icons.add_box_outlined, size: 17, color: tokens.accent),
+                    onPressed: _openNewProjectDialog,
+                  ),
+                  IconButton(
+                    style: compactIconStyle,
+                    tooltip: 'Open Workspace Folder… (Ctrl+O)',
+                    icon: Icon(Icons.folder_open_outlined, size: 17, color: tokens.textSecondary),
+                    onPressed: _openWorkspaceFolderDialog,
+                  ),
+                  const SizedBox(width: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: Tooltip(
+                      message: 'Switch Project · Recent Projects',
+                      child: InkWell(
+                        key: const Key('mach_project_switcher_btn'),
+                        onTap: _openProjectSwitcherMenu,
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: tokens.panelBg,
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                            border: Border.all(color: tokens.borderSubtle),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                width: 18,
+                                height: 18,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: tokens.accent,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  _projectMonogram(
+                                    _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
+                                        ? _currentWorkspaceDir!.split('/').last
+                                        : 'ide',
+                                  ),
+                                  style: TextStyle(
+                                    color: tokens.canvasBg,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
+                                      ? _currentWorkspaceDir!.split('/').last
+                                      : 'ide  [mach.dev]',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 3),
+                              Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 155),
+                    child: Tooltip(
+                      message: _gitIsRepo && _gitBranch.isNotEmpty
+                          ? 'Git Branch: $_gitBranch (click to switch, create, or merge)'
+                          : 'Git Branches & Merge',
+                      child: InkWell(
+                        key: const Key('mach_git_branch_dropdown'),
+                        onTap: _openGitBranchMenu,
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: tokens.panelBg,
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                            border: Border.all(
+                              color: _gitConflicts > 0
+                                  ? tokens.errorRed.withValues(alpha: 0.65)
+                                  : tokens.borderSubtle,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.account_tree_outlined,
+                                size: 13.5,
+                                color: _gitConflicts > 0 ? tokens.errorRed : tokens.accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  _gitBranch.isNotEmpty ? _gitBranch : 'Git',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (_gitAhead > 0 || _gitBehind > 0) ...<Widget>[
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${_gitAhead > 0 ? '↑$_gitAhead' : ''}${_gitBehind > 0 ? '↓$_gitBehind' : ''}',
+                                  style: TextStyle(color: tokens.accent, fontSize: 10),
+                                ),
+                              ],
+                              if (_gitConflicts > 0) ...<Widget>[
+                                const SizedBox(width: 4),
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: tokens.errorRed,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(width: 2),
+                              Icon(Icons.keyboard_arrow_down, size: 14, color: tokens.textSecondary),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
           const SizedBox(width: 6),
-          Flexible(
-            flex: 2,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 210),
-              child: Builder(
+          // ── Right Cluster (Right-Aligned, Settings Cog on the Far Right) ──
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 150),
+            child: Builder(
                 builder: (BuildContext dropCtx) {
                   final Map<String, dynamic>? activeCfg = _selectedRunConfigItem();
                   final String? activeId = activeCfg?['id'] as String?;
@@ -3270,7 +3936,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 },
               ),
             ),
-          ),
           const SizedBox(width: 4),
           IconButton(
             style: compactIconStyle,
@@ -3290,6 +3955,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             tooltip: 'Flutter Stateful Hot Reload (Ctrl+\\)',
             icon: Icon(Icons.electric_bolt, size: 17, color: tokens.accent),
             onPressed: () => _invokeCommand('flutter.hotReload'),
+          ),
+          Container(
+            width: 1,
+            height: 18,
+            margin: const EdgeInsets.symmetric(horizontal: 5),
+            color: tokens.borderSubtle,
           ),
           IconButton(
             style: compactIconStyle,
@@ -3323,15 +3994,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           ),
           IconButton(
             style: compactIconStyle,
-            tooltip: 'Settings (Ctrl+Alt+S)',
-            icon: Icon(Icons.settings_outlined, size: 17, color: tokens.textSecondary),
-            onPressed: _openSettingsDialog,
-          ),
-          IconButton(
-            style: compactIconStyle,
             tooltip: 'Switch Theme (${tokens.displayName})',
             icon: Icon(Icons.palette_outlined, size: 17, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.cycleTheme'),
+          ),
+          IconButton(
+            key: const Key('mach_topbar_settings_btn'),
+            style: compactIconStyle,
+            tooltip: 'Settings (Ctrl+Alt+S)',
+            icon: Icon(Icons.settings_outlined, size: 17, color: tokens.textSecondary),
+            onPressed: _openSettingsDialog,
           ),
         ],
       ),
@@ -3566,7 +4238,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   tabPill('polyglot', 'POLYGLOT'),
                   tabPill(
                     'git',
-                    _gitConflicts > 0 ? 'GIT ($_gitConflicts!)' : 'GIT',
+                    'GIT',
                     color: _gitConflicts > 0 ? tokens.errorRed : null,
                   ),
                   tabPill('terminal', 'TERMINAL'),
@@ -5307,15 +5979,31 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       const SizedBox(width: 10),
                       InkWell(
                         onTap: _refreshGit,
-                        child: Text(
-                          _gitConflicts > 0 ? 'GIT ($_gitConflicts!)' : 'GIT',
-                          style: TextStyle(
-                            color: _bottomTab == 'git'
-                                ? tokens.accent
-                                : (_gitConflicts > 0 ? tokens.errorRed : tokens.textSecondary),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              'GIT',
+                              style: TextStyle(
+                                color: _bottomTab == 'git'
+                                    ? tokens.accent
+                                    : (_gitConflicts > 0 ? tokens.errorRed : tokens.textSecondary),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (_gitConflicts > 0) ...<Widget>[
+                              const SizedBox(width: 4),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: tokens.errorRed,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       const SizedBox(width: 10),

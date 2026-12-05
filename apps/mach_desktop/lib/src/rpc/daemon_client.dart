@@ -1340,6 +1340,12 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               ? (conflictsMap['conflicts'] ?? const <dynamic>[])
               : const <dynamic>[],
         };
+      case 'vcs.clone':
+        return <String, dynamic>{
+          'url': (params['url'] as String?) ?? '',
+          'targetDir': (params['targetDir'] as String?) ?? '',
+          'branch': 'main',
+        };
       case 'vcs.threeWayMerge':
         final bool apply = (params['apply'] as bool?) ?? false;
         final Map<String, dynamic> region0 = <String, dynamic>{

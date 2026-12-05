@@ -219,3 +219,43 @@ func MergeBranch(ctx context.Context, rootDir, sourceBranch string, abort bool) 
 		Summary:       summary,
 	}, nil
 }
+
+// CloneResult summarizes a `git clone` operation.
+type CloneResult struct {
+	URL       string `json:"url"`
+	TargetDir string `json:"targetDir"`
+	Branch    string `json:"branch,omitempty"`
+}
+
+// CloneRepository clones repoURL into targetDir after rejecting option-flag injection.
+func CloneRepository(ctx context.Context, repoURL, targetDir string) (CloneResult, error) {
+	u := strings.TrimSpace(repoURL)
+	dst := strings.TrimSpace(targetDir)
+	if u == "" || strings.HasPrefix(u, "-") || strings.ContainsRune(u, '\x00') {
+		return CloneResult{}, fmt.Errorf("vcs: invalid repository URL %q", repoURL)
+	}
+	if dst == "" || strings.HasPrefix(dst, "-") || strings.ContainsRune(dst, '\x00') {
+		return CloneResult{}, fmt.Errorf("vcs: invalid target directory %q", targetDir)
+	}
+	absDst, err := filepath.Abs(dst)
+	if err != nil {
+		return CloneResult{}, fmt.Errorf("vcs: invalid target directory: %w", err)
+	}
+	if _, statErr := os.Stat(absDst); statErr == nil {
+		return CloneResult{}, fmt.Errorf("vcs: target directory %q already exists", absDst)
+	}
+	parent := filepath.Dir(absDst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return CloneResult{}, fmt.Errorf("vcs: create parent dir: %w", err)
+	}
+	_, stderr, err := runGit(ctx, parent, nil, "clone", "--", u, absDst)
+	if err != nil {
+		return CloneResult{}, fmt.Errorf("git clone failed: %s", strings.TrimSpace(stderr))
+	}
+	st := Status(ctx, absDst)
+	return CloneResult{
+		URL:       u,
+		TargetDir: absDst,
+		Branch:    st.Branch,
+	}, nil
+}

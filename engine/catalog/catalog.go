@@ -160,6 +160,7 @@ func Items() []Item {
 		{ID: "vcs.branches", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Branches…"}, Label: "List Git Branches…", ExpectedReach: ReachEngine},
 		{ID: "vcs.checkout", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Checkout Branch…"}, Label: "Checkout or Create Branch…", ExpectedReach: ReachEngine},
 		{ID: "vcs.merge", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Merge Branch…"}, Label: "Merge Branch into Current…", ExpectedReach: ReachEngine},
+		{ID: "vcs.clone", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Clone Repository…"}, Label: "Clone Git Repository…", ExpectedReach: ReachEngine},
 		{ID: "vcs.localHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Show History…"}, Label: "Show Local History…", ExpectedReach: ReachEngine},
 		{ID: "vcs.localHistoryDiff", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Compare with Snapshot…"}, Label: "Compare with Snapshot…", ExpectedReach: ReachEngine},
 		{ID: "vcs.restoreHistory", Menu: "VCS", MenuPath: []string{"VCS", "Local History", "Restore Snapshot…"}, Label: "Restore Snapshot…", ExpectedReach: ReachEngine},
