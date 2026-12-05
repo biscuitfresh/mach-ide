@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Mach IDE system launcher (/usr/bin/mach-desktop, symlinked as /usr/bin/mach).
+#
+# Starts a private per-window Mach Engine daemon (`mach-cli serve`) on a 0600
+# Unix domain socket with a random bearer token, launches the AOT Flutter
+# Desktop shell, and cleans up the daemon and socket on exit.
+
+set -euo pipefail
+
+MACH_VERSION="{{VERSION}}"
+MACH_CLI_BIN="${MACH_CLI_BIN:-/usr/bin/mach-cli}"
+MACH_DESKTOP_BIN="${MACH_DESKTOP_BIN:-/opt/mach-ide/desktop/mach_desktop}"
+RENDERER_MODE="${MACH_RENDERER:-auto}"
+WORKSPACE_ARG=""
+
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<EOF
+Mach IDE ${MACH_VERSION}
+
+Usage:
+  mach [options] [workspace_dir]
+  mach-desktop [options] [workspace_dir]
+
+Options:
+  --software     Force Flutter Linux software compositor (useful on tiling WMs)
+  --opengl       Force Flutter Linux OpenGL compositor
+  --version      Print installed Mach IDE version
+  -h, --help     Show this help message
+
+Headless Engine CLI & MCP Server:
+  mach-cli --help
+EOF
+      exit 0
+      ;;
+    --version|-V)
+      echo "Mach IDE ${MACH_VERSION}"
+      exit 0
+      ;;
+    --software)
+      RENDERER_MODE="software"
+      ;;
+    --opengl)
+      RENDERER_MODE="opengl"
+      ;;
+    -*)
+      echo "mach: unknown option: $arg (try --help)" >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$WORKSPACE_ARG" ]]; then
+        WORKSPACE_ARG="$arg"
+      fi
+      ;;
+  esac
+done
+
+if [[ ! -x "$MACH_CLI_BIN" ]]; then
+  echo "mach: engine binary not found at $MACH_CLI_BIN" >&2
+  exit 1
+fi
+if [[ ! -x "$MACH_DESKTOP_BIN" ]]; then
+  echo "mach: desktop binary not found at $MACH_DESKTOP_BIN" >&2
+  exit 1
+fi
+
+WORKSPACE_DIR=""
+if [[ -n "$WORKSPACE_ARG" ]]; then
+  if [[ -d "$WORKSPACE_ARG" ]]; then
+    WORKSPACE_DIR="$(cd "$WORKSPACE_ARG" && pwd)"
+  elif [[ -f "$WORKSPACE_ARG" ]]; then
+    WORKSPACE_DIR="$(cd "$(dirname "$WORKSPACE_ARG")" && pwd)"
+  else
+    echo "mach: path does not exist: $WORKSPACE_ARG" >&2
+    exit 1
+  fi
+fi
+
+generate_token() {
+  if [[ -n "${MACH_TOKEN:-}" ]]; then
+    echo "$MACH_TOKEN"
+    return 0
+  fi
+  if command -v od >/dev/null 2>&1 && [[ -r /dev/urandom ]]; then
+    od -An -tx1 -N16 /dev/urandom | tr -d ' \n'
+  else
+    printf 'mach-%s-%s' "$$" "$(date +%s)"
+  fi
+}
+
+is_linux_tiling_wm() {
+  [[ -n "${I3SOCK:-}" || -n "${SWAYSOCK:-}" || -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && return 0
+  local wm_hint
+  wm_hint="$(printf '%s %s' "${XDG_CURRENT_DESKTOP:-}" "${DESKTOP_SESSION:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$wm_hint" in
+    *i3*|*sway*|*hyprland*|*bspwm*|*dwm*|*xmonad*|*awesome*|*qtile*) return 0 ;;
+  esac
+  return 1
+}
+
+RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}/mach"
+mkdir -p "$RUNTIME_BASE"
+chmod 700 "$RUNTIME_BASE" 2>/dev/null || true
+
+MACH_SOCKET="${MACH_SOCKET:-$RUNTIME_BASE/machd-$$.sock}"
+MACH_TOKEN="$(generate_token)"
+DAEMON_PID=""
+
+cleanup() {
+  if [[ -n "$DAEMON_PID" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+    kill "$DAEMON_PID" 2>/dev/null || true
+    wait "$DAEMON_PID" 2>/dev/null || true
+  fi
+  rm -f "$MACH_SOCKET"
+}
+trap cleanup EXIT INT TERM
+
+"$MACH_CLI_BIN" serve --socket "$MACH_SOCKET" --token "$MACH_TOKEN" >/dev/null 2>&1 &
+DAEMON_PID=$!
+
+for _ in $(seq 1 50); do
+  if [[ -S "$MACH_SOCKET" ]]; then
+    break
+  fi
+  if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+    echo "mach: machd exited unexpectedly during startup" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+
+if [[ ! -S "$MACH_SOCKET" ]]; then
+  echo "mach: timed out waiting for daemon socket $MACH_SOCKET" >&2
+  exit 1
+fi
+
+EFFECTIVE_RENDERER="$RENDERER_MODE"
+if [[ "$RENDERER_MODE" == "auto" ]]; then
+  if is_linux_tiling_wm; then
+    EFFECTIVE_RENDERER="software"
+  else
+    EFFECTIVE_RENDERER="opengl"
+  fi
+fi
+if [[ "$EFFECTIVE_RENDERER" == "software" ]]; then
+  export FLUTTER_LINUX_RENDERER="software"
+else
+  unset FLUTTER_LINUX_RENDERER 2>/dev/null || true
+fi
+
+if [[ -n "$WORKSPACE_DIR" ]]; then
+  export MACH_WORKSPACE="$WORKSPACE_DIR"
+else
+  unset MACH_WORKSPACE 2>/dev/null || true
+fi
+
+export MACH_DEFAULT_WORKSPACE="${MACH_DEFAULT_WORKSPACE:-$HOME}"
+export MACH_SOCKET
+export MACH_TOKEN
+export MACH_ZOOM="${MACH_ZOOM:-1.35}"
+export MACH_CLI_BIN
+
+"$MACH_DESKTOP_BIN"
