@@ -26,6 +26,40 @@ func (s *Session) requireWorkspaceRoot() (string, error) {
 	return root, nil
 }
 
+func (s *Session) reloadCleanOpenBuffersFromDisk() {
+	s.mu.RLock()
+	type docEntry struct {
+		id   doc.DocID
+		path string
+	}
+	candidates := make([]docEntry, 0, len(s.docs))
+	for id, snap := range s.docs {
+		if !snap.Dirty && snap.Path != "" {
+			candidates = append(candidates, docEntry{id: id, path: snap.Path})
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, c := range candidates {
+		updatedBytes, err := s.fsys.ReadFile(c.path, 32<<20)
+		if err != nil {
+			continue
+		}
+		nextRope, err := text.NewRopeFromBytes(updatedBytes)
+		if err != nil {
+			continue
+		}
+		s.mu.Lock()
+		if before, ok := s.docs[c.id]; ok && !before.Dirty && before.Rope.String() != nextRope.String() {
+			after := before.RebaseAfterEdit(nextRope, 0, before.Rope.ByteLen(), nextRope.ByteLen())
+			after.Dirty = false
+			s.docs[before.ID] = after
+			s.rebuildSyntaxTreeLocked(after)
+		}
+		s.mu.Unlock()
+	}
+}
+
 func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "vcs.status",
@@ -381,6 +415,105 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 				"allResolved":     resolved.AllResolved,
 				"applied":         p.Apply,
 				"staged":          staged,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.branches",
+		Summary:     "List local and remote Git branches along with current branch and merge state",
+		ParamSchema: `{}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeStrict(raw, &empty); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			res, err := vcs.ListBranches(ctx, root)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return res, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.checkout",
+		Summary:     "Switch to an existing Git branch or create and switch to a new branch",
+		ParamSchema: `{"branch": "string", "create": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Branch string `json:"branch"`
+				Create bool   `json:"create"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(p.Branch) == "" {
+				return nil, fmt.Errorf("%w: branch is required", ErrInvalidParams)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := vcs.CheckoutBranch(ctx, root, p.Branch, p.Create)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			s.reloadCleanOpenBuffersFromDisk()
+			return map[string]any{
+				"branch":  st.Branch,
+				"created": p.Create,
+				"status":  st,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.merge",
+		Summary:     "Merge a Git branch into the current branch with diff3 conflict markers or abort an active merge",
+		ParamSchema: `{"branch": "optional string", "abort": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Branch string `json:"branch"`
+				Abort  bool   `json:"abort"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			if !p.Abort && strings.TrimSpace(p.Branch) == "" {
+				return nil, fmt.Errorf("%w: branch or abort=true is required", ErrInvalidParams)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			res, err := vcs.MergeBranch(ctx, root, p.Branch, p.Abort)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			s.reloadCleanOpenBuffersFromDisk()
+			st := vcs.Status(ctx, root)
+			var conflicts []vcs.MergeDocument
+			if res.HasConflicts {
+				conflicts, _ = vcs.InspectConflicts(ctx, root)
+			}
+			if conflicts == nil {
+				conflicts = []vcs.MergeDocument{}
+			}
+			return map[string]any{
+				"result":    res,
+				"status":    st,
+				"conflicts": conflicts,
 			}, nil
 		},
 	})

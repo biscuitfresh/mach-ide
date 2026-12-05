@@ -42,7 +42,7 @@ type MergeDocument struct {
 	HasConflicts  bool              `json:"hasConflicts"`
 	ConflictCount int               `json:"conflictCount"`
 	Regions       []MergeRegion     `json:"regions"`
-	Segments      []ConflictSegment `json:"-"`
+	Segments      []ConflictSegment `json:"segments,omitempty"`
 	OursLabel     string            `json:"oursLabel,omitempty"`
 	TheirsLabel   string            `json:"theirsLabel,omitempty"`
 }

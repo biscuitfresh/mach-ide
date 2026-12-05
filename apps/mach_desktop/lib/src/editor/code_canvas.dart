@@ -145,6 +145,9 @@ class CodeCanvasRenderBox extends RenderBox {
   late ui.TextStyle _gutterActiveStyle;
   late ui.TextStyle _gutterMutedStyle;
   late Map<String, ui.TextStyle> _tokenStyles;
+  late Paint _gitAddedPaint;
+  late Paint _gitModifiedPaint;
+  late Paint _gitDeletedPaint;
 
   static const int _maxParagraphCacheEntries = 512;
   final LinkedHashMap<String, ui.Paragraph> _codeParaCache =
@@ -187,6 +190,9 @@ class CodeCanvasRenderBox extends RenderBox {
       'comment': ui.TextStyle(color: _tokens.syntaxComment, fontFamily: 'monospace'),
       'number': ui.TextStyle(color: _tokens.syntaxNumber, fontFamily: 'monospace'),
     };
+    _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: 0.56);
+    _gitModifiedPaint = Paint()..color = _tokens.accent.withValues(alpha: 0.58);
+    _gitDeletedPaint = Paint()..color = _tokens.errorRed.withValues(alpha: 0.65);
   }
 
   void _clearParagraphCaches() {
@@ -605,7 +611,7 @@ class CodeCanvasRenderBox extends RenderBox {
       }
 
       // 2b. Coverage gutter stripe (`covered` -> runGreen, `uncovered` -> errorRed)
-      //     or Git gutter change bar (`added` -> runGreen, `modified` -> accent, `deleted` -> errorRed)
+      //     or subtle, seamlessly-joined Git gutter change bars.
       if (row.coverage.isNotEmpty && row.wrapSegment == 0) {
         final Color covColor =
             row.coverage == 'covered' ? _tokens.runGreen : _tokens.errorRed;
@@ -613,16 +619,65 @@ class CodeCanvasRenderBox extends RenderBox {
           Rect.fromLTWH(offset.dx + 1.0, rowTop + 1.0, 3.0, rowH - 2.0),
           Paint()..color = covColor,
         );
-      } else if (_gitLineChanges.isNotEmpty && row.wrapSegment == 0) {
+      } else if (_gitLineChanges.isNotEmpty) {
         final String? gitKind = _gitLineChanges[row.lineNumber];
-        if (gitKind != null) {
-          final Color gColor = gitKind == 'added'
-              ? _tokens.runGreen
-              : (gitKind == 'deleted' ? _tokens.errorRed : _tokens.accent);
-          canvas.drawRect(
-            Rect.fromLTWH(offset.dx + gutterWidth - 3.0, rowTop + 1.0, 2.5, rowH - 2.0),
-            Paint()..color = gColor,
-          );
+        if (gitKind == 'deleted') {
+          if (row.wrapSegment == 0) {
+            final double tipX = offset.dx + gutterWidth - 0.5;
+            final double baseX = tipX - 4.0;
+            final double midY = rowTop + rowH - 2.5;
+            final Path notch = Path()
+              ..moveTo(baseX, midY - 2.5)
+              ..lineTo(tipX, midY)
+              ..lineTo(baseX, midY + 2.5)
+              ..close();
+            canvas.drawPath(notch, _gitDeletedPaint);
+          }
+        } else if (gitKind == 'added' || gitKind == 'modified') {
+          final List<DisplayLineDto> visibleRows = _snapshot.lines;
+          final bool prevVisibleSame = i > 0 &&
+              (visibleRows[i - 1].lineNumber == row.lineNumber ||
+                  (visibleRows[i - 1].lineNumber == row.lineNumber - 1 &&
+                      _gitLineChanges[visibleRows[i - 1].lineNumber] == gitKind));
+          if (!prevVisibleSame) {
+            int endIdx = i;
+            while (endIdx + 1 < visibleRows.length) {
+              final int curLine = visibleRows[endIdx].lineNumber;
+              final int nextLine = visibleRows[endIdx + 1].lineNumber;
+              if (nextLine == curLine ||
+                  (nextLine == curLine + 1 && _gitLineChanges[nextLine] == gitKind)) {
+                endIdx++;
+              } else {
+                break;
+              }
+            }
+            final bool continuesAbove =
+                row.wrapSegment > 0 || _gitLineChanges[row.lineNumber - 1] == gitKind;
+            final int endLine = visibleRows[endIdx].lineNumber;
+            final bool continuesBelow = _gitLineChanges[endLine + 1] == gitKind;
+            final double barLeft = offset.dx + gutterWidth - 2.5;
+            final double barRight = barLeft + 2.0;
+            final double barTop = continuesAbove ? rowTop : rowTop + 2.0;
+            final double endRowBottom = offset.dy + topPadding + (endIdx + 1) * rowH;
+            final double barBottom = continuesBelow ? endRowBottom : endRowBottom - 2.0;
+            final Paint barPaint =
+                gitKind == 'added' ? _gitAddedPaint : _gitModifiedPaint;
+            final Radius topR = continuesAbove ? Radius.zero : const Radius.circular(1.0);
+            final Radius botR = continuesBelow ? Radius.zero : const Radius.circular(1.0);
+            canvas.drawRRect(
+              RRect.fromLTRBAndCorners(
+                barLeft,
+                barTop,
+                barRight,
+                barBottom,
+                topLeft: topR,
+                topRight: topR,
+                bottomLeft: botR,
+                bottomRight: botR,
+              ),
+              barPaint,
+            );
+          }
         }
       }
 

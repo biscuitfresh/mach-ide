@@ -653,13 +653,60 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   ];
   bool _previewConflictResolved = false;
   bool _previewFileStaged = false;
+  bool _previewHunkRolledBack = false;
+  String _previewBranch = 'main';
+  final List<Map<String, dynamic>> _previewBranches = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'name': 'main',
+      'current': true,
+      'shortHash': '7581ddc',
+      'subject': 'M8: Polyglot Go <-> Flutter symbol bridge',
+      'remote': false,
+    },
+    <String, dynamic>{
+      'name': 'feature/vcs-studio',
+      'current': false,
+      'shortHash': 'a4c910e',
+      'subject': 'Add interactive diff hunks and 3-way merge studio',
+      'remote': false,
+    },
+    <String, dynamic>{
+      'name': 'release/v1.0',
+      'current': false,
+      'shortHash': '3d91b22',
+      'subject': 'Prepare release candidate',
+      'remote': false,
+    },
+  ];
   final List<Map<String, dynamic>> _previewCommits = <Map<String, dynamic>>[
     <String, dynamic>{
       'hash': '7581ddcaaf876842b2f0878e0f956344113cb568',
       'shortHash': '7581ddc',
+      'parents': <String>['a4c910e00001', '3d91b2200002'],
       'author': 'Mach Contributor',
       'date': '2026-12-02',
       'subject': 'M8: Polyglot Go <-> Flutter symbol bridge and Compound process multiplexer',
+      'refs': 'HEAD -> main',
+      'lane': 0,
+    },
+    <String, dynamic>{
+      'hash': 'a4c910e00001',
+      'shortHash': 'a4c910e',
+      'parents': <String>['3d91b2200002'],
+      'author': 'Mach Contributor',
+      'date': '2026-12-01',
+      'subject': 'Add interactive diff hunks and 3-way merge studio',
+      'refs': 'feature/vcs-studio',
+      'lane': 1,
+    },
+    <String, dynamic>{
+      'hash': '3d91b2200002',
+      'shortHash': '3d91b22',
+      'parents': <String>[],
+      'author': 'Mach Contributor',
+      'date': '2026-11-30',
+      'subject': 'Initial Mach workspace engine',
+      'refs': 'release/v1.0',
       'lane': 0,
     },
   ];
@@ -1133,11 +1180,12 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'vcs.status':
         final List<Map<String, dynamic>> files = <Map<String, dynamic>>[
-          <String, dynamic>{
-            'path': 'engine/session/session.go',
-            'status': 'modified',
-            'staged': _previewFileStaged,
-          },
+          if (!_previewHunkRolledBack)
+            <String, dynamic>{
+              'path': 'engine/session/session.go',
+              'status': 'modified',
+              'staged': _previewFileStaged,
+            },
           if (!_previewConflictResolved)
             <String, dynamic>{
               'path': 'config.go',
@@ -1148,30 +1196,65 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         return <String, dynamic>{
           'gitAvailable': true,
           'isRepo': true,
-          'branch': 'main',
+          'branch': _previewBranch,
           'files': files,
           'conflicts': _previewConflictResolved ? 0 : 1,
         };
       case 'vcs.diff':
+        final String diffPath = (params['path'] as String?) ?? 'engine/session/session.go';
+        final bool wantStaged = (params['staged'] as bool?) ?? false;
+        final bool showSampleHunk = !_previewHunkRolledBack &&
+            diffPath.endsWith('session.go') &&
+            (wantStaged == _previewFileStaged);
         return <String, dynamic>{
-          'path': params['path'] ?? 'engine/session/session.go',
-          'staged': params['staged'] ?? false,
-          'hunks': const <dynamic>[],
-          'gutter': const <dynamic>[],
+          'path': diffPath,
+          'staged': wantStaged,
+          'hunks': showSampleHunk
+              ? <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'oldStartLine': 42,
+                    'oldLines': 2,
+                    'newStartLine': 42,
+                    'newLines': 3,
+                    'patchText':
+                        '@@ -42,2 +42,3 @@\n-const maxWorkers = 4\n+const maxWorkers = 8\n+const enableFastDiff = true\n',
+                  },
+                ]
+              : const <dynamic>[],
+          'gutter': showSampleHunk
+              ? <Map<String, dynamic>>[
+                  <String, dynamic>{'line': 42, 'kind': 'modified'},
+                  <String, dynamic>{'line': 43, 'kind': 'added'},
+                ]
+              : const <dynamic>[],
         };
       case 'vcs.stage':
         _previewFileStaged = !((params['unstage'] as bool?) ?? false);
         return dispatchCommand('vcs.status', const <String, dynamic>{});
       case 'vcs.rollbackHunk':
-        return <String, dynamic>{'rolledBack': true, 'path': params['path'] ?? ''};
+        _previewHunkRolledBack = true;
+        return <String, dynamic>{
+          'rolledBack': true,
+          'path': params['path'] ?? '',
+          'diff': <String, dynamic>{
+            'path': params['path'] ?? '',
+            'staged': false,
+            'hunks': const <dynamic>[],
+            'gutter': const <dynamic>[],
+          },
+        };
       case 'vcs.commit':
         final String msg = ((params['message'] as String?) ?? 'commit').trim();
         final Map<String, dynamic> entry = <String, dynamic>{
           'hash': '9999aaaa0000',
           'shortHash': '9999aaa',
+          'parents': _previewCommits.isNotEmpty
+              ? <String>[(_previewCommits.first['hash'] as String?) ?? '']
+              : const <String>[],
           'author': 'Mach Preview',
-          'date': '2026-12-02',
+          'date': '2026-12-05',
           'subject': msg,
+          'refs': 'HEAD -> $_previewBranch',
           'lane': 0,
         };
         _previewCommits.insert(0, entry);
@@ -1182,8 +1265,89 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'commits': List<Map<String, dynamic>>.from(_previewCommits),
           'count': _previewCommits.length,
         };
+      case 'vcs.branches':
+        return <String, dynamic>{
+          'current': _previewBranch,
+          'merging': !_previewConflictResolved,
+          'branches': _previewBranches
+              .map(
+                (Map<String, dynamic> b) => <String, dynamic>{
+                  ...b,
+                  'current': b['name'] == _previewBranch,
+                },
+              )
+              .toList(growable: false),
+        };
+      case 'vcs.checkout':
+        final String nextBranch = ((params['branch'] as String?) ?? '').trim();
+        final bool create = (params['create'] as bool?) ?? false;
+        if (nextBranch.isNotEmpty) {
+          _previewBranch = nextBranch;
+          if (create && !_previewBranches.any((Map<String, dynamic> b) => b['name'] == nextBranch)) {
+            _previewBranches.insert(0, <String, dynamic>{
+              'name': nextBranch,
+              'current': true,
+              'shortHash': '7581ddc',
+              'subject': 'New branch $nextBranch',
+              'remote': false,
+            });
+          }
+        }
+        return <String, dynamic>{
+          'branch': _previewBranch,
+          'created': create,
+          'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
+        };
+      case 'vcs.merge':
+        final bool abort = (params['abort'] as bool?) ?? false;
+        final String src = ((params['branch'] as String?) ?? '').trim();
+        if (abort) {
+          _previewConflictResolved = true;
+          return <String, dynamic>{
+            'result': <String, dynamic>{
+              'targetBranch': _previewBranch,
+              'merged': false,
+              'aborted': true,
+              'hasConflicts': false,
+              'conflictFiles': const <String>[],
+              'summary': 'Aborted in-progress merge',
+            },
+            'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
+            'conflicts': const <dynamic>[],
+          };
+        }
+        final bool triggersConflict = src.contains('feature');
+        if (triggersConflict) {
+          _previewConflictResolved = false;
+        }
+        final dynamic statusMap = await dispatchCommand('vcs.status', const <String, dynamic>{});
+        final dynamic conflictsMap = triggersConflict
+            ? await dispatchCommand('vcs.threeWayMerge', const <String, dynamic>{})
+            : const <String, dynamic>{'conflicts': <dynamic>[]};
+        return <String, dynamic>{
+          'result': <String, dynamic>{
+            'sourceBranch': src,
+            'targetBranch': _previewBranch,
+            'merged': !triggersConflict,
+            'hasConflicts': triggersConflict,
+            'conflictFiles': triggersConflict ? const <String>['config.go'] : const <String>[],
+            'summary': triggersConflict
+                ? 'Merge of $src into $_previewBranch has 1 conflicted file(s) ready for 3-way resolution'
+                : 'Merged $src into $_previewBranch cleanly',
+          },
+          'status': statusMap,
+          'conflicts': conflictsMap is Map<String, dynamic>
+              ? (conflictsMap['conflicts'] ?? const <dynamic>[])
+              : const <dynamic>[],
+        };
       case 'vcs.threeWayMerge':
         final bool apply = (params['apply'] as bool?) ?? false;
+        final Map<String, dynamic> region0 = <String, dynamic>{
+          'oursText': 'const Port = 7070',
+          'baseText': 'const Port = 8080',
+          'theirsText': 'const Port = 9090',
+          'resolved': false,
+        };
         final Map<String, dynamic> doc = <String, dynamic>{
           'path': params['path'] ?? 'config.go',
           'hasConflicts': !_previewConflictResolved,
@@ -1192,12 +1356,22 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'theirsLabel': 'feature',
           'regions': _previewConflictResolved
               ? const <dynamic>[]
+              : <Map<String, dynamic>>[region0],
+          'segments': _previewConflictResolved
+              ? const <dynamic>[]
               : <Map<String, dynamic>>[
                   <String, dynamic>{
-                    'oursText': 'const Port = 7070',
-                    'baseText': 'const Port = 8080',
-                    'theirsText': 'const Port = 9090',
-                    'resolved': false,
+                    'isConflict': false,
+                    'text': 'package cfg\n',
+                  },
+                  <String, dynamic>{
+                    'isConflict': true,
+                    'conflictIndex': 0,
+                    'region': region0,
+                  },
+                  <String, dynamic>{
+                    'isConflict': false,
+                    'text': '\nconst ServiceName = "mach"\n',
                   },
                 ],
         };
@@ -1209,9 +1383,29 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         if (apply) {
           _previewConflictResolved = true;
+          final Map<String, dynamic> resMap =
+              params['resolutions'] is Map<String, dynamic>
+                  ? (params['resolutions'] as Map<String, dynamic>)
+                  : const <String, dynamic>{};
+          final Map<String, dynamic>? r0 = resMap['0'] as Map<String, dynamic>?;
+          String resolvedLine = 'const Port = 9090';
+          if (r0 != null) {
+            final String ch = (r0['choice'] as String?) ?? 'ours';
+            if (ch == 'ours') {
+              resolvedLine = 'const Port = 7070';
+            } else if (ch == 'base') {
+              resolvedLine = 'const Port = 8080';
+            } else if (ch == 'both_ours_first') {
+              resolvedLine = 'const Port = 7070\nconst Port = 9090';
+            } else if (ch == 'both_theirs_first') {
+              resolvedLine = 'const Port = 9090\nconst Port = 7070';
+            } else if (ch == 'custom') {
+              resolvedLine = (r0['customText'] as String?) ?? '';
+            }
+          }
           return <String, dynamic>{
             'document': doc,
-            'mergedText': 'package cfg\nconst Port = 9090\n',
+            'mergedText': 'package cfg\n\n$resolvedLine\n\nconst ServiceName = "mach"\n',
             'resolvedCount': 1,
             'unresolvedCount': 0,
             'allResolved': true,

@@ -23,6 +23,7 @@ import 'run_configs_dialog.dart';
 import 'settings_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
+import 'vcs_panel.dart';
 
 /// Mach's IntelliJ-inspired Docking Desktop Shell (`L6`).
 ///
@@ -70,9 +71,18 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _polyglotSummary = 'Polyglot Bridge: click POLYGLOT to inspect Go <-> Flutter links';
   List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
   String _gitBranch = '';
+  int _gitAhead = 0;
+  int _gitBehind = 0;
+  bool _gitIsRepo = false;
+  bool _gitMerging = false;
   int _gitConflicts = 0;
   List<Map<String, dynamic>> _gitFiles = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _gitCommits = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _gitBranches = const <Map<String, dynamic>>[];
+  String? _gitSelectedFilePath;
+  bool _gitSelectedFileStaged = false;
+  List<Map<String, dynamic>> _gitSelectedDiffHunks = const <Map<String, dynamic>>[];
+  bool _gitDiffLoading = false;
   String _gitSummary = 'Git: click GIT to inspect branch, changed files, and 3-way conflicts';
   String _terminalSessionId = '';
   String _terminalShell = 'sh';
@@ -389,31 +399,43 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         <String, dynamic>{'path': path},
       );
       if (!mounted || raw is! Map<String, dynamic>) return;
-      final List<dynamic> hunks = raw['hunks'] as List<dynamic>? ?? const <dynamic>[];
       final Map<int, String> next = <int, String>{};
-      final RegExp hdrRe = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@');
-      for (final dynamic h in hunks) {
-        if (h is! Map<String, dynamic>) continue;
-        final String patch = (h['patchText'] as String?) ?? '';
-        int curNew = 0;
-        bool sawMinusInBlock = false;
-        for (final String ln in patch.split('\n')) {
-          final RegExpMatch? m = hdrRe.firstMatch(ln);
-          if (m != null) {
-            curNew = int.tryParse(m.group(3) ?? '1') ?? 1;
-            sawMinusInBlock = false;
-            continue;
+      final List<dynamic> gutterRaw = raw['gutter'] as List<dynamic>? ?? const <dynamic>[];
+      if (gutterRaw.isNotEmpty) {
+        for (final dynamic g in gutterRaw) {
+          if (g is! Map<String, dynamic>) continue;
+          final int ln = (g['line'] as num?)?.toInt() ?? 0;
+          final String kind = (g['kind'] as String?) ?? '';
+          if (ln > 0 && kind.isNotEmpty) {
+            next[ln] = kind;
           }
-          if (curNew <= 0) continue;
-          if (ln.startsWith('-') && !ln.startsWith('---')) {
-            sawMinusInBlock = true;
-            next.putIfAbsent(curNew, () => 'deleted');
-          } else if (ln.startsWith('+') && !ln.startsWith('+++')) {
-            next[curNew] = sawMinusInBlock ? 'modified' : 'added';
-            curNew++;
-          } else if (ln.startsWith(' ')) {
-            sawMinusInBlock = false;
-            curNew++;
+        }
+      } else {
+        final List<dynamic> hunks = raw['hunks'] as List<dynamic>? ?? const <dynamic>[];
+        final RegExp hdrRe = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@');
+        for (final dynamic h in hunks) {
+          if (h is! Map<String, dynamic>) continue;
+          final String patch = (h['patchText'] as String?) ?? '';
+          int curNew = 0;
+          bool sawMinusInBlock = false;
+          for (final String ln in patch.split('\n')) {
+            final RegExpMatch? m = hdrRe.firstMatch(ln);
+            if (m != null) {
+              curNew = int.tryParse(m.group(3) ?? '1') ?? 1;
+              sawMinusInBlock = false;
+              continue;
+            }
+            if (curNew <= 0) continue;
+            if (ln.startsWith('-') && !ln.startsWith('---')) {
+              sawMinusInBlock = true;
+              next.putIfAbsent(curNew, () => 'deleted');
+            } else if (ln.startsWith('+') && !ln.startsWith('+++')) {
+              next[curNew] = sawMinusInBlock ? 'modified' : 'added';
+              curNew++;
+            } else if (ln.startsWith(' ')) {
+              sawMinusInBlock = false;
+              curNew++;
+            }
           }
         }
       }
@@ -2277,6 +2299,31 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           return;
         }
         break;
+      case 'vcs.status':
+      case 'vcs.log':
+      case 'vcs.branches':
+      case 'vcs.checkout':
+      case 'vcs.merge':
+        if (params == null) {
+          if (!_layout.showBottom) {
+            await _updateLayout(_layout.copyWith(showBottom: true));
+          }
+          await _refreshGit();
+          return;
+        }
+        break;
+      case 'vcs.commit':
+        if (params == null) {
+          await _openCommitDialog();
+          return;
+        }
+        break;
+      case 'vcs.threeWayMerge':
+        if (params == null) {
+          await _openThreeWayMergeDialog();
+          return;
+        }
+        break;
       case 'refactor.rename':
         if (params == null) {
           await _openRenameSymbolDialog();
@@ -4055,16 +4102,24 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       final dynamic stRaw =
           await widget.client.dispatchCommand('vcs.status', const <String, dynamic>{});
       final dynamic logRaw =
-          await widget.client.dispatchCommand('vcs.log', const <String, dynamic>{'limit': 8});
+          await widget.client.dispatchCommand('vcs.log', const <String, dynamic>{'limit': 40});
+      dynamic branchesRaw;
+      try {
+        branchesRaw = await widget.client.dispatchCommand('vcs.branches', const <String, dynamic>{});
+      } catch (_) {}
       if (!mounted) return;
+      String? nextSelectedPath = _gitSelectedFilePath;
+      bool nextSelectedStaged = _gitSelectedFileStaged;
       setState(() {
         if (stRaw is Map<String, dynamic>) {
           _gitBranch = (stRaw['branch'] as String?) ?? '';
+          _gitAhead = (stRaw['ahead'] as num?)?.toInt() ?? 0;
+          _gitBehind = (stRaw['behind'] as num?)?.toInt() ?? 0;
+          _gitIsRepo = (stRaw['isRepo'] as bool?) ?? false;
           _gitConflicts = (stRaw['conflicts'] as num?)?.toInt() ?? 0;
           final List<dynamic> list = stRaw['files'] as List<dynamic>? ?? const <dynamic>[];
           _gitFiles = list.whereType<Map<String, dynamic>>().toList(growable: false);
-          final bool isRepo = (stRaw['isRepo'] as bool?) ?? false;
-          _gitSummary = isRepo
+          _gitSummary = _gitIsRepo
               ? 'Git branch: $_gitBranch · ${_gitFiles.length} change(s) · $_gitConflicts conflict(s)'
               : 'Git: ${(stRaw['error'] as String?) ?? 'not a Git repository'}';
         }
@@ -4072,10 +4127,71 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           final List<dynamic> commits = logRaw['commits'] as List<dynamic>? ?? const <dynamic>[];
           _gitCommits = commits.whereType<Map<String, dynamic>>().toList(growable: false);
         }
+        if (branchesRaw is Map<String, dynamic>) {
+          _gitMerging = (branchesRaw['merging'] as bool?) ?? false;
+          final List<dynamic> blist = branchesRaw['branches'] as List<dynamic>? ?? const <dynamic>[];
+          _gitBranches = blist.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
+        final bool stillPresent = nextSelectedPath != null &&
+            _gitFiles.any(
+              (Map<String, dynamic> f) =>
+                  f['path'] == nextSelectedPath && (f['staged'] == true) == nextSelectedStaged,
+            );
+        if (!stillPresent) {
+          if (_gitFiles.isNotEmpty) {
+            final Map<String, dynamic> preferred = _gitFiles.firstWhere(
+              (Map<String, dynamic> f) => f['status'] != 'conflict',
+              orElse: () => _gitFiles.first,
+            );
+            nextSelectedPath = (preferred['path'] as String?) ?? '';
+            nextSelectedStaged = preferred['staged'] == true;
+          } else {
+            nextSelectedPath = null;
+            nextSelectedStaged = false;
+            _gitSelectedDiffHunks = const <Map<String, dynamic>>[];
+          }
+        }
+        _gitSelectedFilePath = nextSelectedPath;
+        _gitSelectedFileStaged = nextSelectedStaged;
       });
+      final String? loadPath = nextSelectedPath;
+      if (loadPath != null && loadPath.isNotEmpty) {
+        await _loadGitFileDiff(loadPath, nextSelectedStaged);
+      }
+      unawaited(_refreshGitGutterForActiveDoc());
     } catch (err) {
       if (mounted) {
         setState(() => _gitSummary = 'vcs.status failed: $err');
+      }
+    }
+  }
+
+  Future<void> _loadGitFileDiff(String path, bool staged) async {
+    setState(() {
+      _gitSelectedFilePath = path;
+      _gitSelectedFileStaged = staged;
+      _gitDiffLoading = true;
+    });
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.diff',
+        <String, dynamic>{'path': path, 'staged': staged},
+      );
+      if (!mounted) return;
+      if (_gitSelectedFilePath != path || _gitSelectedFileStaged != staged) return;
+      final List<dynamic> hunks = raw is Map<String, dynamic>
+          ? (raw['hunks'] as List<dynamic>? ?? const <dynamic>[])
+          : const <dynamic>[];
+      setState(() {
+        _gitSelectedDiffHunks = hunks.whereType<Map<String, dynamic>>().toList(growable: false);
+        _gitDiffLoading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _gitSelectedDiffHunks = const <Map<String, dynamic>>[];
+          _gitDiffLoading = false;
+        });
       }
     }
   }
@@ -4090,6 +4206,157 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     } catch (err) {
       if (mounted) {
         setState(() => _gitSummary = 'vcs.stage failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stageAllGitFiles() async {
+    final List<String> paths = _gitFiles
+        .where((Map<String, dynamic> f) => f['status'] != 'conflict' && f['staged'] != true)
+        .map((Map<String, dynamic> f) => (f['path'] as String?) ?? '')
+        .where((String p) => p.isNotEmpty)
+        .toList(growable: false);
+    if (paths.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.stage',
+        <String, dynamic>{'paths': paths, 'unstage': false},
+      );
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Stage all failed: $err');
+      }
+    }
+  }
+
+  Future<void> _unstageAllGitFiles() async {
+    final List<String> paths = _gitFiles
+        .where((Map<String, dynamic> f) => f['status'] != 'conflict' && f['staged'] == true)
+        .map((Map<String, dynamic> f) => (f['path'] as String?) ?? '')
+        .where((String p) => p.isNotEmpty)
+        .toList(growable: false);
+    if (paths.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.stage',
+        <String, dynamic>{'paths': paths, 'unstage': true},
+      );
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Unstage all failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stageGitHunk(String path, int hunkIndex) async {
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.stage',
+        <String, dynamic>{'path': path, 'hunkIndex': hunkIndex},
+      );
+      if (mounted) {
+        setState(() => _statusMessage = 'Staged hunk #${hunkIndex + 1} in $path');
+      }
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Stage hunk failed: $err');
+      }
+    }
+  }
+
+  Future<void> _rollbackGitHunk(String path, int hunkIndex) async {
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.rollbackHunk',
+        <String, dynamic>{'path': path, 'hunkIndex': hunkIndex},
+      );
+      if (mounted) {
+        setState(() => _statusMessage = 'Rolled back hunk #${hunkIndex + 1} in $path');
+      }
+      await _refreshActiveSnapshot();
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Rollback hunk failed: $err');
+      }
+    }
+  }
+
+  Future<bool> _commitGitInline(String message) async {
+    try {
+      await _invokeCommand('vcs.commit', <String, dynamic>{'message': message});
+      await _refreshGit();
+      return true;
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Commit failed: $err');
+      }
+      return false;
+    }
+  }
+
+  Future<void> _checkoutGitBranch(String branch, {required bool create}) async {
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.checkout',
+        <String, dynamic>{'branch': branch, 'create': create},
+      );
+      if (mounted) {
+        setState(
+          () => _statusMessage =
+              create ? 'Created and switched to branch $branch' : 'Switched to branch $branch',
+        );
+      }
+      await _refreshActiveSnapshot();
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.checkout failed: $err');
+      }
+    }
+  }
+
+  Future<void> _mergeGitBranch(String sourceBranch) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.merge',
+        <String, dynamic>{'branch': sourceBranch},
+      );
+      if (!mounted) return;
+      final Map<String, dynamic>? res =
+          raw is Map<String, dynamic> ? raw['result'] as Map<String, dynamic>? : null;
+      final bool hasConflicts = res?['hasConflicts'] == true;
+      final String summary = (res?['summary'] as String?) ?? 'Merged $sourceBranch';
+      setState(() => _statusMessage = summary);
+      await _refreshActiveSnapshot();
+      await _refreshGit();
+      if (hasConflicts && mounted) {
+        await _openThreeWayMergeDialog();
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.merge failed: $err');
+      }
+    }
+  }
+
+  Future<void> _abortGitMerge() async {
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.merge',
+        const <String, dynamic>{'abort': true},
+      );
+      if (mounted) {
+        setState(() => _statusMessage = 'Aborted active Git merge');
+      }
+      await _refreshActiveSnapshot();
+      await _refreshGit();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Abort merge failed: $err');
       }
     }
   }
@@ -5089,96 +5356,40 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       );
     }
     if (_bottomTab == 'git') {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            _gitSummary,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: ListView(
-              children: <Widget>[
-                for (final Map<String, dynamic> f in _gitFiles)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 1.5),
-                    child: Row(
-                      children: <Widget>[
-                        Text(
-                          '[${f['status']}${f['staged'] == true ? ':staged' : ''}] ',
-                          style: TextStyle(
-                            color: f['status'] == 'conflict'
-                                ? tokens.errorRed
-                                : (f['staged'] == true ? tokens.runGreen : tokens.accent),
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                          ),
-                        ),
-                        Expanded(
-                          child: Text(
-                            (f['path'] as String?) ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontFamily: 'monospace',
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ),
-                        if (f['status'] == 'conflict')
-                          InkWell(
-                            onTap: _openThreeWayMergeDialog,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6),
-                              child: Text(
-                                'Resolve 3-Way',
-                                style: TextStyle(
-                                  color: tokens.accent,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          )
-                        else
-                          InkWell(
-                            onTap: () => _toggleStageFile(
-                              (f['path'] as String?) ?? '',
-                              f['staged'] == true,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6),
-                              child: Text(
-                                f['staged'] == true ? 'Unstage' : 'Stage',
-                                style: TextStyle(color: tokens.accent, fontSize: 11),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (_gitCommits.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  for (final Map<String, dynamic> c in _gitCommits.take(4))
-                    Text(
-                      '* ${c['shortHash']}  ${c['subject']}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontFamily: 'monospace',
-                        fontSize: 11,
-                      ),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        ],
+      return MachVcsPanel(
+        branch: _gitBranch,
+        ahead: _gitAhead,
+        behind: _gitBehind,
+        isRepo: _gitIsRepo,
+        isMerging: _gitMerging,
+        summary: _gitSummary,
+        files: _gitFiles,
+        commits: _gitCommits,
+        branches: _gitBranches,
+        selectedFilePath: _gitSelectedFilePath,
+        selectedFileStaged: _gitSelectedFileStaged,
+        selectedDiffHunks: _gitSelectedDiffHunks,
+        diffLoading: _gitDiffLoading,
+        onRefresh: _refreshGit,
+        onSelectFile: _loadGitFileDiff,
+        onOpenFile: (String relPath) {
+          final String target = (_currentWorkspaceDir != null &&
+                  _currentWorkspaceDir!.isNotEmpty &&
+                  !relPath.startsWith('/'))
+              ? '$_currentWorkspaceDir/$relPath'
+              : relPath;
+          unawaited(_openWorkspaceFile(target));
+        },
+        onToggleStageFile: _toggleStageFile,
+        onStageAll: _stageAllGitFiles,
+        onUnstageAll: _unstageAllGitFiles,
+        onStageHunk: _stageGitHunk,
+        onRollbackHunk: _rollbackGitHunk,
+        onCommitInline: _commitGitInline,
+        onOpenThreeWayMerge: _openThreeWayMergeDialog,
+        onCheckoutBranch: _checkoutGitBranch,
+        onMergeBranch: _mergeGitBranch,
+        onAbortMerge: _abortGitMerge,
       );
     }
     if (_bottomTab == 'terminal') {
