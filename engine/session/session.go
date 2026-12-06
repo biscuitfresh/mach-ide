@@ -23,6 +23,7 @@ import (
 	"mach.dev/engine/index"
 	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/plugins"
@@ -113,6 +114,8 @@ type Session struct {
 	goLSP             *lsp.Supervisor
 	flutterSDK        langflutter.SDKInfo
 	dartLSP           *lsp.Supervisor
+	javaToolchain     langjava.ToolchainInfo
+	javaLSP           *lsp.Supervisor
 	flutterDaemon     *langflutter.DaemonSupervisor
 	vmInspector       *langflutter.VMInspectorClient
 	dapClient         *dap.Client
@@ -192,6 +195,8 @@ func (s *Session) Close() {
 	s.goLSP = nil
 	dartLSP := s.dartLSP
 	s.dartLSP = nil
+	javaLSP := s.javaLSP
+	s.javaLSP = nil
 	flutterDaemon := s.flutterDaemon
 	vmInspector := s.vmInspector
 	dapClient := s.dapClient
@@ -207,6 +212,9 @@ func (s *Session) Close() {
 	}
 	if dartLSP != nil {
 		_ = dartLSP.Stop(context.Background())
+	}
+	if javaLSP != nil {
+		_ = javaLSP.Stop(context.Background())
 	}
 	if vmInspector != nil {
 		vmInspector.Detach()
@@ -383,6 +391,9 @@ func NewDefaultRegistry() *CommandRegistry {
 						}
 						if (fc.Kind == project.FacetFlutterApp || fc.Kind == project.FacetDartPackage) && s.dartLSP == nil {
 							s.initDartLSPLocked(mod.RootDir)
+						}
+						if (fc.Kind == project.FacetJavaMaven || fc.Kind == project.FacetJavaGradle || fc.Kind == project.FacetJavaProject) && s.javaLSP == nil {
+							s.initJavaLSPLocked(mod.RootDir)
 						}
 					}
 				}
@@ -1370,6 +1381,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerM4KeymapAndJobCommands(reg)
 	registerM5GoAndDebugCommands(reg)
 	registerM6FlutterCommands(reg)
+	registerJavaCommands(reg)
 	registerM7RefactorCommands(reg)
 	registerM8PolyglotAndCompoundCommands(reg)
 	registerM9VCSAndTerminalCommands(reg)

@@ -43,6 +43,10 @@ class RunConfigurationsDialog extends StatefulWidget {
       case 'flutter.app':
       case 'flutter.test':
         return Icons.flutter_dash;
+      case 'java.app':
+        return Icons.coffee_outlined;
+      case 'java.test':
+        return Icons.science_outlined;
       case 'compound.fullstack':
         return Icons.layers_outlined;
       case 'shell.command':
@@ -62,6 +66,8 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
     ('go.test', 'Go Test (go test)'),
     ('flutter.app', 'Flutter Run'),
     ('flutter.test', 'Flutter Test'),
+    ('java.app', 'Java Run (Maven / Gradle / JDK)'),
+    ('java.test', 'Java Test (JUnit)'),
     ('compound.fullstack', 'Compound Stack'),
     ('shell.command', 'Shell Command'),
   ];

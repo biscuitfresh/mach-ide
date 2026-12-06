@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/polyglot"
 	"mach.dev/engine/runengine"
@@ -159,6 +160,25 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			Name:       cfg.Name,
 			Kind:       cfg.Kind,
 			Binary:     flutterBin,
+			Args:       args,
+			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
+		}}
+	case runengine.ConfigJavaApp, runengine.ConfigJavaTest:
+		kind := langjava.TargetMain
+		if cfg.Kind == runengine.ConfigJavaTest {
+			kind = langjava.TargetTest
+		}
+		bin, args, err := langjava.ResolveRunCommand(cfg.WorkingDir, kind, cfg.Target, cfg.Target, s.javaToolchain)
+		if err != nil {
+			return nil
+		}
+		args = append(args, cfg.Args...)
+		return []runengine.ProcessSpec{{
+			ID:         cfg.ID,
+			Name:       cfg.Name,
+			Kind:       cfg.Kind,
+			Binary:     bin,
 			Args:       args,
 			WorkingDir: cfg.WorkingDir,
 			Env:        append([]string(nil), cfg.Env...),

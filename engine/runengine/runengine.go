@@ -22,6 +22,8 @@ const (
 	ConfigGoTest        ConfigKind = "go.test"
 	ConfigFlutterApp    ConfigKind = "flutter.app"
 	ConfigFlutterTest   ConfigKind = "flutter.test"
+	ConfigJavaApp       ConfigKind = "java.app"
+	ConfigJavaTest      ConfigKind = "java.test"
 	ConfigCompoundStack ConfigKind = "compound.fullstack"
 	ConfigShellCommand  ConfigKind = "shell.command"
 )
@@ -54,7 +56,7 @@ func ValidateConfiguration(cfg Configuration) error {
 		}
 	}
 	switch cfg.Kind {
-	case ConfigGoBinary, ConfigGoTest, ConfigFlutterApp, ConfigFlutterTest, ConfigCompoundStack, ConfigShellCommand:
+	case ConfigGoBinary, ConfigGoTest, ConfigFlutterApp, ConfigFlutterTest, ConfigJavaApp, ConfigJavaTest, ConfigCompoundStack, ConfigShellCommand:
 	default:
 		return fmt.Errorf("unsupported run configuration kind %q", cfg.Kind)
 	}
@@ -111,6 +113,26 @@ func SynthesizeDefaults(ws project.Workspace) []Configuration {
 				})
 				if flutterID == "" {
 					flutterID = id
+				}
+			case project.FacetJavaMaven, project.FacetJavaGradle, project.FacetJavaProject:
+				appID := "java-run:" + mod.Name
+				configs = append(configs, Configuration{
+					ID:         appID,
+					Name:       "Java Run (" + mod.Name + ")",
+					Kind:       ConfigJavaApp,
+					WorkingDir: mod.RootDir,
+					Target:     "",
+					Debugger:   dap.AdapterJava,
+				})
+				if fc.Kind == project.FacetJavaMaven || fc.Kind == project.FacetJavaGradle {
+					configs = append(configs, Configuration{
+						ID:         "java-test:" + mod.Name,
+						Name:       "Java Tests (" + mod.Name + ")",
+						Kind:       ConfigJavaTest,
+						WorkingDir: mod.RootDir,
+						Target:     "",
+						Debugger:   dap.AdapterJava,
+					})
 				}
 			}
 		}

@@ -45,6 +45,7 @@ var (
 var langToGrammarName = map[doc.LanguageID]string{
 	doc.LangGo:       "go",
 	doc.LangDart:     "dart",
+	doc.LangJava:     "java",
 	doc.LangYAML:     "yaml",
 	doc.LangJSON:     "json",
 	doc.LangProtobuf: "proto",
@@ -58,6 +59,7 @@ func SupportedLanguages() []doc.LanguageID {
 	return []doc.LanguageID{
 		doc.LangGo,
 		doc.LangDart,
+		doc.LangJava,
 		doc.LangYAML,
 		doc.LangJSON,
 		doc.LangProtobuf,

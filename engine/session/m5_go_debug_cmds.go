@@ -12,6 +12,7 @@ import (
 	"mach.dev/engine/doc"
 	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/text"
 )
@@ -124,6 +125,8 @@ func (s *Session) syncDocToLSPMode(snap doc.BufferSnapshot, immediateFallback bo
 		sup = s.goLSP
 	case doc.LangDart:
 		sup = s.dartLSP
+	case doc.LangJava:
+		sup = s.javaLSP
 	}
 	pe, hasEdit := s.lspEdits[snap.ID]
 	s.mu.RUnlock()
@@ -335,12 +338,37 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			snap, ok := s.docs[doc.DocID(p.DocID)]
 			goSup := s.goLSP
 			dartSup := s.dartLSP
+			javaSup := s.javaLSP
 			rootDir := s.workspace.RootDir
 			goOverlays := s.unsavedGoOverlaysLocked()
 			dartOverlays := s.unsavedDartOverlaysLocked()
 			s.mu.RUnlock()
 			if !ok {
 				return nil, ErrUnknownDoc
+			}
+
+			if snap.Language == doc.LangJava {
+				if javaSup != nil && javaSup.Status().Attached {
+					_ = javaSup.SyncDocument(snap)
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					locs, err := javaSup.Definition(ctx, snap.Path, p.Line, p.Col)
+					cancel()
+					if err == nil && len(locs) > 0 {
+						return map[string]any{
+							"source":        "jdtls",
+							"jdtlsAttached": true,
+							"locations":     locs,
+						}, nil
+					}
+				}
+				lineText, _ := snap.Rope.LineText(p.Line)
+				sym := extractWordAt(lineText, p.Col)
+				javaLocs := langjava.FindDeclarations(s.fsys, rootDir, sym)
+				return map[string]any{
+					"source":        "java/scan",
+					"jdtlsAttached": javaSup != nil && javaSup.Status().Attached,
+					"locations":     javaLocs,
+				}, nil
 			}
 
 			if snap.Language == doc.LangDart {

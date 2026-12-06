@@ -2369,7 +2369,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'workspace.listTemplates':
         return <String, dynamic>{
-          'count': 5,
+          'count': 6,
           'templates': <Map<String, dynamic>>[
             <String, dynamic>{
               'id': 'go-cli',
@@ -2402,6 +2402,14 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               'description': 'Connected Go JSON API backend + Flutter frontend with go.work and Compound Run config',
               'entryFile': 'backend/main.go',
               'files': <String>['go.work', 'backend/go.mod', 'backend/main.go', 'frontend/pubspec.yaml', 'frontend/lib/main.dart'],
+            },
+            <String, dynamic>{
+              'id': 'java-cli',
+              'name': 'Java Application (Maven)',
+              'category': 'Java',
+              'description': 'Java 21 Maven project with Main.java, JUnit 5 test suite, pom.xml, and .gitignore',
+              'entryFile': 'src/main/java/com/example/Main.java',
+              'files': <String>['pom.xml', 'src/main/java/com/example/Main.java', 'src/test/java/com/example/MainTest.java', '.gitignore'],
             },
             <String, dynamic>{
               'id': 'empty',

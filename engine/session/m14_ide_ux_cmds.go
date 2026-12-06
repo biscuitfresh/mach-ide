@@ -642,6 +642,8 @@ func registerM14IDEUXCommands(reg *CommandRegistry) {
 					sup = s.goLSP
 				case doc.LangDart:
 					sup = s.dartLSP
+				case doc.LangJava:
+					sup = s.javaLSP
 				}
 			}
 			s.mu.RUnlock()
@@ -850,6 +852,8 @@ func registerM14IDEUXCommands(reg *CommandRegistry) {
 					sup = s.goLSP
 				case doc.LangDart:
 					sup = s.dartLSP
+				case doc.LangJava:
+					sup = s.javaLSP
 				}
 			}
 			s.mu.RUnlock()

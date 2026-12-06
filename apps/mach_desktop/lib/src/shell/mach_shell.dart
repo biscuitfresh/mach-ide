@@ -681,8 +681,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       final String name = (e['name'] as String?) ?? '';
       final String fullPath = (e['path'] as String?) ?? '';
       if (fullPath.isEmpty) continue;
-      if (name == 'main.go' || name == 'main.dart') return fullPath;
-      firstSource ??= (name.endsWith('.go') || name.endsWith('.dart')) ? e : null;
+      if (name == 'main.go' || name == 'main.dart' || name == 'Main.java' || name == 'App.java') {
+        return fullPath;
+      }
+      firstSource ??= (name.endsWith('.go') || name.endsWith('.dart') || name.endsWith('.java')) ? e : null;
       firstAny ??= e;
     }
     final Map<String, dynamic>? chosen = firstSource ?? firstAny;
@@ -5613,6 +5615,56 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       } catch (err) {
         if (mounted) {
           setState(() => _statusMessage = 'Flutter run failed: $err');
+        }
+      }
+      return;
+    }
+
+    if (_activeSnapshot.language == 'java' || _activeSnapshot.path.endsWith('.java')) {
+      final String javaKind = iconKind == 'run.main' ? 'main' : 'test';
+      final String workDir = _currentWorkspaceDir ??
+          (_activeSnapshot.path.isNotEmpty ? File(_activeSnapshot.path).parent.path : '');
+      final Set<String> prevIds = _runConfigItems
+          .map((Map<String, dynamic> c) => (c['id'] as String?) ?? '')
+          .where((String id) => id.isNotEmpty)
+          .toSet();
+      if (!_layout.showBottom) {
+        await _updateLayout(_layout.copyWith(showBottom: true));
+      }
+      setState(() {
+        _bottomTab = 'run';
+        _statusMessage = 'Running Java $javaKind "$targetName"…';
+      });
+      try {
+        final dynamic res = await widget.client.dispatchCommand(
+          'java.runTarget',
+          <String, dynamic>{
+            'dir': workDir,
+            'path': _activeSnapshot.path,
+            'target': targetName,
+            'kind': javaKind,
+          },
+        );
+        if (!mounted) return;
+        await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+        if (mounted && res is Map<String, dynamic>) {
+          final Map<String, dynamic>? r = res['result'] as Map<String, dynamic>?;
+          final bool passed = r?['passed'] == true;
+          final String out = (r?['output'] as String?) ?? '';
+          final String errMsg = (r?['error'] as String?) ?? '';
+          final List<String> lines = <String>[
+            if (out.isNotEmpty) ...out.split('\n').take(40),
+            if (errMsg.isNotEmpty) 'ERROR: $errMsg',
+          ];
+          setState(() {
+            _statusMessage = '${passed ? 'PASS' : 'FAIL'}: Java $javaKind $targetName'
+                '${lines.isNotEmpty ? '\n${lines.join('\n')}' : ''}';
+          });
+        }
+      } catch (err) {
+        await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+        if (mounted) {
+          setState(() => _statusMessage = 'java.runTarget failed: $err');
         }
       }
       return;

@@ -19,9 +19,9 @@ type StackLink struct {
 	Col      int    `json:"col"`
 }
 
-var sourceLinkPattern = regexp.MustCompile(`((?:package:)?[A-Za-z0-9_./\-]+\.(?:go|dart)):(\d+)(?::(\d+))?`)
+var sourceLinkPattern = regexp.MustCompile(`((?:package:)?[A-Za-z0-9_./\-]+\.(?:go|dart|java)):(\d+)(?::(\d+))?`)
 
-// ExtractStackLinks finds Go and Dart file:line(:col) references in a terminal line.
+// ExtractStackLinks finds Go, Dart, and Java file:line(:col) references in a terminal line.
 func ExtractStackLinks(line string) []StackLink {
 	matches := sourceLinkPattern.FindAllStringSubmatchIndex(line, -1)
 	if len(matches) == 0 {

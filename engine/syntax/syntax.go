@@ -355,12 +355,13 @@ func classifyNamedKind(kindName string) (kind TokenKind, identLike bool) {
 		kindName == "atx_heading" ||
 		kindName == "heading_content":
 		return TokenType, false
-	case strings.Contains(kindName, "string") || kindName == "string_content":
+	case strings.Contains(kindName, "string") || kindName == "string_content" || kindName == "character_literal":
 		return TokenString, false
 	case strings.Contains(kindName, "number") || strings.Contains(kindName, "int") || strings.Contains(kindName, "float"):
 		return TokenNumber, false
 	case strings.Contains(kindName, "keyword") ||
 		kindName == "true" || kindName == "false" || kindName == "nil" || kindName == "null" ||
+		kindName == "null_literal" || kindName == "this" || kindName == "super" ||
 		kindName == "boolean_scalar" || kindName == "null_scalar" ||
 		kindName == "key" || kindName == "bare_key":
 		return TokenKeyword, false
@@ -385,6 +386,8 @@ func (t *Tree) classifyLeafNode(id NodeID, ki kindInfo, text string) TokenKind {
 	switch {
 	case parentKind == "function_declaration" ||
 		parentKind == "method_declaration" ||
+		parentKind == "constructor_declaration" ||
+		parentKind == "method_invocation" ||
 		parentKind == "function_signature" ||
 		parentKind == "call_expression" ||
 		parentKind == "selector_expression" ||
@@ -397,8 +400,22 @@ func (t *Tree) classifyLeafNode(id NodeID, ki kindInfo, text string) TokenKind {
 			}
 			return TokenPlain
 		}
+		if parentKind == "method_invocation" {
+			// In Java `obj.foo(arg)`, the method name identifier immediately precedes `argument_list`.
+			if t.KindOf(n.NextSibling) == "argument_list" {
+				return TokenFunction
+			}
+			return TokenPlain
+		}
 		return TokenFunction
 	case parentKind == "class_definition" ||
+		parentKind == "class_declaration" ||
+		parentKind == "interface_declaration" ||
+		parentKind == "enum_declaration" ||
+		parentKind == "record_declaration" ||
+		parentKind == "annotation_type_declaration" ||
+		parentKind == "marker_annotation" ||
+		parentKind == "annotation" ||
 		parentKind == "type_spec" ||
 		parentKind == "message_name" ||
 		parentKind == "service_name" ||
@@ -466,6 +483,20 @@ var dartKeywords = map[string]bool{
 	"case": true, "required": true, "override": true, "late": true, "super": true,
 }
 
+var javaKeywords = map[string]bool{
+	"package": true, "import": true, "public": true, "private": true, "protected": true,
+	"class": true, "interface": true, "enum": true, "record": true, "extends": true,
+	"implements": true, "permits": true, "sealed": true, "static": true, "final": true,
+	"abstract": true, "synchronized": true, "volatile": true, "transient": true,
+	"native": true, "void": true, "boolean": true, "byte": true, "short": true,
+	"int": true, "long": true, "float": true, "double": true, "char": true, "var": true,
+	"return": true, "if": true, "else": true, "for": true, "while": true, "do": true,
+	"switch": true, "case": true, "default": true, "break": true, "continue": true,
+	"try": true, "catch": true, "finally": true, "throw": true, "throws": true,
+	"new": true, "this": true, "super": true, "instanceof": true, "true": true,
+	"false": true, "null": true,
+}
+
 // TokenizeLine performs fast zero-CGo lexical classification on a single line
 // as a fallback when no CST is available (e.g., plaintext or huge log buffers).
 func TokenizeLine(lang doc.LanguageID, line string) []TokenSpan {
@@ -478,9 +509,14 @@ func TokenizeLine(lang doc.LanguageID, line string) []TokenSpan {
 	}
 
 	kwTable := goKeywords
-	if lang == doc.LangDart {
+	switch lang {
+	case doc.LangGo:
+		kwTable = goKeywords
+	case doc.LangDart:
 		kwTable = dartKeywords
-	} else if lang != doc.LangGo {
+	case doc.LangJava:
+		kwTable = javaKeywords
+	default:
 		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenPlain}}
 	}
 

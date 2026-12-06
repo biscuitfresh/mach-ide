@@ -86,12 +86,13 @@ func (t *Tree) refClassify(id NodeID, kindName, text string) TokenKind {
 		kindName == "atx_heading" ||
 		kindName == "heading_content":
 		return TokenType
-	case strings.Contains(kindName, "string") || kindName == "string_content":
+	case strings.Contains(kindName, "string") || kindName == "string_content" || kindName == "character_literal":
 		return TokenString
 	case strings.Contains(kindName, "number") || strings.Contains(kindName, "int") || strings.Contains(kindName, "float"):
 		return TokenNumber
 	case strings.Contains(kindName, "keyword") ||
 		kindName == "true" || kindName == "false" || kindName == "nil" || kindName == "null" ||
+		kindName == "null_literal" || kindName == "this" || kindName == "super" ||
 		kindName == "boolean_scalar" || kindName == "null_scalar" ||
 		kindName == "key" || kindName == "bare_key":
 		return TokenKeyword
@@ -100,6 +101,8 @@ func (t *Tree) refClassify(id NodeID, kindName, text string) TokenKind {
 		switch {
 		case parentKind == "function_declaration" ||
 			parentKind == "method_declaration" ||
+			parentKind == "constructor_declaration" ||
+			parentKind == "method_invocation" ||
 			parentKind == "function_signature" ||
 			parentKind == "call_expression" ||
 			parentKind == "selector_expression" ||
@@ -111,8 +114,21 @@ func (t *Tree) refClassify(id NodeID, kindName, text string) TokenKind {
 				}
 				return TokenPlain
 			}
+			if parentKind == "method_invocation" {
+				if t.KindOf(n.NextSibling) == "argument_list" {
+					return TokenFunction
+				}
+				return TokenPlain
+			}
 			return TokenFunction
 		case parentKind == "class_definition" ||
+			parentKind == "class_declaration" ||
+			parentKind == "interface_declaration" ||
+			parentKind == "enum_declaration" ||
+			parentKind == "record_declaration" ||
+			parentKind == "annotation_type_declaration" ||
+			parentKind == "marker_annotation" ||
+			parentKind == "annotation" ||
 			parentKind == "type_spec" ||
 			parentKind == "message_name" ||
 			parentKind == "service_name" ||
@@ -153,6 +169,7 @@ func TestHighlightLineMatchesReferenceImplementation(t *testing.T) {
 	samples := map[doc.LanguageID]string{
 		doc.LangGo:       goSrc.String(),
 		doc.LangDart:     "import 'package:flutter/material.dart';\n\nclass MachCanvas extends StatelessWidget {\n  @override\n  Widget build(BuildContext context) {\n    return Text('hi $name', style: TextStyle(fontSize: 12.5)); // c\n  }\n}\n",
+		doc.LangJava:     "package com.example;\n\npublic class Greeter {\n  @Override\n  public String toString() {\n    return \"hi\" + '!' + 42;\n  }\n}\n",
 		doc.LangYAML:     "name: mach_desktop\nenvironment:\n  sdk: ^3.12.2\n  flag: true\n  none: null\n  list:\n    - a\n    - \"b\"\n",
 		doc.LangJSON:     "{\"engine\": \"mach\", \"version\": 2, \"ready\": true, \"x\": null, \"arr\": [1, 2.5, \"s\"]}\n",
 		doc.LangProtobuf: "syntax = \"proto3\";\npackage mach;\nmessage Ping { string id = 1; }\nservice S { rpc Do(Ping) returns (Ping); }\nenum E { A = 0; }\n",

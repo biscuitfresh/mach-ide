@@ -416,6 +416,8 @@ func ScanDefaultSymbols(path string, lang doc.LanguageID, data []byte) []SymbolS
 		return scanGoStubs(path, data)
 	case doc.LangDart:
 		return scanDartStubs(path, data)
+	case doc.LangJava:
+		return scanJavaStubs(path, data)
 	case doc.LangProtobuf:
 		return scanProtoStubs(path, data)
 	case doc.LangSQL:
@@ -510,6 +512,104 @@ func scanDartStubs(path string, data []byte) []SymbolStub {
 		lineNum++
 	}
 	return out
+}
+
+func scanJavaStubs(path string, data []byte) []SymbolStub {
+	var out []SymbolStub
+	lineNum := 1
+	pendingTest := false
+	for pos := 0; pos < len(data); {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = data[pos:]
+		} else {
+			line = data[pos : pos+nl]
+		}
+		trimmed := bytes.TrimSpace(line)
+		switch {
+		case len(trimmed) == 0 || bytes.HasPrefix(trimmed, []byte("//")) || bytes.HasPrefix(trimmed, []byte("*")):
+			// Ignore blank lines and comments.
+		case bytes.HasPrefix(trimmed, []byte("@Test")) ||
+			bytes.HasPrefix(trimmed, []byte("@ParameterizedTest")) ||
+			bytes.HasPrefix(trimmed, []byte("@RepeatedTest")):
+			pendingTest = true
+		default:
+			if kw, kind := matchJavaTypeDecl(trimmed); kw != nil {
+				if idx := bytes.Index(trimmed, kw); idx >= 0 {
+					if name := leadingIdent(bytes.TrimSpace(trimmed[idx+len(kw):])); name != "" {
+						out = append(out, SymbolStub{Name: name, Kind: kind, Language: doc.LangJava, Path: path, Line: lineNum})
+					}
+				}
+				pendingTest = false
+			} else if name := extractJavaMethodName(trimmed); name != "" {
+				kind := SymbolMethod
+				if pendingTest {
+					kind = SymbolTest
+				} else if name == "main" && bytes.Contains(trimmed, []byte("static")) && bytes.Contains(trimmed, []byte("void")) {
+					kind = SymbolFunc
+				}
+				out = append(out, SymbolStub{Name: name, Kind: kind, Language: doc.LangJava, Path: path, Line: lineNum})
+				pendingTest = false
+			} else if !bytes.HasPrefix(trimmed, []byte("@")) {
+				pendingTest = false
+			}
+		}
+		if nl < 0 {
+			break
+		}
+		pos += nl + 1
+		lineNum++
+	}
+	return out
+}
+
+func matchJavaTypeDecl(trimmed []byte) ([]byte, SymbolKind) {
+	candidates := []struct {
+		kw   []byte
+		kind SymbolKind
+	}{
+		{[]byte("@interface "), SymbolInterface},
+		{[]byte("interface "), SymbolInterface},
+		{[]byte("class "), SymbolClass},
+		{[]byte("record "), SymbolClass},
+		{[]byte("enum "), SymbolClass},
+	}
+	for _, c := range candidates {
+		idx := bytes.Index(trimmed, c.kw)
+		if idx >= 0 && (idx == 0 || trimmed[idx-1] == ' ') {
+			return c.kw, c.kind
+		}
+	}
+	return nil, ""
+}
+
+func extractJavaMethodName(trimmed []byte) string {
+	paren := bytes.IndexByte(trimmed, '(')
+	if paren <= 0 {
+		return ""
+	}
+	before := bytes.TrimSpace(trimmed[:paren])
+	if bytes.Contains(before, []byte("=")) || bytes.Contains(before, []byte("new ")) || bytes.Contains(before, []byte("return ")) {
+		return ""
+	}
+	fields := bytes.Fields(before)
+	if len(fields) < 2 {
+		return ""
+	}
+	last := fields[len(fields)-1]
+	name := leadingIdent(last)
+	if name == "" || len(name) != len(last) {
+		return ""
+	}
+	switch name {
+	case "if", "for", "while", "switch", "catch", "synchronized", "return", "throw", "new":
+		return ""
+	}
+	if bytes.HasSuffix(trimmed, []byte(";")) && !bytes.Contains(trimmed, []byte("abstract")) && !bytes.Contains(trimmed, []byte("native")) {
+		return ""
+	}
+	return name
 }
 
 func scanProtoStubs(path string, data []byte) []SymbolStub {

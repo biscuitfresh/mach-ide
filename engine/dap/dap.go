@@ -27,6 +27,7 @@ type AdapterKind string
 const (
 	AdapterDelve AdapterKind = "dlv-dap"
 	AdapterDart  AdapterKind = "dart-dap"
+	AdapterJava  AdapterKind = "java-dap"
 )
 
 // Breakpoint attaches a line or conditional breakpoint to an edit-rebasing Anchor.

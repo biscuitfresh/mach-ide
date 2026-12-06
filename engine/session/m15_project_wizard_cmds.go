@@ -88,6 +88,19 @@ func builtinProjectTemplates() []ProjectTemplate {
 			},
 		},
 		{
+			ID:          "java-cli",
+			Name:        "Java Application (Maven)",
+			Category:    "Java",
+			Description: "Java 21 Maven project with Main.java, JUnit 5 test suite, pom.xml, and .gitignore",
+			EntryFile:   "src/main/java/com/example/Main.java",
+			Files: []string{
+				"pom.xml",
+				"src/main/java/com/example/Main.java",
+				"src/test/java/com/example/MainTest.java",
+				".gitignore",
+			},
+		},
+		{
 			ID:          "empty",
 			Name:        "Empty Project",
 			Category:    "General",
@@ -131,6 +144,36 @@ func dartPackageSlug(name string) string {
 		out = "app_" + out
 	}
 	return out
+}
+
+func sanitizeJavaPackage(rawPkg, projectName string) string {
+	candidate := strings.TrimSpace(rawPkg)
+	// Ignore Go-style module paths (contain '/') when defaulting Java package.
+	if candidate == "" || strings.Contains(candidate, "/") {
+		return "com.example." + dartPackageSlug(projectName)
+	}
+	parts := strings.Split(candidate, ".")
+	var clean []string
+	for _, seg := range parts {
+		var b strings.Builder
+		for _, r := range strings.ToLower(strings.TrimSpace(seg)) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+				b.WriteRune(r)
+			}
+		}
+		s := b.String()
+		if s == "" {
+			continue
+		}
+		if s[0] >= '0' && s[0] <= '9' {
+			s = "p" + s
+		}
+		clean = append(clean, s)
+	}
+	if len(clean) == 0 {
+		return "com.example." + dartPackageSlug(projectName)
+	}
+	return strings.Join(clean, ".")
 }
 
 func renderTemplateFiles(templateID, projectName, modulePath string) (map[string]string, string, error) {
@@ -393,6 +436,83 @@ class PolyglotApp extends StatelessWidget {
 			"requests.http": "### Backend Health\nGET http://127.0.0.1:8080/api/health\nAccept: application/json\n",
 			".gitignore":    gitignore,
 		}, "backend/main.go", nil
+
+	case "java-cli":
+		pkg := sanitizeJavaPackage(modulePath, projectName)
+		pkgDir := strings.ReplaceAll(pkg, ".", "/")
+		artifact := strings.ToLower(strings.ReplaceAll(projectName, "_", "-"))
+		groupID := pkg
+		if dot := strings.LastIndexByte(pkg, '.'); dot > 0 {
+			groupID = pkg[:dot]
+		}
+		mainRel := fmt.Sprintf("src/main/java/%s/Main.java", pkgDir)
+		testRel := fmt.Sprintf("src/test/java/%s/MainTest.java", pkgDir)
+		javaGitignore := gitignore + "target/\n.gradle/\n*.class\n*.jar\n"
+		return map[string]string{
+			"pom.xml": fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>%s</groupId>
+    <artifactId>%s</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+
+    <properties>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.11.3</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <configuration>
+                    <mainClass>%s.Main</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+`, groupID, artifact, pkg),
+			mainRel: fmt.Sprintf(`package %s;
+
+public class Main {
+    public static String greet(String target) {
+        return "Hello from " + target + "!";
+    }
+
+    public static void main(String[] args) {
+        System.out.println(greet("%s"));
+    }
+}
+`, pkg, projectName),
+			testRel: fmt.Sprintf(`package %s;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class MainTest {
+    @Test
+    void greetsProject() {
+        assertEquals("Hello from %s!", Main.greet("%s"));
+    }
+}
+`, pkg, projectName, projectName),
+			".gitignore": javaGitignore,
+		}, mainRel, nil
 
 	case "empty":
 		return map[string]string{
