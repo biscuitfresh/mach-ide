@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 /// TokenSpan inside a single virtualized [DisplayLineDto].
 class TokenSpanDto {
@@ -539,51 +542,221 @@ abstract class MachEngineClient {
 
 /// Connects to `mach-cli serve` over a local Unix domain socket speaking
 /// newline-delimited JSON-RPC 2.0, falling back cleanly when offline.
+///
+/// Connections are kept alive and reused (issue #4) instead of paying a
+/// connect + teardown per command. `machd` answers requests on one connection
+/// strictly in order, so each pooled connection carries at most one in-flight
+/// request; concurrent commands borrow separate connections, which keeps the
+/// daemon-side parallelism exactly as it was with one socket per command.
+/// Responses are matched by JSON-RPC id, and any connection that errors,
+/// times out, or is closed by the daemon is discarded rather than reused.
+/// Large replies are JSON-decoded on a background isolate so they do not
+/// stall the UI isolate.
 class UnixSocketEngineClient implements MachEngineClient {
-  UnixSocketEngineClient({required this.socketPath, this.token = ''});
+  UnixSocketEngineClient({
+    required this.socketPath,
+    this.token = '',
+    this.maxIdleConnections = 4,
+    this.isolateDecodeThreshold = 64 * 1024,
+  });
 
   final String socketPath;
   final String token;
+
+  /// Upper bound on idle sockets kept open for reuse.
+  final int maxIdleConnections;
+
+  /// Replies at least this many characters long are decoded off the UI isolate.
+  final int isolateDecodeThreshold;
+
+  static const Duration _connectTimeout = Duration(milliseconds: 250);
+  static const Duration _replyTimeout = Duration(seconds: 15);
+
+  final List<_DaemonConnection> _idle = <_DaemonConnection>[];
+  final Set<_DaemonConnection> _busy = <_DaemonConnection>{};
   int _nextId = 1;
   bool _connected = false;
+  bool _closed = false;
 
   @override
   bool get isConnectedToDaemon => _connected;
 
+  int _connectCount = 0;
+
+  /// Number of sockets this client has opened; exposed for tests.
+  @visibleForTesting
+  int get connectCount => _connectCount;
+
   @override
   Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params) async {
-    Socket? sock;
+    if (_closed) {
+      throw StateError('UnixSocketEngineClient is closed');
+    }
+    final _DaemonConnection conn = await _acquire();
+    final int reqId = _nextId++;
+    final String payload = jsonEncode(<String, dynamic>{
+      'jsonrpc': '2.0',
+      'id': reqId,
+      'method': 'command.run',
+      'token': token,
+      'params': <String, dynamic>{'id': id, 'params': params},
+    });
+    String line;
+    try {
+      line = await conn.request(payload).timeout(_replyTimeout);
+    } catch (_) {
+      // The reply may still arrive later; never reuse a connection whose
+      // request/response pairing is now uncertain.
+      _discard(conn);
+      rethrow;
+    }
+    final Map<String, dynamic> decoded;
+    try {
+      decoded = await _decodeReply(line, isolateDecodeThreshold);
+      final Object? replyId = decoded['id'];
+      if (replyId != null && replyId is num && replyId.toInt() != reqId) {
+        throw StateError('machd reply id $replyId does not match request $reqId');
+      }
+    } catch (_) {
+      _discard(conn);
+      rethrow;
+    }
+    _release(conn);
+    if (decoded['error'] != null) {
+      throw StateError(decoded['error'].toString());
+    }
+    return decoded['result'];
+  }
+
+  /// Closes every pooled connection. In-flight commands still complete or fail.
+  Future<void> close() async {
+    _closed = true;
+    final List<_DaemonConnection> all = <_DaemonConnection>[..._idle, ..._busy];
+    _idle.clear();
+    _busy.clear();
+    await Future.wait(all.map((c) => c.close()));
+  }
+
+  Future<_DaemonConnection> _acquire() async {
+    while (_idle.isNotEmpty) {
+      final _DaemonConnection conn = _idle.removeLast();
+      if (conn.isOpen) {
+        _busy.add(conn);
+        return conn;
+      }
+      unawaited(conn.close());
+    }
+    final Socket sock;
     try {
       sock = await Socket.connect(
         InternetAddress(socketPath, type: InternetAddressType.unix),
         0,
-        timeout: const Duration(milliseconds: 250),
+        timeout: _connectTimeout,
       );
-      _connected = true;
-      final reqId = _nextId++;
-      final payload = jsonEncode(<String, dynamic>{
-        'jsonrpc': '2.0',
-        'id': reqId,
-        'method': 'command.run',
-        'token': token,
-        'params': <String, dynamic>{'id': id, 'params': params},
-      });
-      sock.add(utf8.encode('$payload\n'));
-      await sock.flush();
-
-      final line = await utf8.decoder
-          .bind(sock)
-          .transform(const LineSplitter())
-          .first
-          .timeout(const Duration(seconds: 15));
-      final decoded = jsonDecode(line) as Map<String, dynamic>;
-      if (decoded['error'] != null) {
-        throw StateError(decoded['error'].toString());
-      }
-      return decoded['result'];
-    } finally {
-      await sock?.close();
+    } catch (_) {
+      _connected = false;
+      rethrow;
     }
+    _connectCount++;
+    _connected = true;
+    final _DaemonConnection conn = _DaemonConnection(sock);
+    _busy.add(conn);
+    return conn;
+  }
+
+  void _release(_DaemonConnection conn) {
+    _busy.remove(conn);
+    if (_closed || !conn.isOpen || _idle.length >= maxIdleConnections) {
+      unawaited(conn.close());
+      return;
+    }
+    _idle.add(conn);
+  }
+
+  void _discard(_DaemonConnection conn) {
+    _busy.remove(conn);
+    _idle.remove(conn);
+    unawaited(conn.close());
+  }
+}
+
+/// Decodes one JSON-RPC reply line, moving large payloads off the UI isolate.
+/// Top-level so the isolate closure captures only [line].
+Future<Map<String, dynamic>> _decodeReply(String line, int isolateThreshold) async {
+  if (line.length >= isolateThreshold) {
+    return Isolate.run(() => jsonDecode(line) as Map<String, dynamic>);
+  }
+  return jsonDecode(line) as Map<String, dynamic>;
+}
+
+/// One long-lived socket to `machd` with a line-oriented reader. It tracks
+/// whether the daemon closed it so idle connections are never reused stale.
+class _DaemonConnection {
+  _DaemonConnection(this._socket) {
+    _sub = _socket
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(
+          _onLine,
+          onError: _onError,
+          onDone: () => _onError(const SocketException('machd closed the connection')),
+          cancelOnError: true,
+        );
+  }
+
+  final Socket _socket;
+  late final StreamSubscription<String> _sub;
+  Completer<String>? _pending;
+  bool _open = true;
+
+  bool get isOpen => _open;
+
+  Future<String> request(String payload) async {
+    if (!_open) {
+      throw const SocketException('machd connection is closed');
+    }
+    if (_pending != null) {
+      throw StateError('machd connection already has a request in flight');
+    }
+    final Completer<String> pending = Completer<String>();
+    _pending = pending;
+    try {
+      _socket.add(utf8.encode('$payload\n'));
+      await _socket.flush();
+    } catch (e) {
+      _fail(e);
+    }
+    return pending.future;
+  }
+
+  void _onLine(String line) {
+    final Completer<String>? pending = _pending;
+    _pending = null;
+    if (pending == null) {
+      // Unsolicited frame (e.g. a late reply after a timeout): the pairing is
+      // broken, so stop using this connection.
+      _fail(StateError('unexpected frame from machd'));
+      return;
+    }
+    pending.complete(line);
+  }
+
+  void _onError(Object error) => _fail(error);
+
+  void _fail(Object error) {
+    _open = false;
+    final Completer<String>? pending = _pending;
+    _pending = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(error);
+    }
+  }
+
+  Future<void> close() async {
+    _fail(const SocketException('machd connection closed by client'));
+    await _sub.cancel();
+    _socket.destroy();
   }
 }
 

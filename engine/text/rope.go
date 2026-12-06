@@ -448,6 +448,13 @@ func buildTreeFromLeaves(leaves []*ropeNode) Rope {
 	return Rope{root: level[0]}
 }
 
+// SameAs reports whether r and o are the same immutable Rope value (shared
+// root). It is an O(1) identity check: true guarantees equal content, false
+// does not imply different content.
+func (r Rope) SameAs(o Rope) bool {
+	return r.root == o.root
+}
+
 // ByteLen returns the total byte length of the Rope.
 func (r Rope) ByteLen() int {
 	if r.root == nil {

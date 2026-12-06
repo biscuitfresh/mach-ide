@@ -130,6 +130,8 @@ func runCommandExec(args []string) error {
 		histDir = filepath.Join(absWS, ".mach", "history")
 	}
 	s := session.New(vfs.NewOSFS(histDir))
+	// Close flushes debounced crash-recovery writes before the process exits.
+	defer s.Close()
 	if *workspace != "" {
 		openRaw, _ := json.Marshal(map[string]string{"rootDir": *workspace})
 		if _, err := s.Dispatch("workspace.open", openRaw); err != nil {
@@ -167,8 +169,10 @@ func runServe(args []string) error {
 		}
 	}
 
+	sess := session.New(vfs.NewOSFS(""))
+	defer sess.Close()
 	srv := &automation.DaemonServer{
-		Session: session.New(vfs.NewOSFS("")),
+		Session: sess,
 		Token:   *token,
 		AuthWS:  auth,
 	}
@@ -202,5 +206,6 @@ func runMCP(args []string) error {
 	}
 	histDir := filepath.Join(*writeRoot, ".mach", "history")
 	s := session.New(vfs.NewOSFS(histDir))
+	defer s.Close()
 	return automation.ServeMCPStdio(s, auth, os.Stdin, os.Stdout)
 }
