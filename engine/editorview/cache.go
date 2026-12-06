@@ -7,6 +7,7 @@ import (
 	"mach.dev/engine/doc"
 	"mach.dev/engine/langflutter"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/syntax"
 	"mach.dev/engine/text"
 )
@@ -248,6 +249,15 @@ func buildGutterTargets(snap doc.BufferSnapshot) map[int]gutterEntry {
 				kind = GutterFlutterWidget
 			}
 			out[t.Line] = gutterEntry{icon: kind, name: t.Name}
+		}
+	case doc.LangJava:
+		targets := langjava.InspectFile([]byte(snap.Rope.String()))
+		for _, t := range targets {
+			kind := GutterRunTest
+			if t.Kind == langjava.TargetMain {
+				kind = GutterRunMain
+			}
+			out[t.Line] = gutterEntry{icon: kind, name: t.FQN}
 		}
 	}
 	return out

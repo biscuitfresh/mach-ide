@@ -11,6 +11,7 @@ import (
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/ops"
 	"mach.dev/engine/text"
 )
@@ -793,6 +794,9 @@ func formatSourceForLanguage(lang doc.LanguageID, src string) (string, bool, err
 	switch lang {
 	case doc.LangGo:
 		return langgo.OrganizeImports(src)
+	case doc.LangJava:
+		formatted, changed, _, err := langjava.FormatSource(src, "")
+		return formatted, changed, err
 	case doc.LangJSON:
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, []byte(src), "", "  "); err != nil {

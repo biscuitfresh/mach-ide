@@ -55,6 +55,7 @@ var packageLayers = map[string]int{
 	"mach.dev/engine/dap":         3,
 	"mach.dev/engine/langgo":      3,
 	"mach.dev/engine/langflutter": 3,
+	"mach.dev/engine/langjava":    3,
 	"mach.dev/engine/polyglot":    3,
 
 	// L4: Presentation Planner, Refactoring & Extensibility

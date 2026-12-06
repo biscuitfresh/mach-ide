@@ -44,9 +44,12 @@ func PlanRename(
 	src := targetSnap.Rope.String()
 
 	var oldName string
-	if targetSnap.Language == doc.LangDart {
+	switch targetSnap.Language {
+	case doc.LangDart:
 		oldName = langflutter.IdentifierAt(src, line, col)
-	} else {
+	case doc.LangJava:
+		oldName = javaIdentifierAt(src, line, col)
+	default:
 		oldName = langgo.IdentifierAt(src, line, col)
 	}
 	if oldName == "" {
@@ -131,6 +134,17 @@ func findCodeIdentOccurrences(src, oldName, newName string) []TextEdit {
 				i++
 			}
 			i += 2
+			continue
+		}
+		// Java text block """..."""
+		if c == '"' && i+2 < n && src[i+1] == '"' && src[i+2] == '"' {
+			i += 3
+			for i+2 < n && !(src[i] == '"' && src[i+1] == '"' && src[i+2] == '"') {
+				i++
+			}
+			if i+2 < n {
+				i += 3
+			}
 			continue
 		}
 		// String literal

@@ -26,6 +26,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   late final TextEditingController _nameController;
   late final TextEditingController _parentDirController;
   late final TextEditingController _moduleController;
+  late final TextEditingController _javaPackageController;
 
   static const List<(String, String)> _flutterPlatformOptions = <(String, String)>[
     ('linux', 'Linux'),
@@ -39,6 +40,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   List<Map<String, dynamic>> _templates = const <Map<String, dynamic>>[];
   String _selectedTemplateId = 'go-cli';
   bool _moduleCustomized = false;
+  bool _javaPackageCustomized = false;
   bool _initGit = true;
   final Set<String> _selectedPlatforms = <String>{
     'linux',
@@ -57,6 +59,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     _nameController = TextEditingController(text: 'my_app');
     _parentDirController = TextEditingController(text: _defaultParentDir());
     _moduleController = TextEditingController(text: 'example.com/my_app');
+    _javaPackageController = TextEditingController(text: 'com.example.my_app');
     _nameController.addListener(_syncDefaultModulePath);
     _loadTemplates();
   }
@@ -77,9 +80,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   void _syncDefaultModulePath() {
-    if (_moduleCustomized) return;
     final String slug = _nameController.text.trim().toLowerCase();
-    _moduleController.text = slug.isEmpty ? 'example.com/app' : 'example.com/$slug';
+    if (!_moduleCustomized) {
+      _moduleController.text = slug.isEmpty ? 'example.com/app' : 'example.com/$slug';
+    }
+    if (!_javaPackageCustomized) {
+      final String javaSlug = slug.replaceAll(RegExp(r'[^a-z0-9_]'), '_');
+      _javaPackageController.text =
+          javaSlug.isEmpty ? 'com.example.app' : 'com.example.$javaSlug';
+    }
     if (mounted) setState(() {});
   }
 
@@ -121,6 +130,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       _selectedTemplateId == 'go-service' ||
       _selectedTemplateId == 'polyglot-fullstack';
 
+  bool get _showsJavaPackage =>
+      _selectedTemplateId == 'java-cli' || _selectedTemplateId == 'java-gradle';
+
   bool get _showsFlutterPlatforms =>
       _selectedTemplateId == 'flutter-app' ||
       _selectedTemplateId == 'polyglot-fullstack';
@@ -154,6 +166,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           'template': _selectedTemplateId,
           if (_showsGoModule && _moduleController.text.trim().isNotEmpty)
             'modulePath': _moduleController.text.trim(),
+          if (_showsJavaPackage && _javaPackageController.text.trim().isNotEmpty)
+            'modulePath': _javaPackageController.text.trim(),
           if (_showsFlutterPlatforms && _selectedPlatforms.isNotEmpty)
             'platforms': _orderedSelectedPlatforms,
           'openAfterCreate': true,
@@ -178,6 +192,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     _nameController.dispose();
     _parentDirController.dispose();
     _moduleController.dispose();
+    _javaPackageController.dispose();
     super.dispose();
   }
 
@@ -427,6 +442,34 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                 key: const Key('mach_new_project_module'),
                                 controller: _moduleController,
                                 onChanged: (_) => _moduleCustomized = true,
+                                style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  filled: true,
+                                  fillColor: tokens.canvasBg,
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(4),
+                                    borderSide: BorderSide(color: tokens.borderSubtle),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (_showsJavaPackage) ...<Widget>[
+                              const SizedBox(height: 10),
+                              Text(
+                                'Java Package',
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              TextField(
+                                key: const Key('mach_new_project_java_package'),
+                                controller: _javaPackageController,
+                                onChanged: (_) => _javaPackageCustomized = true,
                                 style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
                                 decoration: InputDecoration(
                                   isDense: true,

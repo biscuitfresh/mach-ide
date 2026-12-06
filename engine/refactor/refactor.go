@@ -22,10 +22,15 @@ type Kind string
 const (
 	RefactorRename             Kind = "refactor.rename"
 	RefactorExtractFunction    Kind = "refactor.extractFunction"
+	RefactorExtractVariable    Kind = "refactor.extractVariable"
 	RefactorExtractWidget      Kind = "refactor.extractFlutterWidget"
 	RefactorImplementInterface Kind = "refactor.goImplementInterface"
 	RefactorWrapWidget         Kind = "refactor.wrapFlutterWidget"
 	RefactorGoAddJSONTags      Kind = "refactor.goAddJsonTags"
+	RefactorJavaGettersSetters Kind = "refactor.javaGenerateGettersSetters"
+	RefactorJavaConstructor    Kind = "refactor.javaGenerateConstructor"
+	RefactorJavaToString       Kind = "refactor.javaGenerateToString"
+	RefactorMoveFile           Kind = "refactor.moveFile"
 )
 
 // TextEdit describes a byte-range replacement [StartOffset, EndOffset) -> NewText.

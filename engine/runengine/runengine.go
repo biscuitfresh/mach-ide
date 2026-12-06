@@ -22,6 +22,9 @@ const (
 	ConfigGoTest        ConfigKind = "go.test"
 	ConfigFlutterApp    ConfigKind = "flutter.app"
 	ConfigFlutterTest   ConfigKind = "flutter.test"
+	ConfigJavaApp       ConfigKind = "java.app"
+	ConfigJavaTest      ConfigKind = "java.test"
+	ConfigGradleTask    ConfigKind = "java.gradleTask"
 	ConfigCompoundStack ConfigKind = "compound.fullstack"
 	ConfigShellCommand  ConfigKind = "shell.command"
 )
@@ -54,7 +57,7 @@ func ValidateConfiguration(cfg Configuration) error {
 		}
 	}
 	switch cfg.Kind {
-	case ConfigGoBinary, ConfigGoTest, ConfigFlutterApp, ConfigFlutterTest, ConfigCompoundStack, ConfigShellCommand:
+	case ConfigGoBinary, ConfigGoTest, ConfigFlutterApp, ConfigFlutterTest, ConfigJavaApp, ConfigJavaTest, ConfigGradleTask, ConfigCompoundStack, ConfigShellCommand:
 	default:
 		return fmt.Errorf("unsupported run configuration kind %q", cfg.Kind)
 	}
@@ -111,6 +114,59 @@ func SynthesizeDefaults(ws project.Workspace) []Configuration {
 				})
 				if flutterID == "" {
 					flutterID = id
+				}
+			case project.FacetJavaGradle:
+				runTask := "run"
+				runName := "Gradle Run (" + mod.Name + ")"
+				if fc.Metadata["springBoot"] == "true" {
+					runTask = "bootRun"
+					runName = "Spring Boot Run (" + mod.Name + ")"
+				}
+				configs = append(configs,
+					Configuration{
+						ID:         "gradle-run:" + mod.Name,
+						Name:       runName,
+						Kind:       ConfigGradleTask,
+						WorkingDir: mod.RootDir,
+						Target:     runTask,
+						Debugger:   dap.AdapterJava,
+					},
+					Configuration{
+						ID:         "gradle-test:" + mod.Name,
+						Name:       "Gradle Tests (" + mod.Name + ")",
+						Kind:       ConfigGradleTask,
+						WorkingDir: mod.RootDir,
+						Target:     "test",
+						Debugger:   dap.AdapterJava,
+					},
+					Configuration{
+						ID:         "gradle-build:" + mod.Name,
+						Name:       "Gradle Build (" + mod.Name + ")",
+						Kind:       ConfigGradleTask,
+						WorkingDir: mod.RootDir,
+						Target:     "build",
+						Debugger:   dap.AdapterJava,
+					},
+				)
+			case project.FacetJavaMaven, project.FacetJavaProject:
+				appID := "java-run:" + mod.Name
+				configs = append(configs, Configuration{
+					ID:         appID,
+					Name:       "Java Run (" + mod.Name + ")",
+					Kind:       ConfigJavaApp,
+					WorkingDir: mod.RootDir,
+					Target:     "",
+					Debugger:   dap.AdapterJava,
+				})
+				if fc.Kind == project.FacetJavaMaven {
+					configs = append(configs, Configuration{
+						ID:         "java-test:" + mod.Name,
+						Name:       "Java Tests (" + mod.Name + ")",
+						Kind:       ConfigJavaTest,
+						WorkingDir: mod.RootDir,
+						Target:     "",
+						Debugger:   dap.AdapterJava,
+					})
 				}
 			}
 		}

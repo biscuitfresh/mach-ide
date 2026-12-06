@@ -21,6 +21,9 @@ const (
 	FacetGoWorkspace FacetKind = "go.workspace"
 	FacetFlutterApp  FacetKind = "flutter.app"
 	FacetDartPackage FacetKind = "dart.package"
+	FacetJavaMaven   FacetKind = "java.maven"
+	FacetJavaGradle  FacetKind = "java.gradle"
+	FacetJavaProject FacetKind = "java.project"
 	FacetProtobuf    FacetKind = "proto.schema"
 )
 
@@ -93,6 +96,8 @@ func Discover(fsys vfs.FS, rootDir string) (Workspace, error) {
 	var sdks []SDKRef
 	seenGoSDK := false
 	seenDartSDK := false
+	seenJavaSDK := false
+	var javaFiles []string
 
 	for _, f := range files {
 		base := filepath.Base(f)
@@ -154,7 +159,55 @@ func Discover(fsys vfs.FS, rootDir string) (Workspace, error) {
 				}
 				sdks = append(sdks, SDKRef{Kind: sdkKind, Version: sdkConstraint})
 			}
+		case "pom.xml":
+			raw, _ := fsys.ReadFile(f, 1<<20)
+			meta := parsePomXML(string(raw))
+			name := meta["artifactId"]
+			if name == "" {
+				name = filepath.Base(dir)
+			}
+			mod := ensureModule(dir, name)
+			mod.Name = name
+			mod.Facets = append(mod.Facets, Facet{
+				Kind:       FacetJavaMaven,
+				ConfigPath: f,
+				Metadata:   meta,
+			})
+			if !seenJavaSDK {
+				seenJavaSDK = true
+				sdks = append(sdks, SDKRef{Kind: "java", Version: meta["java"]})
+			}
+		case "settings.gradle", "settings.gradle.kts":
+			raw, _ := fsys.ReadFile(f, 1<<20)
+			if rn := parseGradleRootName(string(raw)); rn != "" {
+				mod := ensureModule(dir, rn)
+				mod.Name = rn
+			}
+		case "build.gradle", "build.gradle.kts":
+			raw, _ := fsys.ReadFile(f, 1<<20)
+			meta := parseGradleBuild(string(raw))
+			name := meta["project"]
+			if existing, ok := byDir[dir]; ok && existing.Name != "" && name == "" {
+				name = existing.Name
+			}
+			if name == "" {
+				name = filepath.Base(dir)
+			}
+			mod := ensureModule(dir, name)
+			mod.Name = name
+			mod.Facets = append(mod.Facets, Facet{
+				Kind:       FacetJavaGradle,
+				ConfigPath: f,
+				Metadata:   meta,
+			})
+			if !seenJavaSDK {
+				seenJavaSDK = true
+				sdks = append(sdks, SDKRef{Kind: "java", Version: meta["java"]})
+			}
 		default:
+			if strings.HasSuffix(base, ".java") {
+				javaFiles = append(javaFiles, f)
+			}
 			if strings.HasSuffix(base, ".proto") {
 				mod := ensureModule(dir, filepath.Base(dir))
 				hasProto := false
@@ -172,6 +225,17 @@ func Discover(fsys vfs.FS, rootDir string) (Workspace, error) {
 				}
 			}
 		}
+	}
+
+	if !seenJavaSDK && len(javaFiles) > 0 {
+		seenJavaSDK = true
+		mod := ensureModule(cleanRoot, filepath.Base(cleanRoot))
+		mod.Facets = append(mod.Facets, Facet{
+			Kind:       FacetJavaProject,
+			ConfigPath: javaFiles[0],
+			Metadata:   map[string]string{"build": "javac"},
+		})
+		sdks = append(sdks, SDKRef{Kind: "java"})
 	}
 
 	modules := make([]Module, 0, len(byDir))
@@ -241,4 +305,110 @@ func parsePubspec(src string) (name string, isFlutter bool, sdkConstraint string
 		}
 	}
 	return name, isFlutter, sdkConstraint
+}
+
+func parsePomXML(src string) map[string]string {
+	meta := map[string]string{"build": "maven"}
+	extract := func(tag string) string {
+		open := "<" + tag + ">"
+		close := "</" + tag + ">"
+		i := strings.Index(src, open)
+		if i < 0 {
+			return ""
+		}
+		rest := src[i+len(open):]
+		j := strings.Index(rest, close)
+		if j < 0 {
+			return ""
+		}
+		return strings.TrimSpace(rest[:j])
+	}
+	// Strip <parent>...</parent> block when finding the module's own groupId/artifactId.
+	trimmed := src
+	if pStart := strings.Index(trimmed, "<parent>"); pStart >= 0 {
+		if pEnd := strings.Index(trimmed[pStart:], "</parent>"); pEnd >= 0 {
+			trimmed = trimmed[:pStart] + trimmed[pStart+pEnd+len("</parent>"):]
+		}
+	}
+	extractFrom := func(body, tag string) string {
+		open := "<" + tag + ">"
+		close := "</" + tag + ">"
+		i := strings.Index(body, open)
+		if i < 0 {
+			return ""
+		}
+		rest := body[i+len(open):]
+		j := strings.Index(rest, close)
+		if j < 0 {
+			return ""
+		}
+		return strings.TrimSpace(rest[:j])
+	}
+	if g := extractFrom(trimmed, "groupId"); g != "" {
+		meta["groupId"] = g
+	}
+	if a := extractFrom(trimmed, "artifactId"); a != "" {
+		meta["artifactId"] = a
+	}
+	for _, verTag := range []string{"maven.compiler.release", "java.version", "maven.compiler.source"} {
+		if v := extract(verTag); v != "" && !strings.HasPrefix(v, "${") {
+			meta["java"] = v
+			break
+		}
+	}
+	return meta
+}
+
+func parseGradleBuild(src string) map[string]string {
+	meta := map[string]string{"build": "gradle"}
+	for _, raw := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(raw)
+		if idx := strings.Index(line, "JavaLanguageVersion.of("); idx >= 0 {
+			rest := line[idx+len("JavaLanguageVersion.of("):]
+			if end := strings.IndexByte(rest, ')'); end > 0 {
+				meta["java"] = strings.Trim(strings.TrimSpace(rest[:end]), `"'`)
+			}
+		} else if strings.HasPrefix(line, "sourceCompatibility") {
+			if eq := strings.IndexByte(line, '='); eq >= 0 {
+				v := strings.Trim(strings.TrimSpace(line[eq+1:]), `"'`)
+				v = strings.TrimPrefix(v, "JavaVersion.VERSION_")
+				v = strings.ReplaceAll(v, "_", ".")
+				if v != "" {
+					meta["java"] = v
+				}
+			}
+		} else if strings.HasPrefix(line, "group") && strings.Contains(line, "=") {
+			if eq := strings.IndexByte(line, '='); eq >= 0 {
+				if g := strings.Trim(strings.TrimSpace(line[eq+1:]), `"'`); g != "" {
+					meta["group"] = g
+				}
+			}
+		} else if strings.Contains(line, "mainClass") && (strings.Contains(line, "=") || strings.Contains(line, ".set(")) {
+			if q1 := strings.IndexAny(line, `"'`); q1 >= 0 {
+				rest := line[q1+1:]
+				if q2 := strings.IndexAny(rest, `"'`); q2 > 0 {
+					meta["mainClass"] = rest[:q2]
+				}
+			}
+		}
+		if strings.Contains(line, "org.springframework.boot") {
+			meta["springBoot"] = "true"
+		}
+		if line == "application" || strings.Contains(line, `id("application")`) || strings.Contains(line, `id 'application'`) {
+			meta["application"] = "true"
+		}
+	}
+	return meta
+}
+
+func parseGradleRootName(src string) string {
+	for _, raw := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "rootProject.name") {
+			if eq := strings.IndexByte(line, '='); eq >= 0 {
+				return strings.Trim(strings.TrimSpace(line[eq+1:]), `"'`)
+			}
+		}
+	}
+	return ""
 }

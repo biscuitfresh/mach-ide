@@ -272,6 +272,8 @@ func registerRunConfigCommands(reg *CommandRegistry) {
 					cfg.Debugger = dap.AdapterDelve
 				case runengine.ConfigFlutterApp, runengine.ConfigFlutterTest:
 					cfg.Debugger = dap.AdapterDart
+				case runengine.ConfigJavaApp, runengine.ConfigJavaTest, runengine.ConfigGradleTask:
+					cfg.Debugger = dap.AdapterJava
 				}
 			}
 			if s.hiddenRunConfigIDs != nil {

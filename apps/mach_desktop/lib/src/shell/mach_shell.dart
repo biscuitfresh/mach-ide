@@ -150,6 +150,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _selectedTreePath = '';
   String? _treeDropTargetDir;
   Timer? _treeHoverExpandTimer;
+  final FocusNode _projectTreeFocusNode = FocusNode(debugLabel: 'MachProjectTreeFocus');
+  final ScrollController _projectTreeScrollController = ScrollController();
+  bool _projectTreeFocused = false;
+  String? _treeClipboardPath;
+  bool _treeClipboardCut = false;
   bool _showFindBar = false;
   bool _showReplaceRow = false;
   bool _findCaseSensitive = false;
@@ -426,6 +431,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _findController.dispose();
     _replaceController.dispose();
     _findFocusNode.dispose();
+    _projectTreeFocusNode.dispose();
+    _projectTreeScrollController.dispose();
     _snapshotNotifier.dispose();
     super.dispose();
   }
@@ -681,8 +688,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       final String name = (e['name'] as String?) ?? '';
       final String fullPath = (e['path'] as String?) ?? '';
       if (fullPath.isEmpty) continue;
-      if (name == 'main.go' || name == 'main.dart') return fullPath;
-      firstSource ??= (name.endsWith('.go') || name.endsWith('.dart')) ? e : null;
+      if (name == 'main.go' || name == 'main.dart' || name == 'Main.java' || name == 'App.java') {
+        return fullPath;
+      }
+      firstSource ??= (name.endsWith('.go') || name.endsWith('.dart') || name.endsWith('.java')) ? e : null;
       firstAny ??= e;
     }
     final Map<String, dynamic>? chosen = firstSource ?? firstAny;
@@ -2429,12 +2438,31 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           }
 
           _selectedTreePath = newRel;
-          _statusMessage = '$verb $oldRel → $newRel';
+          final List<dynamic> updatedRefs =
+              res['updatedReferences'] as List<dynamic>? ?? const <dynamic>[];
+          final int refEdits = (res['referenceEditCount'] as num?)?.toInt() ?? 0;
+          _statusMessage = updatedRefs.isNotEmpty
+              ? '$verb $oldRel → $newRel (updated $refEdits references in ${updatedRefs.length} file${updatedRefs.length == 1 ? '' : 's'})'
+              : '$verb $oldRel → $newRel';
         });
       }
 
       if (movedActiveDocId != null && movedActiveDocId!.isNotEmpty) {
         await _switchToTab(movedActiveDocId!);
+      } else if ((res['updatedReferences'] as List<dynamic>? ?? const <dynamic>[]).isNotEmpty &&
+          _activeSnapshot.docId.isNotEmpty) {
+        // Refresh the active open buffer in case its imports/references were rewritten by the move.
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{
+            'docId': _activeSnapshot.docId,
+            'startLine': _activeSnapshot.startLine,
+            'maxLines': 120,
+          },
+        );
+        if (mounted && snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
       }
       await _refreshWorkspaceTree();
       unawaited(_refreshGitBranchHeader());
@@ -2462,6 +2490,308 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
     if (nextRel == null || nextRel.isEmpty || nextRel == _selectedTreePath || !mounted) return;
     await _renameOrMoveTreeEntry(_selectedTreePath, nextRel, verb: 'Renamed');
+  }
+
+  Map<String, dynamic>? _findTreeEntryByRel(String relPath) {
+    if (relPath.isEmpty) return null;
+    for (final Map<String, dynamic> e in _treeEntries) {
+      if ((e['relPath'] as String?) == relPath) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  void _scrollTreeIndexIntoView(int index) {
+    if (!_projectTreeScrollController.hasClients || index < 0) return;
+    const double rowHeight = 25.0;
+    final double itemTop = index * rowHeight;
+    final double itemBottom = itemTop + rowHeight;
+    final ScrollPosition pos = _projectTreeScrollController.position;
+    final double cur = pos.pixels;
+    final double viewHeight = pos.viewportDimension;
+    if (itemTop < cur) {
+      _projectTreeScrollController.jumpTo(itemTop.clamp(0.0, pos.maxScrollExtent));
+    } else if (itemBottom > cur + viewHeight) {
+      _projectTreeScrollController
+          .jumpTo((itemBottom - viewHeight).clamp(0.0, pos.maxScrollExtent));
+    }
+  }
+
+  void _copyTreeEntry(String relPath, {required bool cut}) {
+    if (relPath.isEmpty) return;
+    final String base = _baseRelName(relPath);
+    setState(() {
+      _selectedTreePath = relPath;
+      _treeClipboardPath = relPath;
+      _treeClipboardCut = cut;
+      _statusMessage = cut
+          ? 'Cut $base — press Ctrl+V on a folder to move'
+          : 'Copied $base — press Ctrl+V on a folder to paste';
+    });
+  }
+
+  String _suggestCopyName(String baseName, String targetDirRel) {
+    final Set<String> existing = _treeEntries
+        .map((Map<String, dynamic> e) => (e['relPath'] as String?) ?? '')
+        .toSet();
+    final int dot = baseName.lastIndexOf('.');
+    final bool hasExt = dot > 0 && dot < baseName.length - 1;
+    final String stem = hasExt ? baseName.substring(0, dot) : baseName;
+    final String ext = hasExt ? baseName.substring(dot) : '';
+
+    for (int n = 1; n <= 999; n++) {
+      final String suffix = n == 1 ? 'Copy' : 'Copy$n';
+      final String candName = '$stem$suffix$ext';
+      final String candRel = targetDirRel.isEmpty ? candName : '$targetDirRel/$candName';
+      if (!existing.contains(candRel)) {
+        return candName;
+      }
+    }
+    return '${stem}Copy$ext';
+  }
+
+  Future<void> _pasteIntoTreeTarget({String? targetRel}) async {
+    final String? srcRel = _treeClipboardPath;
+    if (srcRel == null || srcRel.isEmpty) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Nothing copied in Project tree');
+      }
+      return;
+    }
+
+    final String anchorRel = targetRel ?? _selectedTreePath;
+    final Map<String, dynamic>? anchorEntry = _findTreeEntryByRel(anchorRel);
+    String targetDirRel = '';
+    if (anchorEntry != null) {
+      final bool anchorIsDir = (anchorEntry['isDir'] as bool?) ?? false;
+      targetDirRel = anchorIsDir ? anchorRel : _parentRelDir(anchorRel);
+    }
+
+    if (_treeClipboardCut) {
+      if (!_canDropTreeItem(srcRel, targetDirRel)) {
+        if (mounted) {
+          setState(() => _statusMessage = 'Cannot move $srcRel into ${targetDirRel.isEmpty ? 'workspace root' : targetDirRel}');
+        }
+        return;
+      }
+      setState(() {
+        _treeClipboardPath = null;
+        _treeClipboardCut = false;
+      });
+      await _moveTreeEntry(srcRel, targetDirRel);
+      return;
+    }
+
+    final Map<String, dynamic>? srcEntry = _findTreeEntryByRel(srcRel);
+    final bool srcIsDir = (srcEntry?['isDir'] as bool?) ?? false;
+    final String srcBase = _baseRelName(srcRel);
+    final String srcParent = _parentRelDir(srcRel);
+    final String defaultDestRel = targetDirRel.isEmpty ? srcBase : '$targetDirRel/$srcBase';
+    final bool destExists = _treeEntries.any(
+      (Map<String, dynamic> e) => (e['relPath'] as String?) == defaultDestRel,
+    );
+
+    String destRel = defaultDestRel;
+    if (srcParent == targetDirRel || destExists) {
+      final String suggested = _suggestCopyName(srcBase, targetDirRel);
+      final bool isJava = srcBase.toLowerCase().endsWith('.java');
+      final String? entered = await showDialog<String>(
+        context: context,
+        builder: (BuildContext ctx) => _NamePromptDialog(
+          title: 'Copy ${isJava ? 'Class' : (srcIsDir ? 'Folder' : 'File')}',
+          confirmLabel: 'Copy',
+          fieldKey: const Key('mach_tree_copy_input'),
+          initialText: suggested,
+          hintText: suggested,
+        ),
+      );
+      if (entered == null || entered.trim().isEmpty || !mounted) return;
+      final String clean = entered.trim();
+      destRel = clean.contains('/')
+          ? clean
+          : (targetDirRel.isEmpty ? clean : '$targetDirRel/$clean');
+    }
+
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.copyFile',
+        <String, dynamic>{'sourcePath': srcRel, 'destPath': destRel},
+      );
+      final Map<String, dynamic> res =
+          raw is Map<String, dynamic> ? raw : const <String, dynamic>{};
+      final String destAbs = (res['destPath'] as String?) ?? destRel;
+      final int adaptedJava = (res['adaptedJavaFiles'] as num?)?.toInt() ?? 0;
+      final bool copiedIsDir = (res['isDir'] as bool?) ?? srcIsDir;
+
+      if (mounted) {
+        setState(() {
+          if (targetDirRel.isNotEmpty) {
+            String cur = '';
+            for (final String seg in targetDirRel.split('/')) {
+              if (seg.isEmpty) continue;
+              cur = cur.isEmpty ? seg : '$cur/$seg';
+              _expandedDirs.add(cur);
+            }
+          }
+          _selectedTreePath = destRel;
+          _statusMessage = adaptedJava > 0
+              ? 'Copied $srcRel → $destRel (updated Java package/class in $adaptedJava file${adaptedJava == 1 ? '' : 's'})'
+              : 'Copied $srcRel → $destRel';
+        });
+      }
+      await _refreshWorkspaceTree();
+      if (!copiedIsDir && destAbs.isNotEmpty && mounted) {
+        await _openWorkspaceFile(destAbs);
+      }
+      unawaited(_refreshGitBranchHeader());
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'workspace.copyFile failed: $err');
+      }
+    }
+  }
+
+  KeyEventResult _handleProjectTreeKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    final bool isCtrlOrMeta =
+        HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    final bool isAlt = HardwareKeyboard.instance.isAltPressed;
+
+    if (key == LogicalKeyboardKey.escape) {
+      _projectTreeFocusNode.unfocus();
+      return KeyEventResult.handled;
+    }
+
+    if (isCtrlOrMeta && !isAlt) {
+      if (key == LogicalKeyboardKey.keyC && event is KeyDownEvent) {
+        if (_selectedTreePath.isNotEmpty) {
+          _copyTreeEntry(_selectedTreePath, cut: false);
+          return KeyEventResult.handled;
+        }
+      } else if (key == LogicalKeyboardKey.keyX && event is KeyDownEvent) {
+        if (_selectedTreePath.isNotEmpty) {
+          _copyTreeEntry(_selectedTreePath, cut: true);
+          return KeyEventResult.handled;
+        }
+      } else if (key == LogicalKeyboardKey.keyV && event is KeyDownEvent) {
+        if (_treeClipboardPath != null && _treeClipboardPath!.isNotEmpty) {
+          unawaited(_pasteIntoTreeTarget());
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (isAlt) {
+      return KeyEventResult.ignored;
+    }
+
+    final List<Map<String, dynamic>> visible = _visibleTreeEntries();
+    if (visible.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    int curIdx = visible.indexWhere(
+      (Map<String, dynamic> e) => (e['relPath'] as String?) == _selectedTreePath,
+    );
+
+    if (key == LogicalKeyboardKey.arrowDown) {
+      final int nextIdx = curIdx < 0 ? 0 : (curIdx + 1).clamp(0, visible.length - 1);
+      final String nextRel = (visible[nextIdx]['relPath'] as String?) ?? '';
+      setState(() => _selectedTreePath = nextRel);
+      _scrollTreeIndexIntoView(nextIdx);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final int nextIdx =
+          curIdx < 0 ? visible.length - 1 : (curIdx - 1).clamp(0, visible.length - 1);
+      final String nextRel = (visible[nextIdx]['relPath'] as String?) ?? '';
+      setState(() => _selectedTreePath = nextRel);
+      _scrollTreeIndexIntoView(nextIdx);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.home) {
+      final String nextRel = (visible.first['relPath'] as String?) ?? '';
+      setState(() => _selectedTreePath = nextRel);
+      _scrollTreeIndexIntoView(0);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.end) {
+      final String nextRel = (visible.last['relPath'] as String?) ?? '';
+      setState(() => _selectedTreePath = nextRel);
+      _scrollTreeIndexIntoView(visible.length - 1);
+      return KeyEventResult.handled;
+    }
+
+    if (curIdx < 0) {
+      return KeyEventResult.ignored;
+    }
+    final Map<String, dynamic> cur = visible[curIdx];
+    final String curRel = (cur['relPath'] as String?) ?? '';
+    final String curFull = (cur['path'] as String?) ?? curRel;
+    final bool curIsDir = (cur['isDir'] as bool?) ?? false;
+
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (curIsDir) {
+        if (!_expandedDirs.contains(curRel)) {
+          setState(() => _expandedDirs.add(curRel));
+        } else if (curIdx + 1 < visible.length) {
+          final String nextRel = (visible[curIdx + 1]['relPath'] as String?) ?? '';
+          if (nextRel.startsWith('$curRel/')) {
+            setState(() => _selectedTreePath = nextRel);
+            _scrollTreeIndexIntoView(curIdx + 1);
+          }
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (curIsDir && _expandedDirs.contains(curRel)) {
+        setState(() => _expandedDirs.remove(curRel));
+      } else {
+        final String parentRel = _parentRelDir(curRel);
+        if (parentRel.isNotEmpty) {
+          final int parentIdx = visible.indexWhere(
+            (Map<String, dynamic> e) => (e['relPath'] as String?) == parentRel,
+          );
+          if (parentIdx >= 0) {
+            setState(() => _selectedTreePath = parentRel);
+            _scrollTreeIndexIntoView(parentIdx);
+          }
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if ((key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter ||
+            key == LogicalKeyboardKey.space) &&
+        event is KeyDownEvent) {
+      if (curIsDir) {
+        setState(() {
+          if (_expandedDirs.contains(curRel)) {
+            _expandedDirs.remove(curRel);
+          } else {
+            _expandedDirs.add(curRel);
+          }
+        });
+      } else {
+        unawaited(_openWorkspaceFile(curFull));
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.f2 && event is KeyDownEvent) {
+      unawaited(_promptRenameSelectedTreeEntry());
+      return KeyEventResult.handled;
+    }
+    if ((key == LogicalKeyboardKey.delete || key == LogicalKeyboardKey.backspace) &&
+        event is KeyDownEvent) {
+      unawaited(_deleteSelectedTreeEntry());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _deleteSelectedTreeEntry() async {
@@ -2870,7 +3200,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _openSettingsDialog() async {
+  Future<void> _openSettingsDialog({String initialSection = 'general'}) async {
     Map<String, dynamic> initialPrefs = <String, dynamic>{};
     try {
       final dynamic raw =
@@ -2886,6 +3216,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       builder: (BuildContext ctx) => MachSettingsDialog(
         client: widget.client,
         initialPrefs: initialPrefs,
+        initialSection: initialSection,
       ),
     );
     if (updated == null || !mounted) return;
@@ -3107,6 +3438,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     final String relPath = (entry['relPath'] as String?) ?? '';
     final String fullPath = (entry['path'] as String?) ?? relPath;
     final bool isDir = (entry['isDir'] as bool?) ?? false;
+    _projectTreeFocusNode.requestFocus();
     setState(() => _selectedTreePath = relPath);
 
     final String? action = await showMenu<String>(
@@ -3137,8 +3469,25 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         ),
         const PopupMenuDivider(height: 6),
         PopupMenuItem<String>(
+          value: 'copy',
+          child: Text('Copy  (Ctrl+C)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'cut',
+          child: Text('Cut  (Ctrl+X)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        if (_treeClipboardPath != null && _treeClipboardPath!.isNotEmpty)
+          PopupMenuItem<String>(
+            value: 'paste',
+            child: Text(
+              'Paste ${_baseRelName(_treeClipboardPath!)}  (Ctrl+V)',
+              style: TextStyle(color: tokens.accent, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
           value: 'rename',
-          child: Text('Rename…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+          child: Text('Rename…  (F2)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
         ),
         PopupMenuItem<String>(
           value: 'delete',
@@ -3165,6 +3514,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         await _promptCreateFile(isDir: false);
       case 'newDir':
         await _promptCreateFile(isDir: true);
+      case 'copy':
+        _copyTreeEntry(relPath, cut: false);
+      case 'cut':
+        _copyTreeEntry(relPath, cut: true);
+      case 'paste':
+        await _pasteIntoTreeTarget(targetRel: relPath);
       case 'rename':
         await _promptRenameSelectedTreeEntry();
       case 'delete':
@@ -3578,6 +3933,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _invokeCommand('window.openKeymap'),
         const SingleActivator(LogicalKeyboardKey.keyS, control: true, alt: true):
             _openSettingsDialog,
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true, alt: true):
+            _organizeActiveImports,
         if (_keymapProfile?.preset != 'eclipse')
           const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
               _openFindInFilesDialog,
@@ -4894,6 +5251,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       return expanded ? Icons.folder_open : Icons.folder_outlined;
     }
     if (name.endsWith('.go')) return Icons.code;
+    if (name.endsWith('.java')) return Icons.coffee_outlined;
     if (name.endsWith('.dart')) return Icons.flutter_dash;
     if (name.endsWith('.md')) return Icons.description_outlined;
     if (name.endsWith('.json') || name.endsWith('.toml') || name.endsWith('.yaml')) {
@@ -5020,94 +5378,115 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           ),
                         ),
                       Expanded(
-                        child: ListView.builder(
-                          itemCount: visible.length,
-                          itemBuilder: (BuildContext ctx, int i) {
-                            final Map<String, dynamic> entry = visible[i];
-                            final String name = (entry['name'] as String?) ?? '';
-                            final String relPath = (entry['relPath'] as String?) ?? '';
-                            final String fullPath = (entry['path'] as String?) ?? relPath;
-                            final bool isDir = (entry['isDir'] as bool?) ?? false;
-                            final int depth = (entry['depth'] as num?)?.toInt() ?? 0;
-                            final bool expanded = isDir && _expandedDirs.contains(relPath);
-                            final bool isOpen = !isDir &&
-                                (_activeSnapshot.path == fullPath ||
-                                    _activeSnapshot.path.endsWith('/$relPath') ||
-                                    _activeSnapshot.path == relPath);
-                            final bool isSelected = _selectedTreePath == relPath;
-                            final String dropTargetDir = isDir ? relPath : _parentRelDir(relPath);
-                            final bool isDropHighlighted =
-                                isDir && _treeDropTargetDir == relPath;
+                        child: Focus(
+                          key: const Key('mach_project_tree_focus'),
+                          focusNode: _projectTreeFocusNode,
+                          onFocusChange: (bool focused) {
+                            if (mounted && _projectTreeFocused != focused) {
+                              setState(() => _projectTreeFocused = focused);
+                            }
+                          },
+                          onKeyEvent: _handleProjectTreeKeyEvent,
+                          child: ListView.builder(
+                            controller: _projectTreeScrollController,
+                            itemExtent: 25.0,
+                            itemCount: visible.length,
+                            itemBuilder: (BuildContext ctx, int i) {
+                              final Map<String, dynamic> entry = visible[i];
+                              final String name = (entry['name'] as String?) ?? '';
+                              final String relPath = (entry['relPath'] as String?) ?? '';
+                              final String fullPath = (entry['path'] as String?) ?? relPath;
+                              final bool isDir = (entry['isDir'] as bool?) ?? false;
+                              final int depth = (entry['depth'] as num?)?.toInt() ?? 0;
+                              final bool expanded = isDir && _expandedDirs.contains(relPath);
+                              final bool isOpen = !isDir &&
+                                  (_activeSnapshot.path == fullPath ||
+                                      _activeSnapshot.path.endsWith('/$relPath') ||
+                                      _activeSnapshot.path == relPath);
+                              final bool isSelected = _selectedTreePath == relPath;
+                              final bool isCutItem =
+                                  _treeClipboardCut && _treeClipboardPath == relPath;
+                              final String dropTargetDir = isDir ? relPath : _parentRelDir(relPath);
+                              final bool isDropHighlighted =
+                                  isDir && _treeDropTargetDir == relPath;
 
-                            final Widget rowContent = Container(
-                              padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
-                              decoration: BoxDecoration(
-                                color: isDropHighlighted
-                                    ? tokens.accent.withValues(alpha: 0.18)
-                                    : (isOpen
-                                        ? tokens.activeLineBg
+                              final Widget rowContent = Opacity(
+                                opacity: isCutItem ? 0.55 : 1.0,
+                                child: Container(
+                                  padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
+                                  decoration: BoxDecoration(
+                                    color: isDropHighlighted
+                                        ? tokens.accent.withValues(alpha: 0.18)
                                         : (isSelected
                                             ? tokens.selectionBg
-                                            : Colors.transparent)),
-                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                                border: isDropHighlighted
-                                    ? Border.all(color: tokens.accent, width: 1.0)
-                                    : null,
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  if (isDir)
-                                    Icon(
-                                      expanded
-                                          ? Icons.keyboard_arrow_down
-                                          : Icons.keyboard_arrow_right,
-                                      size: 14,
-                                      color: tokens.textSecondary,
-                                    )
-                                  else
-                                    const SizedBox(width: 14),
-                                  Icon(
-                                    _treeEntryIcon(name, isDir, expanded),
-                                    size: 14,
-                                    color: isDir
-                                        ? tokens.accent
-                                        : (isOpen ? tokens.textPrimary : tokens.textSecondary),
+                                            : (isOpen
+                                                ? tokens.activeLineBg
+                                                : Colors.transparent)),
+                                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                    border: isDropHighlighted
+                                        ? Border.all(color: tokens.accent, width: 1.0)
+                                        : (isSelected && _projectTreeFocused
+                                            ? Border.all(
+                                                color: tokens.accent.withValues(alpha: 0.8),
+                                                width: 1.0,
+                                              )
+                                            : null),
                                   ),
-                                  const SizedBox(width: 5),
-                                  Expanded(
-                                    child: Text(
-                                      name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: tokens.textPrimary,
-                                        fontSize: 11.5,
-                                        fontWeight:
-                                            isOpen ? FontWeight.w600 : FontWeight.w400,
+                                  child: Row(
+                                    children: <Widget>[
+                                      if (isDir)
+                                        Icon(
+                                          expanded
+                                              ? Icons.keyboard_arrow_down
+                                              : Icons.keyboard_arrow_right,
+                                          size: 14,
+                                          color: tokens.textSecondary,
+                                        )
+                                      else
+                                        const SizedBox(width: 14),
+                                      Icon(
+                                        _treeEntryIcon(name, isDir, expanded),
+                                        size: 14,
+                                        color: isDir
+                                            ? tokens.accent
+                                            : (isOpen ? tokens.textPrimary : tokens.textSecondary),
                                       ),
-                                    ),
-                                  ),
-                                  if (!isDir && _isRunnableSidebarFile(name))
-                                    Tooltip(
-                                      message: 'Run $name',
-                                      child: InkWell(
-                                        key: Key('mach_sidebar_run_$relPath'),
-                                        borderRadius: BorderRadius.circular(3),
-                                        onTap: () => _runProjectSidebarFile(fullPath, name),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 3, vertical: 1),
-                                          child: Icon(
-                                            Icons.play_arrow,
-                                            size: 14,
-                                            color: tokens.runGreen,
+                                      const SizedBox(width: 5),
+                                      Expanded(
+                                        child: Text(
+                                          name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: tokens.textPrimary,
+                                            fontSize: 11.5,
+                                            fontWeight:
+                                                isOpen ? FontWeight.w600 : FontWeight.w400,
                                           ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              ),
-                            );
+                                      if (!isDir && _isRunnableSidebarFile(name))
+                                        Tooltip(
+                                          message: 'Run $name',
+                                          child: InkWell(
+                                            key: Key('mach_sidebar_run_$relPath'),
+                                            borderRadius: BorderRadius.circular(3),
+                                            onTap: () => _runProjectSidebarFile(fullPath, name),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 3, vertical: 1),
+                                              child: Icon(
+                                                Icons.play_arrow,
+                                                size: 14,
+                                                color: tokens.runGreen,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
 
                             return DragTarget<String>(
                               key: Key('mach_tree_drop_$relPath'),
@@ -5191,6 +5570,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                       borderRadius: BorderRadius.circular(
                                           tokens.cornerRadius / 2),
                                       onTap: () {
+                                        _projectTreeFocusNode.requestFocus();
                                         setState(() => _selectedTreePath = relPath);
                                         if (isDir) {
                                           setState(() {
@@ -5213,6 +5593,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           },
                         ),
                       ),
+                    ),
                     ],
                   ),
                 );
@@ -5585,6 +5966,51 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _organizeActiveImports() async {
+    if (_openTabs.isEmpty || _activeSnapshot.docId.isEmpty) return;
+    final String docId = _activeSnapshot.docId;
+    try {
+      if (_activeSnapshot.language == 'java' || _activeSnapshot.path.endsWith('.java')) {
+        final dynamic res = await widget.client.dispatchCommand(
+          'java.organizeImports',
+          <String, dynamic>{'docId': docId, 'addMissing': true},
+        );
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{'docId': docId, 'startLine': _activeSnapshot.startLine, 'maxLines': 120},
+        );
+        if (!mounted) return;
+        if (snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
+        final bool changed = res is Map<String, dynamic> && res['changed'] == true;
+        setState(() {
+          _statusMessage = changed
+              ? 'Organized Java imports (Ctrl+Alt+O)'
+              : 'Java imports already organized';
+        });
+      } else if (_activeSnapshot.language == 'go' || _activeSnapshot.path.endsWith('.go')) {
+        await widget.client.dispatchCommand(
+          'code.contextActions',
+          <String, dynamic>{'docId': docId, 'applyActionId': 'go.organizeImports'},
+        );
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{'docId': docId, 'startLine': _activeSnapshot.startLine, 'maxLines': 120},
+        );
+        if (!mounted) return;
+        if (snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
+        setState(() => _statusMessage = 'Organized Go imports (Ctrl+Alt+O)');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Organize imports failed: $err');
+      }
+    }
+  }
+
   Future<void> _runGutterTarget(String iconKind, String targetName) async {
     if (iconKind == 'flutter.widget') {
       final String targetPath = _activeSnapshot.path.isNotEmpty ? _activeSnapshot.path : 'lib/main.dart';
@@ -5613,6 +6039,56 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       } catch (err) {
         if (mounted) {
           setState(() => _statusMessage = 'Flutter run failed: $err');
+        }
+      }
+      return;
+    }
+
+    if (_activeSnapshot.language == 'java' || _activeSnapshot.path.endsWith('.java')) {
+      final String javaKind = iconKind == 'run.main' ? 'main' : 'test';
+      final String workDir = _currentWorkspaceDir ??
+          (_activeSnapshot.path.isNotEmpty ? File(_activeSnapshot.path).parent.path : '');
+      final Set<String> prevIds = _runConfigItems
+          .map((Map<String, dynamic> c) => (c['id'] as String?) ?? '')
+          .where((String id) => id.isNotEmpty)
+          .toSet();
+      if (!_layout.showBottom) {
+        await _updateLayout(_layout.copyWith(showBottom: true));
+      }
+      setState(() {
+        _bottomTab = 'run';
+        _statusMessage = 'Running Java $javaKind "$targetName"…';
+      });
+      try {
+        final dynamic res = await widget.client.dispatchCommand(
+          'java.runTarget',
+          <String, dynamic>{
+            'dir': workDir,
+            'path': _activeSnapshot.path,
+            'target': targetName,
+            'kind': javaKind,
+          },
+        );
+        if (!mounted) return;
+        await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+        if (mounted && res is Map<String, dynamic>) {
+          final Map<String, dynamic>? r = res['result'] as Map<String, dynamic>?;
+          final bool passed = r?['passed'] == true;
+          final String out = (r?['output'] as String?) ?? '';
+          final String errMsg = (r?['error'] as String?) ?? '';
+          final List<String> lines = <String>[
+            if (out.isNotEmpty) ...out.split('\n').take(40),
+            if (errMsg.isNotEmpty) 'ERROR: $errMsg',
+          ];
+          setState(() {
+            _statusMessage = '${passed ? 'PASS' : 'FAIL'}: Java $javaKind $targetName'
+                '${lines.isNotEmpty ? '\n${lines.join('\n')}' : ''}';
+          });
+        }
+      } catch (err) {
+        await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+        if (mounted) {
+          setState(() => _statusMessage = 'java.runTarget failed: $err');
         }
       }
       return;
@@ -7739,6 +8215,29 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   ),
                 ),
               ],
+              if (_bottomTab == 'run' &&
+                  (_statusMessage.contains('not found') ||
+                      _statusMessage.contains('SDKs & Build Tools') ||
+                      _statusMessage.contains('required Java tool')))
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: TextButton.icon(
+                    key: const Key('mach_output_setup_sdks_btn'),
+                    style: TextButton.styleFrom(
+                      backgroundColor: tokens.accent.withValues(alpha: 0.16),
+                      foregroundColor: tokens.accent,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: const Size(0, 22),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _openSettingsDialog(initialSection: 'sdks'),
+                    icon: const Icon(Icons.build_circle_outlined, size: 13),
+                    label: const Text(
+                      'Setup SDKs…',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
               if (_bottomTab == 'run' ||
                   _bottomTab == 'debug' ||
                   _bottomTab == 'problems' ||
@@ -8462,6 +8961,13 @@ class _NamePromptDialogState extends State<_NamePromptDialog> {
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.initialText);
+    if (widget.initialText.isNotEmpty) {
+      final int slash = widget.initialText.lastIndexOf('/');
+      final int dot = widget.initialText.lastIndexOf('.');
+      final int start = slash >= 0 ? slash + 1 : 0;
+      final int end = (dot > start) ? dot : widget.initialText.length;
+      _controller.selection = TextSelection(baseOffset: start, extentOffset: end);
+    }
   }
 
   @override

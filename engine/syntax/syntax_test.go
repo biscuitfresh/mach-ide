@@ -13,6 +13,7 @@ func TestParseAllEightM2LanguagesIntoFlatArena(t *testing.T) {
 	samples := map[doc.LanguageID]string{
 		doc.LangGo:       "package main\n\nfunc main() {\n\tprintln(\"mach\")\n}\n",
 		doc.LangDart:     "class MachCanvas extends StatelessWidget {\n  void build() {}\n}\n",
+		doc.LangJava:     "package demo;\n\npublic class App {\n  public static void main(String[] args) {\n    System.out.println(\"mach\");\n  }\n}\n",
 		doc.LangYAML:     "name: mach_desktop\nenvironment:\n  sdk: ^3.12.2\n",
 		doc.LangJSON:     "{\"engine\": \"mach\", \"version\": 2, \"ready\": true}\n",
 		doc.LangProtobuf: "syntax = \"proto3\";\npackage mach;\nmessage Ping { string id = 1; }\n",

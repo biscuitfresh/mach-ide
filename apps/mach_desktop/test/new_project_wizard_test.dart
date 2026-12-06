@@ -156,4 +156,75 @@ void main() {
       equals(<String>['linux', 'macos', 'windows', 'web']),
     );
   });
+
+  testWidgets('New Project wizard supports Java Application (Maven) template with Java Package',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+
+    await tester.pumpWidget(MachApp(client: client, initialZoom: 1.0));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('New Project… (Ctrl+Shift+N)'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Java Application (Maven)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Java Package'), findsOneWidget);
+    expect(find.byKey(const Key('mach_new_project_java_package')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('mach_new_project_name')), 'billing_api');
+    await tester.enterText(find.byKey(const Key('mach_new_project_location')), '/projects');
+    await tester.enterText(
+      find.byKey(const Key('mach_new_project_java_package')),
+      'com.acme.billing',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('mach_new_project_create_btn')));
+    await tester.pumpAndSettle();
+
+    expect(client.lastCommandParams['workspace.createProject']?['template'], equals('java-cli'));
+    expect(
+      client.lastCommandParams['workspace.createProject']?['modulePath'],
+      equals('com.acme.billing'),
+    );
+  });
+
+  testWidgets('New Project wizard supports Java Application (Gradle) template with Java Package',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+
+    await tester.pumpWidget(MachApp(client: client, initialZoom: 1.0));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('New Project… (Ctrl+Shift+N)'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Java Application (Gradle)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Java Package'), findsOneWidget);
+    expect(find.text('build.gradle.kts'), findsOneWidget);
+    expect(find.text('settings.gradle.kts'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('mach_new_project_name')), 'orders_gradle');
+    await tester.enterText(find.byKey(const Key('mach_new_project_location')), '/projects');
+    await tester.enterText(
+      find.byKey(const Key('mach_new_project_java_package')),
+      'com.acme.orders',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('mach_new_project_create_btn')));
+    await tester.pumpAndSettle();
+
+    expect(client.lastCommandParams['workspace.createProject']?['template'], equals('java-gradle'));
+    expect(
+      client.lastCommandParams['workspace.createProject']?['modulePath'],
+      equals('com.acme.orders'),
+    );
+  });
 }

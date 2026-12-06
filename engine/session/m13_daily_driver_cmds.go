@@ -14,6 +14,7 @@ import (
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/ops"
+	"mach.dev/engine/refactor"
 	"mach.dev/engine/text"
 )
 
@@ -52,6 +53,8 @@ func (s *Session) loadPrefsFromDisk(rootDir string) {
 	s.mu.Lock()
 	s.prefs = loaded
 	s.vimState.Enabled = loaded.VimMode
+	s.loadGlobalToolchainsLocked()
+	s.applyToolchainPreferencesLocked()
 	s.mu.Unlock()
 }
 
@@ -440,15 +443,20 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "workspace.renameFile",
-		Summary:     "Rename or move a file or directory safely within the active workspace root",
-		ParamSchema: `{"oldPath": "string", "newPath": "string"}`,
+		Summary:     "Rename or move a file or directory safely within the active workspace root, updating Java/Dart/Go imports and references",
+		ParamSchema: `{"oldPath": "string", "newPath": "string", "updateReferences": "optional bool (default true)"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
-				OldPath string `json:"oldPath"`
-				NewPath string `json:"newPath"`
+				OldPath          string `json:"oldPath"`
+				NewPath          string `json:"newPath"`
+				UpdateReferences *bool  `json:"updateReferences"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
+			}
+			updateRefs := true
+			if p.UpdateReferences != nil {
+				updateRefs = *p.UpdateReferences
 			}
 			s.mu.RLock()
 			rootDir := s.workspace.RootDir
@@ -463,11 +471,13 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}
 			if oldAbs == newAbs {
 				return map[string]any{
-					"oldPath":     oldAbs,
-					"newPath":     newAbs,
-					"oldRelPath":  oldRel,
-					"newRelPath":  newRel,
-					"updatedDocs": 0,
+					"oldPath":            oldAbs,
+					"newPath":            newAbs,
+					"oldRelPath":         oldRel,
+					"newRelPath":         newRel,
+					"updatedDocs":        0,
+					"updatedReferences":  []string{},
+					"referenceEditCount": 0,
 				}, nil
 			}
 			oldPrefix := oldAbs + string(filepath.Separator)
@@ -479,6 +489,28 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 					return nil, fmt.Errorf("%w: destination %q already exists", ErrInvalidParams, newRel)
 				}
 			}
+
+			// Snapshot all files that will move (handles both single files and directory moves).
+			var movedFiles []refactor.MovedFile
+			if info, stErr := s.fsys.Stat(oldAbs); stErr == nil && info.IsDir() {
+				if walked, wErr := s.fsys.WalkFiles(oldAbs, 20000); wErr == nil {
+					for _, f := range walked {
+						relSub, rErr := filepath.Rel(oldAbs, f)
+						if rErr == nil && !strings.HasPrefix(relSub, "..") {
+							movedFiles = append(movedFiles, refactor.MovedFile{
+								OldPath: filepath.Clean(f),
+								NewPath: filepath.Clean(filepath.Join(newAbs, relSub)),
+							})
+						}
+					}
+				}
+			} else {
+				movedFiles = append(movedFiles, refactor.MovedFile{
+					OldPath: filepath.Clean(oldAbs),
+					NewPath: filepath.Clean(newAbs),
+				})
+			}
+
 			if err := s.fsys.Rename(oldAbs, newAbs); err != nil {
 				return nil, err
 			}
@@ -528,12 +560,173 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				}
 			}
 
+			// Update cross-workspace package declarations, class names, imports, and build configs.
+			var updatedRefPaths []string
+			totalRefEdits := 0
+			if updateRefs && len(movedFiles) > 0 && rootDir != "" {
+				updatedRefPaths, totalRefEdits = s.applyMoveFileReferenceUpdates(rootDir, movedFiles)
+			}
+			if updatedRefPaths == nil {
+				updatedRefPaths = []string{}
+			}
+			if rootDir != "" && s.stubIndex != nil {
+				_, _ = s.stubIndex.IndexWorkspace(s.fsys, rootDir, nil)
+			}
+
 			return map[string]any{
-				"oldPath":     oldAbs,
-				"newPath":     newAbs,
-				"oldRelPath":  oldRel,
-				"newRelPath":  newRel,
-				"updatedDocs": updated,
+				"oldPath":            oldAbs,
+				"newPath":            newAbs,
+				"oldRelPath":         oldRel,
+				"newRelPath":         newRel,
+				"updatedDocs":        updated,
+				"updatedReferences":  updatedRefPaths,
+				"referenceEditCount": totalRefEdits,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "workspace.copyFile",
+		Summary:     "Copy a file or directory safely within the active workspace root, updating copied Java package and class names",
+		ParamSchema: `{"sourcePath": "string", "destPath": "string", "adaptJava": "optional bool (default true)"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				SourcePath string `json:"sourcePath"`
+				DestPath   string `json:"destPath"`
+				AdaptJava  *bool  `json:"adaptJava"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			adaptJava := true
+			if p.AdaptJava != nil {
+				adaptJava = *p.AdaptJava
+			}
+			s.mu.RLock()
+			rootDir := s.workspace.RootDir
+			openDocs := make(map[string]string, len(s.docs))
+			for _, snap := range s.docs {
+				openDocs[filepath.Clean(snap.Path)] = snap.Rope.String()
+			}
+			s.mu.RUnlock()
+
+			srcAbs, srcRel, err := resolveWorkspacePath(rootDir, p.SourcePath, false)
+			if err != nil {
+				return nil, err
+			}
+			dstAbs, dstRel, err := resolveWorkspacePath(rootDir, p.DestPath, false)
+			if err != nil {
+				return nil, err
+			}
+			if srcAbs == dstAbs {
+				return nil, fmt.Errorf("%w: destination %q must differ from source", ErrInvalidParams, dstRel)
+			}
+			srcInfo, err := s.fsys.Stat(srcAbs)
+			if err != nil {
+				return nil, fmt.Errorf("%w: source %q not found", ErrInvalidParams, srcRel)
+			}
+			srcPrefix := srcAbs + string(filepath.Separator)
+			if srcInfo.IsDir() && strings.HasPrefix(dstAbs, srcPrefix) {
+				return nil, fmt.Errorf("%w: cannot copy directory %q into itself (%q)", ErrInvalidParams, srcRel, dstRel)
+			}
+			if _, statErr := s.fsys.Stat(dstAbs); statErr == nil {
+				return nil, fmt.Errorf("%w: destination %q already exists", ErrInvalidParams, dstRel)
+			}
+
+			// Collect sibling Java class names in source directory for package-crossing copies.
+			siblingJavaClasses := func(dirAbs string) []string {
+				var out []string
+				if entries, lErr := s.fsys.ListTree(dirAbs, 2000); lErr == nil {
+					for _, e := range entries {
+						if !e.IsDir && e.Depth == 0 && strings.ToLower(filepath.Ext(e.Name)) == ".java" {
+							out = append(out, strings.TrimSuffix(e.Name, filepath.Ext(e.Name)))
+						}
+					}
+				}
+				return out
+			}
+
+			copyOneFile := func(fromAbs, toAbs string, siblings []string) (bool, error) {
+				var data []byte
+				if content, ok := openDocs[filepath.Clean(fromAbs)]; ok {
+					data = []byte(content)
+				} else {
+					var rErr error
+					data, rErr = s.fsys.ReadFile(fromAbs, 16<<20)
+					if rErr != nil {
+						return false, rErr
+					}
+				}
+				adapted := false
+				if adaptJava && strings.ToLower(filepath.Ext(toAbs)) == ".java" {
+					next, edits := refactor.AdaptCopiedJavaFile(rootDir, fromAbs, toAbs, string(data), siblings)
+					if edits > 0 {
+						data = []byte(next)
+						adapted = true
+					}
+				}
+				if _, wErr := s.fsys.WriteFileAtomic(toAbs, data, "workspace.copyFile"); wErr != nil {
+					return false, wErr
+				}
+				return adapted, nil
+			}
+
+			var copiedFiles []string
+			adaptedCount := 0
+			if srcInfo.IsDir() {
+				if err := s.fsys.MkdirAll(dstAbs); err != nil {
+					return nil, err
+				}
+				tree, err := s.fsys.ListTree(srcAbs, 20000)
+				if err != nil {
+					return nil, err
+				}
+				for _, e := range tree {
+					relSub := filepath.FromSlash(e.RelPath)
+					target := filepath.Join(dstAbs, relSub)
+					if e.IsDir {
+						if err := s.fsys.MkdirAll(target); err != nil {
+							return nil, err
+						}
+						continue
+					}
+					adapted, cErr := copyOneFile(e.Path, target, siblingJavaClasses(filepath.Dir(e.Path)))
+					if cErr != nil {
+						return nil, cErr
+					}
+					if adapted {
+						adaptedCount++
+					}
+					if relOut, rErr := filepath.Rel(rootDir, target); rErr == nil {
+						copiedFiles = append(copiedFiles, filepath.ToSlash(relOut))
+					}
+				}
+			} else {
+				adapted, cErr := copyOneFile(srcAbs, dstAbs, siblingJavaClasses(filepath.Dir(srcAbs)))
+				if cErr != nil {
+					return nil, cErr
+				}
+				if adapted {
+					adaptedCount++
+				}
+				copiedFiles = append(copiedFiles, dstRel)
+			}
+
+			if copiedFiles == nil {
+				copiedFiles = []string{}
+			}
+			if rootDir != "" && s.stubIndex != nil {
+				_, _ = s.stubIndex.IndexWorkspace(s.fsys, rootDir, nil)
+			}
+
+			return map[string]any{
+				"sourcePath":       srcAbs,
+				"destPath":         dstAbs,
+				"sourceRelPath":    srcRel,
+				"destRelPath":      dstRel,
+				"isDir":            srcInfo.IsDir(),
+				"copiedFiles":      copiedFiles,
+				"adaptedJavaFiles": adaptedCount,
 			}, nil
 		},
 	})
@@ -726,4 +919,87 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}, nil
 		},
 	})
+}
+
+func isReferenceTrackedFile(path string) bool {
+	base := filepath.Base(path)
+	switch base {
+	case "pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pubspec.yaml":
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".java", ".dart", ".go":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) applyMoveFileReferenceUpdates(rootDir string, moved []refactor.MovedFile) ([]string, int) {
+	files := make(map[string]string)
+
+	// 1. Seed with currently open buffers (preserving unsaved edits).
+	s.mu.RLock()
+	openByPath := make(map[string]doc.BufferSnapshot, len(s.docs))
+	for _, snap := range s.docs {
+		clean := filepath.Clean(snap.Path)
+		if isReferenceTrackedFile(clean) {
+			files[clean] = snap.Rope.String()
+			openByPath[clean] = snap
+		}
+	}
+	s.mu.RUnlock()
+
+	// 2. Load remaining relevant workspace files from fsys.
+	if walked, err := s.fsys.WalkFiles(rootDir, 20000); err == nil {
+		for _, f := range walked {
+			clean := filepath.Clean(f)
+			if !isReferenceTrackedFile(clean) {
+				continue
+			}
+			if _, ok := files[clean]; ok {
+				continue
+			}
+			if raw, rErr := s.fsys.ReadFile(clean, 2<<20); rErr == nil {
+				files[clean] = string(raw)
+			}
+		}
+	}
+
+	updates := refactor.PlanMoveFileReferences(rootDir, files, moved)
+	if len(updates) == 0 {
+		return nil, 0
+	}
+
+	updatedPaths := make([]string, 0, len(updates))
+	totalEdits := 0
+	var syncedSnaps []doc.BufferSnapshot
+
+	for _, u := range updates {
+		_, _ = s.fsys.WriteFileAtomic(u.Path, []byte(u.Content), "workspace.renameFile.refs")
+		updatedPaths = append(updatedPaths, u.Path)
+		totalEdits += u.EditCount
+
+		s.mu.Lock()
+		for id, cur := range s.docs {
+			if filepath.Clean(cur.Path) == u.Path {
+				if nextRope, err := text.NewRope(u.Content); err == nil {
+					after := cur.RebaseAfterEdit(nextRope, 0, cur.Rope.ByteLen(), nextRope.ByteLen())
+					after.Dirty = false
+					s.docs[id] = after
+					delete(s.lspEdits, id)
+					s.viewCache.Forget(id)
+					s.rebuildSyntaxTreeLocked(after)
+					syncedSnaps = append(syncedSnaps, after)
+				}
+				break
+			}
+		}
+		s.mu.Unlock()
+	}
+
+	for _, snap := range syncedSnaps {
+		s.syncDocToLSPImmediate(snap)
+	}
+	return updatedPaths, totalEdits
 }

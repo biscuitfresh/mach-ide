@@ -20,6 +20,7 @@ type LanguageID string
 const (
 	LangGo       LanguageID = "go"
 	LangDart     LanguageID = "dart"
+	LangJava     LanguageID = "java"
 	LangYAML     LanguageID = "yaml"
 	LangTOML     LanguageID = "toml"
 	LangJSON     LanguageID = "json"
@@ -36,6 +37,8 @@ func DetectLanguage(path string) LanguageID {
 		return LangGo
 	case ".dart":
 		return LangDart
+	case ".java":
+		return LangJava
 	case ".yaml", ".yml":
 		return LangYAML
 	case ".toml":
