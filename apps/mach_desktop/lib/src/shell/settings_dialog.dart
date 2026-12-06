@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
+import 'welcome_screen.dart';
 
 /// Typed Settings UI dialog (`Ctrl+Alt+S`) exposing all 12 `session.Preferences`
 /// fields via `prefs.get` / `prefs.set` with instant live application.
@@ -158,7 +159,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
@@ -206,11 +207,22 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
       ),
       content: SizedBox(
         width: 560,
-        height: 440,
+        height: 460,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              const MachBrandBanner(
+                key: Key('mach_settings_brand_header'),
+                title: 'Mach',
+                version: kMachVersion,
+                subtitle: 'Pure-Go Engine · 120 Hz Flutter Shell',
+                logoSize: 38,
+                fontSize: 19,
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                expand: true,
+              ),
+              const SizedBox(height: 8),
               _sectionHeader(tokens, 'APPEARANCE'),
               Row(
                 children: <Widget>[

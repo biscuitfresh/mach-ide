@@ -2,18 +2,295 @@ import 'package:flutter/material.dart';
 
 import '../theme/mach_tokens.dart';
 
-/// Current Mach IDE display version shown in the Welcome Screen and header.
+/// Current Mach IDE display version shown in the Welcome Screen, splash, and headers.
 const String kMachVersion = '0.2.0';
 
-/// Reusable Mach supersonic wing logo image with safe vector fallback.
-Widget buildMachLogo(MachTokens tokens, {double height = 24}) {
-  return Image.asset(
+/// Reusable Mach supersonic wing logo framed in an obsidian badge so the
+/// glowing emblem always stays crisp across light and dark themes.
+Widget buildMachLogo(
+  MachTokens tokens, {
+  double height = 24,
+  bool framed = true,
+}) {
+  final double pad = framed ? (height * 0.14).clamp(2.5, 9.0) : 0.0;
+  final double innerSize = (height - pad * 2).clamp(10.0, height);
+  final Widget mark = Image.asset(
     'assets/logo.png',
-    height: height,
+    width: innerSize,
+    height: innerSize,
     fit: BoxFit.contain,
-    filterQuality: FilterQuality.medium,
-    errorBuilder: (_, _, _) => Icon(Icons.bolt, size: height, color: tokens.accent),
+    filterQuality: FilterQuality.high,
+    errorBuilder: (_, _, _) => Icon(
+      Icons.bolt,
+      size: innerSize,
+      color: framed ? tokens.brandTileAccent : tokens.accent,
+    ),
   );
+  if (!framed) return mark;
+  final double radius = (height * 0.25).clamp(5.0, 14.0);
+  return Container(
+    width: height,
+    height: height,
+    padding: EdgeInsets.all(pad),
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[tokens.brandTileBg, tokens.brandTileBgEnd],
+      ),
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: tokens.brandTileBorder),
+      boxShadow: <BoxShadow>[
+        BoxShadow(
+          color: tokens.brandTileBg.withValues(alpha: 0.28),
+          blurRadius: (height * 0.22).clamp(3.0, 12.0),
+          offset: const Offset(0, 1.5),
+        ),
+      ],
+    ),
+    child: Center(child: mark),
+  );
+}
+
+/// Canonical Mach brand lockup: `<Logo> Mach v0.2.0` with optional subtitle.
+///
+/// Renders cleanly on both light/dark themed surfaces (`onDarkSurface: false`)
+/// and dedicated obsidian hero cards (`onDarkSurface: true`).
+class MachBrandLockup extends StatelessWidget {
+  const MachBrandLockup({
+    super.key,
+    this.title = 'Mach',
+    this.version = kMachVersion,
+    this.subtitle,
+    this.logoSize = 36,
+    this.fontSize = 20,
+    this.showVersion = true,
+    this.showDivider = false,
+    this.onDarkSurface = false,
+    this.framedLogo = true,
+    this.logoGlow = false,
+    this.mainAxisSize = MainAxisSize.min,
+  });
+
+  final String title;
+  final String version;
+  final String? subtitle;
+  final double logoSize;
+  final double fontSize;
+  final bool showVersion;
+  final bool showDivider;
+  final bool onDarkSurface;
+  final bool framedLogo;
+  final bool logoGlow;
+  final MainAxisSize mainAxisSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final MachTokens tokens = MachTokens.of(context);
+    final Color titleColor = onDarkSurface ? tokens.brandTileText : tokens.textPrimary;
+    final Color subtitleColor = onDarkSurface ? tokens.brandTileMuted : tokens.textSecondary;
+    final Color dividerColor = onDarkSurface
+        ? tokens.brandTileBorder
+        : tokens.borderSubtle;
+    final Color pillBg = onDarkSurface
+        ? tokens.brandTileAccent.withValues(alpha: 0.14)
+        : tokens.accent.withValues(alpha: 0.12);
+    final Color pillBorder = onDarkSurface
+        ? tokens.brandTileAccent.withValues(alpha: 0.45)
+        : tokens.accent.withValues(alpha: 0.40);
+    final Color pillText = onDarkSurface ? tokens.brandTileAccent : tokens.accent;
+    final double gap = showDivider
+        ? (logoSize * 0.28).clamp(7.0, 14.0)
+        : (logoSize * 0.34).clamp(10.0, 22.0);
+    final double dividerHeight = (logoSize * 0.72).clamp(14.0, 44.0);
+    final double versionFontSize = (fontSize * 0.52).clamp(10.0, 13.0);
+
+    Widget logoWidget = buildMachLogo(tokens, height: logoSize, framed: framedLogo);
+    if (logoGlow) {
+      logoWidget = Container(
+        width: logoSize * 1.18,
+        height: logoSize * 1.18,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(
+            colors: <Color>[
+              tokens.brandTileAccent.withValues(alpha: 0.20),
+              tokens.brandTileAccent.withValues(alpha: 0.05),
+              tokens.brandTileBg.withValues(alpha: 0.0),
+            ],
+            stops: const <double>[0.0, 0.55, 1.0],
+          ),
+        ),
+        child: Center(child: logoWidget),
+      );
+    }
+
+    return Row(
+      mainAxisSize: mainAxisSize,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        logoWidget,
+        SizedBox(width: gap),
+        if (showDivider) ...<Widget>[
+          Container(
+            width: 1,
+            height: dividerHeight,
+            color: dividerColor,
+          ),
+          SizedBox(width: gap),
+        ],
+        Flexible(
+          fit: mainAxisSize == MainAxisSize.max ? FlexFit.tight : FlexFit.loose,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Wrap(
+                spacing: 9,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: titleColor,
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.45,
+                      height: 1.12,
+                    ),
+                  ),
+                  if (showVersion)
+                    Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: (versionFontSize * 0.65).clamp(5.0, 9.0),
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: pillBg,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: pillBorder),
+                      ),
+                      child: Text(
+                        'v$version',
+                        style: TextStyle(
+                          color: pillText,
+                          fontFamily: kMachCodeFontFamily,
+                          fontSize: versionFontSize,
+                          fontWeight: FontWeight.w600,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Text(
+                  subtitle!,
+                  style: TextStyle(
+                    color: subtitleColor,
+                    fontSize: (fontSize * 0.50).clamp(11.5, 13.5),
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Sleek always-dark obsidian brand card housing `<Logo> Mach v0.2.0`
+/// for high-impact surfaces (Settings header, Empty Editor state, Startup Splash).
+class MachBrandBanner extends StatelessWidget {
+  const MachBrandBanner({
+    super.key,
+    this.title = 'Mach',
+    this.version = kMachVersion,
+    this.subtitle,
+    this.logoSize = 40,
+    this.fontSize = 20,
+    this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+    this.expand = false,
+    this.trailing,
+  });
+
+  final String title;
+  final String version;
+  final String? subtitle;
+  final double logoSize;
+  final double fontSize;
+  final EdgeInsetsGeometry padding;
+  final bool expand;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final MachTokens tokens = MachTokens.of(context);
+    final bool fillWidth = expand || trailing != null;
+    final double radius = tokens.cornerRadius + 4;
+    return Container(
+      width: fillWidth ? double.infinity : null,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[tokens.brandTileBg, tokens.brandTileBgEnd],
+        ),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: tokens.brandTileBorder),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: tokens.brandTileBg.withValues(alpha: 0.45),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius - 1),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[
+              tokens.brandTileText.withValues(alpha: 0.05),
+              tokens.brandTileBg.withValues(alpha: 0.0),
+            ],
+            stops: const <double>[0.0, 0.35],
+          ),
+        ),
+        child: Row(
+          mainAxisSize: fillWidth ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Flexible(
+              fit: fillWidth ? FlexFit.tight : FlexFit.loose,
+              child: MachBrandLockup(
+                title: title,
+                version: version,
+                subtitle: subtitle,
+                logoSize: logoSize,
+                fontSize: fontSize,
+                onDarkSurface: true,
+                framedLogo: false,
+                logoGlow: true,
+                mainAxisSize: fillWidth ? MainAxisSize.max : MainAxisSize.min,
+              ),
+            ),
+            if (trailing != null) ...<Widget>[
+              const SizedBox(width: 12),
+              trailing!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// JetBrains-inspired first-time installer & project hub Welcome Screen.
@@ -92,60 +369,12 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    buildMachLogo(tokens, height: 28),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 2,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: <Widget>[
-                              Text(
-                                'Mach',
-                                style: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: tokens.accent.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(
-                                    color: tokens.accent.withValues(alpha: 0.45),
-                                  ),
-                                ),
-                                child: Text(
-                                  'v${widget.version}',
-                                  style: TextStyle(
-                                    color: tokens.accent,
-                                    fontFamily: 'monospace',
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            'Go & Flutter IDE',
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                MachBrandLockup(
+                  version: widget.version,
+                  subtitle: 'Go & Flutter IDE',
+                  logoSize: 32,
+                  fontSize: 15,
+                  mainAxisSize: MainAxisSize.max,
                 ),
                 const SizedBox(height: 22),
                 _navItem(
@@ -285,54 +514,15 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            buildMachLogo(tokens, height: 42),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Text(
-                        'Welcome to Mach',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: tokens.panelBg,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: tokens.borderSubtle),
-                        ),
-                        child: Text(
-                          'v${widget.version}',
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Native Go & Flutter polyglot workspace with instant AST intelligence, 120 Hz canvas, and built-in Git 3-way merge.',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        MachBrandBanner(
+          title: 'Welcome to Mach',
+          version: widget.version,
+          subtitle:
+              'Native Go & Flutter workspace with instant AST intelligence, 120 Hz canvas, and built-in Git 3-way merge.',
+          logoSize: 52,
+          fontSize: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+          expand: true,
         ),
         const SizedBox(height: 22),
 
@@ -561,7 +751,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: tokens.textSecondary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 11,
                       ),
                     ),
@@ -698,7 +888,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
               '${(widget.zoom * 100).round()}%',
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
@@ -771,7 +961,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                           shortcuts[i].$1,
                           style: TextStyle(
                             color: tokens.accent,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),

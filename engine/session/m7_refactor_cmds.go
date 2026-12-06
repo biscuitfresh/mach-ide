@@ -394,6 +394,7 @@ func registerM7RefactorCommands(reg *CommandRegistry) {
 			if err := decodeStrict(raw, &empty); err != nil {
 				return nil, err
 			}
+			s.fallbackDiags.flushAll()
 			s.mu.RLock()
 			var problems []ProblemEntry
 			errCount, warnCount := 0, 0

@@ -2,6 +2,7 @@ package editorview
 
 import (
 	"sync"
+	"time"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/langflutter"
@@ -12,6 +13,9 @@ import (
 
 // maxCacheDocs bounds how many documents a Cache remembers.
 const maxCacheDocs = 64
+
+// gutterRefreshDelay coalesces background gutter re-inspections while typing.
+const gutterRefreshDelay = 200 * time.Millisecond
 
 // Cache memoizes per-document viewport inputs that are expensive to derive
 // from a whole buffer but do not change while the buffer does not:
@@ -27,17 +31,36 @@ const maxCacheDocs = 64
 // entries by the immutable *syntax.Tree. A nil *Cache disables caching.
 // A Cache is safe for concurrent use.
 type Cache struct {
-	mu      sync.Mutex
-	gutters map[doc.DocID]gutterCacheEntry
-	folds   map[doc.DocID]foldCacheEntry
+	mu            sync.Mutex
+	gutters       map[doc.DocID]gutterCacheEntry
+	folds         map[doc.DocID]foldCacheEntry
+	pendingGutter map[doc.DocID]doc.BufferSnapshot
+	gutterTimer   *time.Timer
+	closed        bool
 }
 
 // NewCache returns an empty Cache.
 func NewCache() *Cache {
 	return &Cache{
-		gutters: make(map[doc.DocID]gutterCacheEntry),
-		folds:   make(map[doc.DocID]foldCacheEntry),
+		gutters:       make(map[doc.DocID]gutterCacheEntry),
+		folds:         make(map[doc.DocID]foldCacheEntry),
+		pendingGutter: make(map[doc.DocID]doc.BufferSnapshot),
 	}
+}
+
+// Close stops any pending background gutter refresh timers cleanly.
+func (c *Cache) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	if c.gutterTimer != nil {
+		c.gutterTimer.Stop()
+		c.gutterTimer = nil
+	}
+	clear(c.pendingGutter)
+	c.mu.Unlock()
 }
 
 // Forget drops everything cached for id (call when a document closes).
@@ -48,6 +71,7 @@ func (c *Cache) Forget(id doc.DocID) {
 	c.mu.Lock()
 	delete(c.gutters, id)
 	delete(c.folds, id)
+	delete(c.pendingGutter, id)
 	c.mu.Unlock()
 }
 
@@ -67,17 +91,43 @@ type foldCacheEntry struct {
 type foldCandidate struct{ start, end uint32 }
 
 func (c *Cache) gutterFor(snap doc.BufferSnapshot) map[int]gutterEntry {
+	return c.gutterForMode(snap, false)
+}
+
+func (c *Cache) gutterForMode(snap doc.BufferSnapshot, allowStale bool) map[int]gutterEntry {
 	if c == nil {
 		return buildGutterTargets(snap)
 	}
 	c.mu.Lock()
 	e, ok := c.gutters[snap.ID]
-	c.mu.Unlock()
 	if ok && e.rope.SameAs(snap.Rope) && e.path == snap.Path && e.lang == snap.Language {
+		c.mu.Unlock()
 		return e.targets
 	}
+	if allowStale && ok && e.path == snap.Path && e.lang == snap.Language && !c.closed {
+		c.pendingGutter[snap.ID] = snap
+		if c.gutterTimer == nil {
+			c.gutterTimer = time.AfterFunc(gutterRefreshDelay, c.flushPendingGutters)
+		} else {
+			c.gutterTimer.Reset(gutterRefreshDelay)
+		}
+		targets := e.targets
+		c.mu.Unlock()
+		return targets
+	}
+	c.mu.Unlock()
+
 	targets := buildGutterTargets(snap)
+	c.storeGutter(snap, targets)
+	return targets
+}
+
+func (c *Cache) storeGutter(snap doc.BufferSnapshot, targets map[int]gutterEntry) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	if _, exists := c.gutters[snap.ID]; !exists && len(c.gutters) >= maxCacheDocs {
 		for k := range c.gutters { // evict an arbitrary entry to stay bounded
 			delete(c.gutters, k)
@@ -85,8 +135,36 @@ func (c *Cache) gutterFor(snap doc.BufferSnapshot) map[int]gutterEntry {
 		}
 	}
 	c.gutters[snap.ID] = gutterCacheEntry{rope: snap.Rope, path: snap.Path, lang: snap.Language, targets: targets}
+}
+
+func (c *Cache) flushPendingGutters() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	batch := c.pendingGutter
+	c.pendingGutter = make(map[doc.DocID]doc.BufferSnapshot)
+	c.gutterTimer = nil
 	c.mu.Unlock()
-	return targets
+
+	for _, snap := range batch {
+		targets := buildGutterTargets(snap)
+		c.mu.Lock()
+		// Only publish if no newer edit queued a newer snapshot for this doc.
+		if !c.closed {
+			if _, superseded := c.pendingGutter[snap.ID]; !superseded {
+				if _, exists := c.gutters[snap.ID]; !exists && len(c.gutters) >= maxCacheDocs {
+					for k := range c.gutters {
+						delete(c.gutters, k)
+						break
+					}
+				}
+				c.gutters[snap.ID] = gutterCacheEntry{rope: snap.Rope, path: snap.Path, lang: snap.Language, targets: targets}
+			}
+		}
+		c.mu.Unlock()
+	}
 }
 
 func (c *Cache) foldCandidatesFor(id doc.DocID, tree *syntax.Tree) []foldCandidate {

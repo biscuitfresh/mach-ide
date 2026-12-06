@@ -259,7 +259,7 @@ class _FileStructureDialogState extends State<FileStructureDialog> {
                                         _glyph(sym.kind),
                                         style: TextStyle(
                                           color: tokens.accent,
-                                          fontFamily: 'monospace',
+                                          fontFamily: kMachCodeFontFamily,
                                           fontSize: 10,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -273,7 +273,7 @@ class _FileStructureDialogState extends State<FileStructureDialog> {
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: tokens.textPrimary,
-                                          fontFamily: 'monospace',
+                                          fontFamily: kMachCodeFontFamily,
                                           fontSize: 12,
                                         ),
                                       ),
@@ -283,7 +283,7 @@ class _FileStructureDialogState extends State<FileStructureDialog> {
                                       ':${sym.line1}',
                                       style: TextStyle(
                                         color: tokens.textSecondary,
-                                        fontFamily: 'monospace',
+                                        fontFamily: kMachCodeFontFamily,
                                         fontSize: 11,
                                       ),
                                     ),
@@ -381,7 +381,7 @@ class _GoToLineDialogState extends State<GoToLineDialog> {
               autofocus: true,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 13,
               ),
               decoration: InputDecoration(
@@ -537,7 +537,7 @@ class _RenameSymbolDialogState extends State<RenameSymbolDialog> {
               autofocus: true,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 13,
               ),
               decoration: InputDecoration(

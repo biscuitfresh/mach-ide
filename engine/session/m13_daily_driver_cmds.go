@@ -327,6 +327,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			delete(s.docs, id)
 			delete(s.selectionStack, id)
 			s.viewCache.Forget(id)
+			s.fallbackDiags.clear(id)
 			if tree, tok := s.syntaxTrees[id]; tok && tree != nil {
 				tree.Close()
 				delete(s.syntaxTrees, id)
@@ -508,6 +509,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				delete(s.docs, m.oldID)
 				delete(s.lspEdits, m.oldID)
 				s.viewCache.Forget(m.oldID)
+				s.fallbackDiags.clear(m.oldID)
 				if tree, ok := s.syntaxTrees[m.oldID]; ok {
 					delete(s.syntaxTrees, m.oldID)
 					if tree != nil {
@@ -566,6 +568,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 					delete(s.docs, id)
 					delete(s.selectionStack, id)
 					s.viewCache.Forget(id)
+					s.fallbackDiags.clear(id)
 					if tree, ok := s.syntaxTrees[id]; ok {
 						if tree != nil {
 							tree.Close()

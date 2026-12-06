@@ -192,7 +192,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                       banner,
                       style: TextStyle(
                         color: tokens.textSecondary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 11,
                       ),
                     ),
@@ -210,7 +210,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           dirLabel,
                           style: TextStyle(
                             color: tokens.accent,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -219,7 +219,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           ' \$ ',
                           style: TextStyle(
                             color: widget.running ? tokens.runGreen : tokens.errorRed,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
@@ -230,7 +230,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                             focusNode: widget.inputFocusNode,
                             style: TextStyle(
                               color: tokens.textPrimary,
-                              fontFamily: 'monospace',
+                              fontFamily: kMachCodeFontFamily,
                               fontSize: 12,
                               height: 1.35,
                             ),
@@ -275,7 +275,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           softWrap: true,
                           style: TextStyle(
                             color: lineColor,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                             height: 1.35,
                             fontWeight: isInputEcho ? FontWeight.w600 : FontWeight.w400,
@@ -299,7 +299,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                                       '↗ ${lk['path']}:${lk['line']}',
                                       style: TextStyle(
                                         color: tokens.accent,
-                                        fontFamily: 'monospace',
+                                        fontFamily: kMachCodeFontFamily,
                                         fontSize: 11.5,
                                         decoration: TextDecoration.underline,
                                       ),

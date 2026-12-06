@@ -2417,6 +2417,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         final String parentDir = ((params['parentDir'] as String?) ?? '/projects').trim();
         final String name = ((params['name'] as String?) ?? '').trim();
         final String template = ((params['template'] as String?) ?? 'go-cli').trim();
+        final List<String> platforms = (params['platforms'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<String>()
+            .toList(growable: false);
         if (name.isEmpty) {
           throw Exception('project name is required');
         }
@@ -2433,6 +2436,11 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               ? "import 'package:flutter/material.dart';\n\nvoid main() => runApp(const App());\n"
               : 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from $name!")\n}\n';
         _previewDirs.clear();
+        for (final String plat in platforms) {
+          _previewDirs.add(
+            template == 'polyglot-fullstack' ? '$rootDir/frontend/$plat' : '$rootDir/$plat',
+          );
+        }
         _previewOpenDocs
           ..clear()
           ..add(entryAbs);
@@ -2447,6 +2455,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'entryFile': entryAbs,
           'entryRel': entryRel,
           'files': <String>[entryRel],
+          'flutterPlatforms': platforms,
+          'flutterCreateRan': platforms.isNotEmpty,
           'opened': true,
           'workspace': <String, dynamic>{
             'indexedSymbols': 2,
@@ -3071,6 +3081,57 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'savedCount': count,
           'savedIds': count > 0 ? <String>[_activePreviewDoc] : <String>[],
           'autoSaveEnabled': _previewAutoSave,
+        };
+      case 'editor.applyAndSnapshot':
+        final String innerCmd = ((params['command'] as String?) ?? '').trim();
+        if (innerCmd.isEmpty || innerCmd == 'editor.applyAndSnapshot') {
+          throw StateError('editor.applyAndSnapshot requires a valid non-recursive command');
+        }
+        final Map<String, dynamic> innerParams =
+            params['params'] is Map<String, dynamic>
+                ? Map<String, dynamic>.from(params['params'] as Map<String, dynamic>)
+                : <String, dynamic>{};
+        final dynamic innerRes = await dispatchCommand(innerCmd, innerParams);
+        String targetDocId = ((params['docId'] as String?) ?? '').trim();
+        if (targetDocId.isEmpty && innerRes is Map<String, dynamic>) {
+          targetDocId = ((innerRes['docId'] as String?) ?? '').trim();
+        }
+        int startLine = (params['startLine'] as num?)?.toInt() ?? 0;
+        final int maxLines = (params['maxLines'] as num?)?.toInt() ?? 120;
+        final int visibleLines = (params['visibleLines'] as num?)?.toInt() ?? 40;
+        final bool ensureCaret = params['ensureCaretVisible'] == true;
+        dynamic snapRaw = await dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{
+            'docId': targetDocId.isEmpty ? _activePreviewDoc : targetDocId,
+            'startLine': startLine,
+            'maxLines': maxLines,
+          },
+        );
+        if (ensureCaret && snapRaw is Map<String, dynamic>) {
+          final int active = (snapRaw['activeLine'] as num?)?.toInt() ?? 0;
+          final int total = (snapRaw['totalLines'] as num?)?.toInt() ?? 1;
+          int adjusted = startLine;
+          if (active < startLine) {
+            adjusted = math.max(0, active - 2);
+          } else if (active >= startLine + math.max(1, visibleLines - 2)) {
+            adjusted = math.max(0, active - visibleLines + 4);
+          }
+          adjusted = adjusted.clamp(0, math.max(0, total - 1));
+          if (adjusted != startLine) {
+            snapRaw = await dispatchCommand(
+              'editor.displaySnapshot',
+              <String, dynamic>{
+                'docId': targetDocId.isEmpty ? _activePreviewDoc : targetDocId,
+                'startLine': adjusted,
+                'maxLines': maxLines,
+              },
+            );
+          }
+        }
+        return <String, dynamic>{
+          'result': innerRes,
+          'snapshot': snapRaw,
         };
       case 'editor.displaySnapshot':
         final String reqDoc = (params['docId'] as String?) ?? '';

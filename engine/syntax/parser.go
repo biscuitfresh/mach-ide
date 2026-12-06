@@ -30,9 +30,11 @@ type EditInput struct {
 }
 
 type cachedGrammar struct {
-	entry   *grammars.LangEntry
-	lang    *gotreesitter.Language
-	parsers sync.Pool
+	entry     *grammars.LangEntry
+	lang      *gotreesitter.Language
+	parsers   sync.Pool
+	kindNames []string
+	kindInfos []kindInfo
 }
 
 var (
@@ -93,9 +95,15 @@ func loadGrammar(lang doc.LanguageID) (*cachedGrammar, error) {
 		return nil, fmt.Errorf("%w: grammar %q failed to initialize", ErrUnsupportedLanguage, gName)
 	}
 
+	baseKinds := make([]string, len(gtsLang.SymbolNames)+1)
+	copy(baseKinds, gtsLang.SymbolNames)
+	baseKinds[len(gtsLang.SymbolNames)] = "ERROR"
+
 	cg = &cachedGrammar{
-		entry: entry,
-		lang:  gtsLang,
+		entry:     entry,
+		lang:      gtsLang,
+		kindNames: baseKinds,
+		kindInfos: buildKindInfos(baseKinds),
 	}
 	cg.parsers.New = func() any {
 		return gotreesitter.NewParser(gtsLang)
@@ -125,7 +133,7 @@ func Parse(lang doc.LanguageID, src []byte) (*Tree, error) {
 	}
 	defer raw.Release()
 
-	return flattenTree(lang, cg.lang, raw), nil
+	return flattenTree(lang, cg, raw, 256), nil
 }
 
 // IncrementalTree maintains a gotreesitter parser + previous tree for O(edit)
@@ -137,21 +145,31 @@ type IncrementalTree struct {
 	parser  *gotreesitter.Parser
 	rawTree *gotreesitter.Tree
 	arena   *Tree
+	srcBuf  []byte
 	closed  bool
 }
 
 // NewIncremental parses initial src and prepares an incremental CST session.
 func NewIncremental(lang doc.LanguageID, src []byte) (*IncrementalTree, error) {
+	return NewIncrementalWith(lang, func(dst []byte) []byte {
+		return append(dst, src...)
+	})
+}
+
+// NewIncrementalWith fills an internal scratch buffer via appendSrc, parses it,
+// and prepares an incremental CST session without forcing a Rope->string->[]byte copy.
+func NewIncrementalWith(lang doc.LanguageID, appendSrc func([]byte) []byte) (*IncrementalTree, error) {
 	cg, err := loadGrammar(lang)
 	if err != nil {
 		return nil, err
 	}
+	srcBuf := appendSrc(nil)
 	p := gotreesitter.NewParser(cg.lang)
 	var raw *gotreesitter.Tree
 	if cg.entry.TokenSourceFactory != nil {
-		raw, err = p.ParseWithTokenSource(src, cg.entry.TokenSourceFactory(src, cg.lang))
+		raw, err = p.ParseWithTokenSource(srcBuf, cg.entry.TokenSourceFactory(srcBuf, cg.lang))
 	} else {
-		raw, err = p.Parse(src)
+		raw, err = p.Parse(srcBuf)
 	}
 	if err != nil {
 		return nil, err
@@ -161,7 +179,8 @@ func NewIncremental(lang doc.LanguageID, src []byte) (*IncrementalTree, error) {
 		cg:      cg,
 		parser:  p,
 		rawTree: raw,
-		arena:   flattenTree(lang, cg.lang, raw),
+		arena:   flattenTree(lang, cg, raw, 256),
+		srcBuf:  srcBuf,
 	}, nil
 }
 
@@ -178,12 +197,31 @@ func (it *IncrementalTree) Snapshot() *Tree {
 // ApplyEdit updates the syntax tree incrementally using gotreesitter.InputEdit
 // and projects a fresh immutable noscan Tree arena.
 func (it *IncrementalTree) ApplyEdit(newSrc []byte, edit EditInput) (*Tree, error) {
+	return it.applyEditBytes(newSrc, edit)
+}
+
+// ApplyEditWith fills the IncrementalTree's reusable byte buffer via appendSrc
+// and performs an incremental re-parse without per-edit full-file string/[]byte allocations.
+func (it *IncrementalTree) ApplyEditWith(appendSrc func([]byte) []byte, edit EditInput) (*Tree, error) {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	if it.closed || it.rawTree == nil {
 		return nil, ErrTreeClosed
 	}
+	it.srcBuf = appendSrc(it.srcBuf[:0])
+	return it.applyEditLocked(it.srcBuf, edit)
+}
 
+func (it *IncrementalTree) applyEditBytes(newSrc []byte, edit EditInput) (*Tree, error) {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.closed || it.rawTree == nil {
+		return nil, ErrTreeClosed
+	}
+	return it.applyEditLocked(newSrc, edit)
+}
+
+func (it *IncrementalTree) applyEditLocked(newSrc []byte, edit EditInput) (*Tree, error) {
 	it.rawTree.Edit(gotreesitter.InputEdit{
 		StartByte:   edit.StartByte,
 		OldEndByte:  edit.OldEndByte,
@@ -210,7 +248,11 @@ func (it *IncrementalTree) ApplyEdit(newSrc []byte, edit EditInput) (*Tree, erro
 	it.rawTree = next
 	old.Release()
 
-	it.arena = flattenTree(it.lang, it.cg.lang, next)
+	prevCap := 256
+	if it.arena != nil && len(it.arena.Nodes) > prevCap {
+		prevCap = len(it.arena.Nodes) + 16
+	}
+	it.arena = flattenTree(it.lang, it.cg, next, prevCap)
 	return it.arena, nil
 }
 
@@ -225,35 +267,65 @@ func (it *IncrementalTree) Close() {
 		it.rawTree.Release()
 		it.rawTree = nil
 	}
+	it.srcBuf = nil
 	it.closed = true
 }
 
-func flattenTree(lang doc.LanguageID, gtsLang *gotreesitter.Language, raw *gotreesitter.Tree) *Tree {
+func flattenTree(lang doc.LanguageID, cg *cachedGrammar, raw *gotreesitter.Tree, capHint int) *Tree {
 	root := raw.RootNode()
 	if root == nil {
 		return &Tree{Language: lang}
 	}
 
-	kindMap := make(map[string]uint16, 64)
-	kindNames := make([]string, 0, 64)
-	internKind := func(name string) uint16 {
-		if id, ok := kindMap[name]; ok {
-			return id
+	gtsLang := cg.lang
+	kindNames := cg.kindNames
+	kindInfos := cg.kindInfos
+	var extraKinds map[string]uint16
+	copiedKinds := false
+
+	resolveKind := func(gn *gotreesitter.Node) uint16 {
+		name := gn.Type(gtsLang)
+		sym := int(gn.Symbol())
+		if sym >= 0 && sym < len(cg.kindNames) && cg.kindNames[sym] == name {
+			return uint16(sym)
+		}
+		if name == "ERROR" {
+			return uint16(len(cg.kindNames) - 1)
+		}
+		if extraKinds != nil {
+			if id, ok := extraKinds[name]; ok {
+				return id
+			}
+		} else {
+			extraKinds = make(map[string]uint16, 4)
+		}
+		if !copiedKinds {
+			kindNames = append([]string(nil), cg.kindNames...)
+			kindInfos = append([]kindInfo(nil), cg.kindInfos...)
+			copiedKinds = true
 		}
 		id := uint16(len(kindNames))
 		kindNames = append(kindNames, name)
-		kindMap[name] = id
+		var ki kindInfo
+		ki.atomic, ki.isAtomic = classifyAtomicNode(name)
+		ki.leaf, ki.identLike = classifyNamedKind(name)
+		kindInfos = append(kindInfos, ki)
+		extraKinds[name] = id
 		return id
 	}
 
+	if capHint < 256 {
+		capHint = 256
+	}
 	// Nodes[0] is sentinel so NodeID(0) denotes "no node".
-	nodes := make([]Node, 1, 256)
+	nodes := make([]Node, 1, capHint)
+	var bigKids map[NodeID][]NodeID
 
 	var visit func(gn *gotreesitter.Node, parent NodeID) NodeID
 	visit = func(gn *gotreesitter.Node, parent NodeID) NodeID {
 		id := NodeID(len(nodes))
 		nodes = append(nodes, Node{
-			KindID:    internKind(gn.Type(gtsLang)),
+			KindID:    resolveKind(gn),
 			Named:     gn.IsNamed(),
 			HasError:  gn.HasError(),
 			StartByte: gn.StartByte(),
@@ -262,6 +334,10 @@ func flattenTree(lang doc.LanguageID, gtsLang *gotreesitter.Language, raw *gotre
 		})
 
 		cc := gn.ChildCount()
+		var kids []NodeID
+		if cc > wideParentChildren {
+			kids = make([]NodeID, 0, cc)
+		}
 		var prevChild NodeID
 		for i := 0; i < cc; i++ {
 			ch := gn.Child(i)
@@ -269,6 +345,9 @@ func flattenTree(lang doc.LanguageID, gtsLang *gotreesitter.Language, raw *gotre
 				continue
 			}
 			cid := visit(ch, id)
+			if kids != nil {
+				kids = append(kids, cid)
+			}
 			if prevChild == 0 {
 				nodes[id].FirstChild = cid
 			} else {
@@ -276,13 +355,22 @@ func flattenTree(lang doc.LanguageID, gtsLang *gotreesitter.Language, raw *gotre
 			}
 			prevChild = cid
 		}
+		if len(kids) > wideParentChildren {
+			if bigKids == nil {
+				bigKids = make(map[NodeID][]NodeID, 4)
+			}
+			bigKids[id] = kids
+		}
 		return id
 	}
 
 	visit(root, 0)
 	return &Tree{
-		Language:  lang,
-		KindNames: kindNames,
-		Nodes:     nodes,
+		Language:    lang,
+		KindNames:   kindNames,
+		Nodes:       nodes,
+		tablesReady: true,
+		kinds:       kindInfos,
+		bigKids:     bigKids,
 	}
 }

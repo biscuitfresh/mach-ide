@@ -55,6 +55,7 @@ class MachApp extends StatefulWidget {
     this.workspaceDir,
     this.fallbackWorkspaceDir,
     this.showWelcomeIfEmpty = false,
+    this.showStartupSplash,
     this.uiBridge,
     this.initialZoom = 1.0,
   });
@@ -64,6 +65,7 @@ class MachApp extends StatefulWidget {
   final String? workspaceDir;
   final String? fallbackWorkspaceDir;
   final bool showWelcomeIfEmpty;
+  final bool? showStartupSplash;
   final UiControlBridge? uiBridge;
   final double initialZoom;
 
@@ -219,6 +221,7 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           workspaceDir: widget.workspaceDir,
           fallbackWorkspaceDir: widget.fallbackWorkspaceDir,
           showWelcomeIfEmpty: widget.showWelcomeIfEmpty,
+          showStartupSplash: widget.showStartupSplash,
           onCycleTheme: _cycleTheme,
           onSetTheme: setTheme,
           zoom: _zoom,

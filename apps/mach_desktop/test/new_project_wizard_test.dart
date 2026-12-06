@@ -111,4 +111,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/ide'));
   });
+
+  testWidgets('New Project wizard shows Flutter platform checkboxes and sends selected platforms',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+
+    await tester.pumpWidget(MachApp(client: client, initialZoom: 1.0));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('New Project… (Ctrl+Shift+N)'));
+    await tester.pumpAndSettle();
+
+    // Go Application hides Flutter Target Platforms.
+    expect(find.text('Flutter Target Platforms'), findsNothing);
+
+    // Selecting Flutter App reveals all 6 platform checkboxes + presets.
+    await tester.tap(find.text('Flutter App'));
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter Target Platforms'), findsOneWidget);
+    expect(find.byKey(const Key('mach_flutter_platform_linux')), findsOneWidget);
+    expect(find.byKey(const Key('mach_flutter_platform_android')), findsOneWidget);
+    expect(find.byKey(const Key('mach_flutter_platform_web')), findsOneWidget);
+
+    // Tap Desktop preset (linux, macos, windows) and add web.
+    await tester.tap(find.text('Desktop'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_flutter_platform_web')));
+    await tester.pumpAndSettle();
+    expect(find.text('linux/'), findsOneWidget);
+    expect(find.text('web/'), findsOneWidget);
+    expect(find.text('android/'), findsNothing);
+
+    await tester.enterText(find.byKey(const Key('mach_new_project_name')), 'flutter_desk');
+    await tester.enterText(find.byKey(const Key('mach_new_project_location')), '/projects');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('mach_new_project_create_btn')));
+    await tester.pumpAndSettle();
+
+    expect(client.lastCommandParams['workspace.createProject']?['template'], equals('flutter-app'));
+    expect(
+      client.lastCommandParams['workspace.createProject']?['platforms'],
+      equals(<String>['linux', 'macos', 'windows', 'web']),
+    );
+  });
 }

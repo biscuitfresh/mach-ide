@@ -159,5 +159,31 @@ func benchSnapshots(b *testing.B, cache *Cache) {
 	}
 }
 
+func TestCacheStaleGutterWhileTypingAndAsyncRefresh(t *testing.T) {
+	c := NewCache()
+	defer c.Close()
+
+	snap1, _ := goSnap(t, "d", "package main\n\nfunc main() {}\n", 1)
+	g1 := c.gutterForMode(snap1, false)
+	if g1[3].icon != GutterRunMain || len(g1) != 1 {
+		t.Fatalf("expected initial main gutter, got %+v", g1)
+	}
+
+	// Simulate a typing edit adding a Test function while AllowStaleGutter=true:
+	// returns cached entry immediately without blocking on go/ast.
+	snap2, _ := goSnap(t, "d", "package main\n\nfunc main() {}\nfunc TestFast(t *testing.T) {}\n", 2)
+	gStale := c.gutterForMode(snap2, true)
+	if gStale[3].icon != GutterRunMain {
+		t.Fatalf("expected stale cached gutter immediately, got %+v", gStale)
+	}
+
+	// Flushing pending gutters populates the updated TestFast gutter.
+	c.flushPendingGutters()
+	gFresh := c.gutterForMode(snap2, false)
+	if gFresh[4].icon != GutterRunTest {
+		t.Fatalf("expected refreshed TestFast gutter after flush, got %+v", gFresh)
+	}
+}
+
 func BenchmarkDisplaySnapshotUncached(b *testing.B) { benchSnapshots(b, nil) }
 func BenchmarkDisplaySnapshotCached(b *testing.B)   { benchSnapshots(b, NewCache()) }

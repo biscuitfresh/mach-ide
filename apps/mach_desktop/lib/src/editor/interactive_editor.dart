@@ -99,6 +99,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   double _scrollAccumPx = 0.0;
   bool _snapshotInFlight = false;
   int? _pendingStartLine;
+  EditorDisplaySnapshotDto? _cachedBufferSnapshot;
 
   // Multi-click (double-click word, triple-click line) tracking.
   DateTime _lastTapTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -131,6 +132,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       if (_suppressedDiagnosticLine != null) {
         setState(() => _suppressedDiagnosticLine = null);
       }
+      // Pull debounced fallback diagnostics & refreshed background gutter targets once typing pauses.
+      unawaited(_refreshSnapshot(ensureCaretVisible: false));
     });
   }
 
@@ -150,6 +153,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   void initState() {
     super.initState();
     _viewportStartLine = widget.snapshot.startLine;
+    _cachedBufferSnapshot = widget.snapshot;
     _focusNode = FocusNode(debugLabel: 'MachCodeEditorFocus')
       ..addListener(_handleFocusChange);
   }
@@ -159,13 +163,20 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.snapshot.docId != widget.snapshot.docId) {
       _viewportStartLine = widget.snapshot.startLine;
+      _cachedBufferSnapshot = widget.snapshot;
       _scrollAccumPx = 0.0;
       _clearDiagnosticGrace();
-    } else if (!_editRefreshInProgress &&
-        _suppressedDiagnosticLine != null &&
-        widget.snapshot.activeLine + 1 != _suppressedDiagnosticLine) {
-      // User navigated away from the line they were editing: reveal diagnostics right away.
-      _clearDiagnosticGrace();
+    } else {
+      if (oldWidget.snapshot.revision != widget.snapshot.revision ||
+          oldWidget.snapshot.totalLines != widget.snapshot.totalLines) {
+        _cachedBufferSnapshot = widget.snapshot;
+      }
+      if (!_editRefreshInProgress &&
+          _suppressedDiagnosticLine != null &&
+          widget.snapshot.activeLine + 1 != _suppressedDiagnosticLine) {
+        // User navigated away from the line they were editing: reveal diagnostics right away.
+        _clearDiagnosticGrace();
+      }
     }
   }
 
@@ -229,17 +240,90 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return math.max(0, total - math.max(1, _visibleLines ~/ 2));
   }
 
-  Future<void> _refreshSnapshot({int? startLine, bool ensureCaretVisible = false}) async {
-    final int clamped = (startLine ?? _viewportStartLine).clamp(0, _maxStartLine);
+  int _typingRequestLines() => (_visibleLines + 12).clamp(40, 200);
+
+  int _scrollRequestLines() => math.max(100, _visibleLines + 48).clamp(80, 500);
+
+  /// Slices [buf] locally when [targetStart] and the visible viewport are
+  /// completely covered by consecutive (unfolded) lines already in [buf].
+  /// Returns `null` when a daemon RPC is needed.
+  EditorDisplaySnapshotDto? _trySliceBufferedSnapshot(
+    EditorDisplaySnapshotDto buf,
+    int targetStart,
+  ) {
+    if (buf.docId != widget.snapshot.docId || buf.lines.isEmpty) return null;
+    final int offset = targetStart - buf.startLine;
+    if (offset < 0 || offset >= buf.lines.length) return null;
+    final int needed = math.min(_visibleLines, math.max(1, buf.totalLines - targetStart));
+    if (offset + needed > buf.lines.length) return null;
+    // Only slice locally when lines in the window are strictly contiguous
+    // logical lines (no collapsed fold skips).
+    final int firstLineNum = buf.lines[offset].lineNumber;
+    if (firstLineNum != targetStart + 1) return null;
+    for (int i = 1; i < needed; i++) {
+      if (buf.lines[offset + i].lineNumber != firstLineNum + i) {
+        return null;
+      }
+    }
+    return EditorDisplaySnapshotDto(
+      docId: buf.docId,
+      path: buf.path,
+      language: buf.language,
+      revision: buf.revision,
+      dirty: buf.dirty,
+      totalLines: buf.totalLines,
+      startLine: targetStart,
+      activeLine: buf.activeLine,
+      softWrapColumn: buf.softWrapColumn,
+      selections: buf.selections,
+      lines: buf.lines.sublist(offset),
+    );
+  }
+
+  void _scrollToLine(int target) {
+    final int clamped = target.clamp(0, _maxStartLine);
+    if (clamped == _viewportStartLine) return;
     _viewportStartLine = clamped;
 
+    final EditorDisplaySnapshotDto? buf = _cachedBufferSnapshot;
+    if (buf != null) {
+      final EditorDisplaySnapshotDto? sliced = _trySliceBufferedSnapshot(buf, clamped);
+      if (sliced != null) {
+        widget.onSnapshotUpdated(sliced);
+        // Seamlessly prefetch a fresh buffered window only when nearing either edge.
+        const int prefetchMargin = 16;
+        final int bufEnd = buf.startLine + buf.lines.length;
+        final bool nearTop = clamped - buf.startLine < prefetchMargin && buf.startLine > 0;
+        final bool nearBottom =
+            bufEnd - (clamped + _visibleLines) < prefetchMargin && bufEnd < buf.totalLines;
+        if (nearTop || nearBottom) {
+          final int fetchStart = math.max(0, clamped - 24);
+          unawaited(_refreshSnapshot(startLine: fetchStart, displayStartLine: clamped));
+        }
+        return;
+      }
+    }
+    final int fetchStart = math.max(0, clamped - 16);
+    unawaited(_refreshSnapshot(startLine: fetchStart, displayStartLine: clamped));
+  }
+
+  Future<void> _refreshSnapshot({
+    int? startLine,
+    int? displayStartLine,
+    bool ensureCaretVisible = false,
+    int? maxLinesOverride,
+  }) async {
+    final int clamped = (startLine ?? _viewportStartLine).clamp(0, _maxStartLine);
+    final int targetDisplay = (displayStartLine ?? clamped).clamp(0, _maxStartLine);
+    _viewportStartLine = targetDisplay;
+
     if (_snapshotInFlight) {
-      _pendingStartLine = clamped;
+      _pendingStartLine = targetDisplay;
       return;
     }
     _snapshotInFlight = true;
     try {
-      final int requestLines = math.max(120, _visibleLines + 20).clamp(80, 500);
+      final int requestLines = maxLinesOverride ?? _scrollRequestLines();
       final dynamic raw = await widget.client.dispatchCommand(
         'editor.displaySnapshot',
         <String, dynamic>{
@@ -250,6 +334,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       );
       if (raw is Map<String, dynamic> && mounted) {
         final EditorDisplaySnapshotDto next = EditorDisplaySnapshotDto.fromJson(raw);
+        _cachedBufferSnapshot = next;
         if (ensureCaretVisible) {
           final int vis = _visibleLines;
           final int active = next.activeLine;
@@ -266,7 +351,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
             return;
           }
         }
-        widget.onSnapshotUpdated(next);
+        if (targetDisplay != next.startLine) {
+          final EditorDisplaySnapshotDto? sliced = _trySliceBufferedSnapshot(next, targetDisplay);
+          widget.onSnapshotUpdated(sliced ?? next);
+        } else {
+          widget.onSnapshotUpdated(next);
+        }
       }
     } catch (err) {
       widget.onStatusMessage?.call('editor.displaySnapshot failed: $err');
@@ -274,8 +364,8 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _snapshotInFlight = false;
       final int? pending = _pendingStartLine;
       _pendingStartLine = null;
-      if (pending != null && mounted && pending != clamped) {
-        _refreshSnapshot(startLine: pending);
+      if (pending != null && mounted && pending != targetDisplay) {
+        _scrollToLine(pending);
       }
     }
   }
@@ -309,8 +399,31 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       _markTypingActivity();
     }
     try {
-      await widget.client.dispatchCommand(commandId, params);
-      await _refreshSnapshot(ensureCaretVisible: ensureCaretVisible);
+      final int reqLines = isTypingEdit ? _typingRequestLines() : _scrollRequestLines();
+      final dynamic combined = await widget.client.dispatchCommand(
+        'editor.applyAndSnapshot',
+        <String, dynamic>{
+          'command': commandId,
+          'params': params,
+          'docId': widget.snapshot.docId,
+          'startLine': _viewportStartLine.clamp(0, _maxStartLine),
+          'maxLines': reqLines,
+          'visibleLines': _visibleLines,
+          'ensureCaretVisible': ensureCaretVisible,
+          'allowStaleGutter': isTypingEdit,
+        },
+      );
+      if (combined is Map<String, dynamic> &&
+          combined['snapshot'] is Map<String, dynamic> &&
+          mounted) {
+        final EditorDisplaySnapshotDto next =
+            EditorDisplaySnapshotDto.fromJson(combined['snapshot'] as Map<String, dynamic>);
+        _cachedBufferSnapshot = next;
+        _viewportStartLine = next.startLine;
+        widget.onSnapshotUpdated(next);
+      } else {
+        await _refreshSnapshot(ensureCaretVisible: ensureCaretVisible);
+      }
       if (commandId == 'editor.newlineIndent') {
         // Move grace window to the newly created line so any error on the completed line appears.
         _markTypingActivity(explicitLine: widget.snapshot.activeLine + 1);
@@ -330,11 +443,31 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   Future<void> _saveActiveDocument() async {
     _clearDiagnosticGrace();
     try {
-      final dynamic res = await widget.client.dispatchCommand(
-        'doc.save',
-        <String, dynamic>{'docId': widget.snapshot.docId},
+      final dynamic combined = await widget.client.dispatchCommand(
+        'editor.applyAndSnapshot',
+        <String, dynamic>{
+          'command': 'doc.save',
+          'params': <String, dynamic>{'docId': widget.snapshot.docId},
+          'docId': widget.snapshot.docId,
+          'startLine': _viewportStartLine.clamp(0, _maxStartLine),
+          'maxLines': _scrollRequestLines(),
+          'visibleLines': _visibleLines,
+          'ensureCaretVisible': false,
+          'allowStaleGutter': false,
+        },
       );
-      await _refreshSnapshot(ensureCaretVisible: false);
+      final dynamic res = combined is Map<String, dynamic> ? combined['result'] : null;
+      if (combined is Map<String, dynamic> &&
+          combined['snapshot'] is Map<String, dynamic> &&
+          mounted) {
+        final EditorDisplaySnapshotDto next =
+            EditorDisplaySnapshotDto.fromJson(combined['snapshot'] as Map<String, dynamic>);
+        _cachedBufferSnapshot = next;
+        _viewportStartLine = next.startLine;
+        widget.onSnapshotUpdated(next);
+      } else {
+        await _refreshSnapshot(ensureCaretVisible: false);
+      }
       final bool formatted = res is Map<String, dynamic> && res['formatted'] == true;
       widget.onStatusMessage?.call(
         formatted ? 'Formatted & saved ${widget.snapshot.path}' : 'Saved ${widget.snapshot.path}',
@@ -347,11 +480,31 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   Future<void> _formatActiveDocument() async {
     _clearDiagnosticGrace();
     try {
-      final dynamic res = await widget.client.dispatchCommand(
-        'editor.format',
-        <String, dynamic>{'docId': widget.snapshot.docId},
+      final dynamic combined = await widget.client.dispatchCommand(
+        'editor.applyAndSnapshot',
+        <String, dynamic>{
+          'command': 'editor.format',
+          'params': <String, dynamic>{'docId': widget.snapshot.docId},
+          'docId': widget.snapshot.docId,
+          'startLine': _viewportStartLine.clamp(0, _maxStartLine),
+          'maxLines': _scrollRequestLines(),
+          'visibleLines': _visibleLines,
+          'ensureCaretVisible': false,
+          'allowStaleGutter': false,
+        },
       );
-      await _refreshSnapshot(ensureCaretVisible: false);
+      final dynamic res = combined is Map<String, dynamic> ? combined['result'] : null;
+      if (combined is Map<String, dynamic> &&
+          combined['snapshot'] is Map<String, dynamic> &&
+          mounted) {
+        final EditorDisplaySnapshotDto next =
+            EditorDisplaySnapshotDto.fromJson(combined['snapshot'] as Map<String, dynamic>);
+        _cachedBufferSnapshot = next;
+        _viewportStartLine = next.startLine;
+        widget.onSnapshotUpdated(next);
+      } else {
+        await _refreshSnapshot(ensureCaretVisible: false);
+      }
       final bool changed = res is Map<String, dynamic> && res['changed'] == true;
       widget.onStatusMessage?.call(
         changed ? 'Formatted ${widget.snapshot.path}' : '${widget.snapshot.path} already formatted',
@@ -1301,7 +1454,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     if (deltaLines != 0) {
       final int next = (_viewportStartLine + deltaLines).clamp(0, _maxStartLine);
       if (next != _viewportStartLine) {
-        _refreshSnapshot(startLine: next);
+        _scrollToLine(next);
       }
     }
   }
@@ -1357,7 +1510,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           final double frac = ((localY - thumbH / 2) / maxTravel).clamp(0.0, 1.0);
           final int target = (frac * _maxStartLine).round().clamp(0, _maxStartLine);
           if (target != _viewportStartLine) {
-            _refreshSnapshot(startLine: target);
+            _scrollToLine(target);
           }
         }
 
@@ -1444,18 +1597,20 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                   onPanUpdate: _handlePanUpdate,
                   onPanEnd: _handlePanEnd,
                   onPanCancel: _handlePanCancel,
-                  child: CodeCanvas(
-                    key: _canvasKey,
-                    snapshot: widget.snapshot,
-                    tokens: tokens,
-                    fontSize: widget.fontSize,
-                    tabSize: widget.tabSize,
-                    composingText: _composingText,
-                    hasFocus: _focusNode.hasFocus,
-                    hoveredGutter: _hoveredGutter,
-                    gutterPressed: _gutterPressed,
-                    gitLineChanges: widget.gitLineChanges,
-                    suppressedDiagnosticLine: _suppressedDiagnosticLine,
+                  child: RepaintBoundary(
+                    child: CodeCanvas(
+                      key: _canvasKey,
+                      snapshot: widget.snapshot,
+                      tokens: tokens,
+                      fontSize: widget.fontSize,
+                      tabSize: widget.tabSize,
+                      composingText: _composingText,
+                      hasFocus: _focusNode.hasFocus,
+                      hoveredGutter: _hoveredGutter,
+                      gutterPressed: _gutterPressed,
+                      gitLineChanges: widget.gitLineChanges,
+                      suppressedDiagnosticLine: _suppressedDiagnosticLine,
+                    ),
                   ),
                 ),
               ),

@@ -559,7 +559,7 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
                         controller: _targetController,
                         style: TextStyle(
                           color: tokens.textPrimary,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 12,
                         ),
                         decoration: _fieldDecoration(
@@ -576,7 +576,7 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
                               controller: _workDirController,
                               style: TextStyle(
                                 color: tokens.textPrimary,
-                                fontFamily: 'monospace',
+                                fontFamily: kMachCodeFontFamily,
                                 fontSize: 12,
                               ),
                               decoration: _fieldDecoration(tokens, 'Working Directory'),
@@ -596,7 +596,7 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
                         controller: _argsController,
                         style: TextStyle(
                           color: tokens.textPrimary,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 12,
                         ),
                         decoration: _fieldDecoration(
@@ -613,7 +613,7 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
                         maxLines: 3,
                         style: TextStyle(
                           color: tokens.textPrimary,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 12,
                         ),
                         decoration: _fieldDecoration(

@@ -109,6 +109,14 @@ func (s *Session) noteLSPEditLocked(before, after doc.BufferSnapshot, start, del
 }
 
 func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
+	s.syncDocToLSPMode(snap, false)
+}
+
+func (s *Session) syncDocToLSPImmediate(snap doc.BufferSnapshot) {
+	s.syncDocToLSPMode(snap, true)
+}
+
+func (s *Session) syncDocToLSPMode(snap doc.BufferSnapshot, immediateFallback bool) {
 	s.mu.RLock()
 	var sup *lsp.Supervisor
 	switch snap.Language {
@@ -129,7 +137,12 @@ func (s *Session) syncDocToLSP(snap doc.BufferSnapshot) {
 		}
 		return
 	}
-	s.applyFallbackDiagnostics(snap)
+	if immediateFallback {
+		s.fallbackDiags.clear(snap.ID)
+		s.applyFallbackDiagnostics(snap)
+		return
+	}
+	s.fallbackDiags.schedule(snap)
 }
 
 func (s *Session) rebaseBreakpointsLocked(snap doc.BufferSnapshot, editStart, deletedBytes, insertedBytes int) {

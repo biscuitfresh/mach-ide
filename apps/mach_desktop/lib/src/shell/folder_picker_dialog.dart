@@ -229,7 +229,7 @@ class _FolderPickerDialogState extends State<FolderPickerDialog> {
                         style: TextStyle(
                           color: tokens.textPrimary,
                           fontSize: 12,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                         ),
                         decoration: InputDecoration(
                           isDense: true,
@@ -267,7 +267,7 @@ class _FolderPickerDialogState extends State<FolderPickerDialog> {
                           style: TextStyle(
                             color: _showHidden ? tokens.textPrimary : tokens.textSecondary,
                             fontSize: 11,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                           ),
                         ),
                       ),
@@ -438,7 +438,7 @@ class _FolderPickerDialogState extends State<FolderPickerDialog> {
                       style: TextStyle(
                         color: tokens.textSecondary,
                         fontSize: 10.5,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                       ),
                     ),
                   ),

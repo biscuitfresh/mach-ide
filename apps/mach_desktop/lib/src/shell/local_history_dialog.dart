@@ -246,7 +246,7 @@ class _LocalHistoryDialogState extends State<LocalHistoryDialog> {
                                                     label,
                                                     style: TextStyle(
                                                       color: tokens.accent,
-                                                      fontFamily: 'monospace',
+                                                      fontFamily: kMachCodeFontFamily,
                                                       fontSize: 10.5,
                                                       fontWeight: FontWeight.w600,
                                                     ),
@@ -307,7 +307,7 @@ class _LocalHistoryDialogState extends State<LocalHistoryDialog> {
                                       line,
                                       style: TextStyle(
                                         color: color,
-                                        fontFamily: 'monospace',
+                                        fontFamily: kMachCodeFontFamily,
                                         fontSize: 11.5,
                                         height: 1.35,
                                       ),

@@ -95,6 +95,12 @@ type Options struct {
 	// Cache, when non-nil, memoizes whole-buffer gutter inspection and the
 	// foldable-node list across snapshots of an unchanged document.
 	Cache *Cache
+
+	// AllowStaleGutter, when true and Cache already holds gutter targets for
+	// snap.ID, returns the cached targets immediately and refreshes them in
+	// the background (debounced) so typing keystrokes never block on full-file
+	// go/ast or Dart parsing.
+	AllowStaleGutter bool
 }
 
 // BuildSnapshot materializes at most maxLines starting at startLine (0-based)
@@ -155,7 +161,7 @@ func BuildSnapshotWithOptions(
 
 	// Estimate logical end line conservatively to compute gutter & foldable blocks.
 	scanEnd := min(total, startLine+maxLines*2)
-	gutterByLine := opts.Cache.gutterFor(snap)
+	gutterByLine := opts.Cache.gutterForMode(snap, opts.AllowStaleGutter)
 	foldableStarts := discoverFolds(opts.Cache.foldCandidatesFor(snap.ID, tree), snap.Rope, startLine, scanEnd)
 
 	var errLines map[int]bool

@@ -140,7 +140,7 @@ class _FindInFilesDialogState extends State<FindInFilesDialog> {
   TextSpan _highlightedSnippet(String lineText, String query, MachTokens tokens) {
     final TextStyle baseStyle = TextStyle(
       color: tokens.textPrimary,
-      fontFamily: 'monospace',
+      fontFamily: kMachCodeFontFamily,
       fontSize: 11.5,
     );
     if (query.isEmpty) {
@@ -233,7 +233,7 @@ class _FindInFilesDialogState extends State<FindInFilesDialog> {
                       autofocus: true,
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 13,
                       ),
                       decoration: InputDecoration(
@@ -286,7 +286,7 @@ class _FindInFilesDialogState extends State<FindInFilesDialog> {
                           'Aa',
                           style: TextStyle(
                             color: _caseSensitive ? tokens.accent : tokens.textSecondary,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
@@ -366,7 +366,7 @@ class _FindInFilesDialogState extends State<FindInFilesDialog> {
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             color: tokens.accent,
-                                            fontFamily: 'monospace',
+                                            fontFamily: kMachCodeFontFamily,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w600,
                                           ),

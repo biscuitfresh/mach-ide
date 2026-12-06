@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
 
+/// Bundled monospace typeface used across Mach's code canvas, diff viewer,
+/// terminal, and output panels (JetBrains Mono, Apache-2.0).
+const String kMachCodeFontFamily = 'JetBrainsMono';
+const List<String> kMachCodeFontFallback = <String>['JetBrains Mono', 'monospace'];
+
 /// Tokenized design system for Mach Desktop (`docs/ui-design.md`).
 ///
 /// Rule (AGENTS.md #12): Widgets MUST read colors, radii, and font metrics from
@@ -32,6 +37,12 @@ class MachTokens extends ThemeExtension<MachTokens> {
     required this.syntaxComment,
     required this.syntaxNumber,
     required this.cornerRadius,
+    this.brandTileBg = const Color(0xFF0B0F17),
+    this.brandTileBgEnd = const Color(0xFF151C2A),
+    this.brandTileBorder = const Color(0xFF2B354A),
+    this.brandTileText = const Color(0xFFF3F6FC),
+    this.brandTileMuted = const Color(0xFFA0AEC8),
+    this.brandTileAccent = const Color(0xFF7CB4FF),
   });
 
   final String id;
@@ -57,6 +68,15 @@ class MachTokens extends ThemeExtension<MachTokens> {
   final Color syntaxComment;
   final Color syntaxNumber;
   final double cornerRadius;
+
+  /// Always-dark obsidian brand badge / banner tokens so Mach's glowing wing
+  /// emblem remains crisp across both dark and light themes.
+  final Color brandTileBg;
+  final Color brandTileBgEnd;
+  final Color brandTileBorder;
+  final Color brandTileText;
+  final Color brandTileMuted;
+  final Color brandTileAccent;
 
   static const MachTokens islandsDark = MachTokens(
     id: 'islands-dark',
@@ -114,25 +134,25 @@ class MachTokens extends ThemeExtension<MachTokens> {
     id: 'islands-light',
     displayName: 'Islands Light',
     brightness: Brightness.light,
-    canvasBg: Color(0xFFFFFFFF),
-    panelBg: Color(0xFFF4F6FA),
-    headerBg: Color(0xFFEBEEF4),
-    statusBarBg: Color(0xFFEBEEF4),
-    activeLineBg: Color(0xFFF0F4FC),
-    selectionBg: Color(0xFFD6E4FF),
-    foldBadgeBg: Color(0xFFE3E8F2),
-    borderSubtle: Color(0xFFD4DAE4),
-    accent: Color(0xFF245BDB),
-    runGreen: Color(0xFF1E7E3E),
-    errorRed: Color(0xFFC92A2A),
-    textPrimary: Color(0xFF171A21),
-    textSecondary: Color(0xFF454D5E),
-    syntaxKeyword: Color(0xFF0033B3),
-    syntaxType: Color(0xFF00627A),
-    syntaxFunction: Color(0xFF00627A),
-    syntaxString: Color(0xFF067D17),
-    syntaxComment: Color(0xFF555E70),
-    syntaxNumber: Color(0xFF1750EB),
+    canvasBg: Color(0xFFFAFBFD),
+    panelBg: Color(0xFFEDF1F7),
+    headerBg: Color(0xFFDDE3EC),
+    statusBarBg: Color(0xFFDDE3EC),
+    activeLineBg: Color(0xFFE4ECF9),
+    selectionBg: Color(0xFFC2D7FB),
+    foldBadgeBg: Color(0xFFD5DFEE),
+    borderSubtle: Color(0xFFB5C0D0),
+    accent: Color(0xFF1D4ED8),
+    runGreen: Color(0xFF157A3D),
+    errorRed: Color(0xFFC62828),
+    textPrimary: Color(0xFF0F172A),
+    textSecondary: Color(0xFF334155),
+    syntaxKeyword: Color(0xFF7C2AE8),
+    syntaxType: Color(0xFF0E7490),
+    syntaxFunction: Color(0xFF1D4ED8),
+    syntaxString: Color(0xFF157A3D),
+    syntaxComment: Color(0xFF475569),
+    syntaxNumber: Color(0xFFC2410C),
     cornerRadius: 8.0,
   );
 
@@ -181,13 +201,40 @@ class MachTokens extends ThemeExtension<MachTokens> {
   }
 
   ThemeData toThemeData() {
+    final bool isLight = brightness == Brightness.light;
+    final ColorScheme scheme = ColorScheme.fromSeed(
+      seedColor: accent,
+      brightness: brightness,
+      primary: accent,
+      onPrimary: isLight ? const Color(0xFFFFFFFF) : canvasBg,
+      surface: panelBg,
+      onSurface: textPrimary,
+      error: errorRed,
+      outline: borderSubtle,
+    );
     return ThemeData(
       brightness: brightness,
       scaffoldBackgroundColor: headerBg,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: brightness,
-        surface: panelBg,
+      canvasColor: panelBg,
+      cardColor: panelBg,
+      dividerColor: borderSubtle,
+      colorScheme: scheme,
+      iconTheme: IconThemeData(color: textSecondary),
+      textSelectionTheme: TextSelectionThemeData(
+        selectionColor: selectionBg,
+        cursorColor: accent,
+        selectionHandleColor: accent,
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: isLight ? textPrimary : foldBadgeBg,
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: isLight ? textPrimary : borderSubtle),
+        ),
+        textStyle: TextStyle(
+          color: isLight ? const Color(0xFFFFFFFF) : textPrimary,
+          fontSize: 11.5,
+        ),
       ),
       extensions: <ThemeExtension<dynamic>>[this],
     );

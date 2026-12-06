@@ -172,7 +172,7 @@ func runParity(args []string) error {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", target, err)
 		}
-		if string(existing) != rendered {
+		if strings.ReplaceAll(string(existing), "\r\n", "\n") != rendered {
 			return fmt.Errorf("%s is out of date; run 'go run ./cmd/xtask parity'", target)
 		}
 		fmt.Println("xtask parity: OK (docs/parity-checklist.md is current)")
@@ -327,7 +327,7 @@ func runScorecard(args []string) error {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", target, err)
 		}
-		if string(existing) != rendered {
+		if strings.ReplaceAll(string(existing), "\r\n", "\n") != rendered {
 			return fmt.Errorf("%s is out of date; run 'go run ./cmd/xtask scorecard'", target)
 		}
 		fmt.Println("xtask scorecard: OK (docs/scorecard.md is current, 0 dead settings, enforced budgets pass)")

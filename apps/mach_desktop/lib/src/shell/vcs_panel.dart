@@ -188,7 +188,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                                         'New branch name (e.g. feature/auth)…',
                                         style: TextStyle(
                                           color: tokens.textSecondary,
-                                          fontFamily: 'monospace',
+                                          fontFamily: kMachCodeFontFamily,
                                           fontSize: 11.5,
                                         ),
                                       )
@@ -199,7 +199,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                                 focusNode: newBranchFocus,
                                 style: TextStyle(
                                   color: tokens.textPrimary,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                   fontSize: 11.5,
                                 ),
                                 cursorColor: tokens.accent,
@@ -313,7 +313,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: tokens.textPrimary,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 11.5,
                           fontWeight: current ? FontWeight.w600 : FontWeight.w500,
                         ),
@@ -325,7 +325,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                         shortHash,
                         style: TextStyle(
                           color: tokens.accent,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 10.5,
                         ),
                       ),
@@ -834,7 +834,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                                 focusNode: _commitFocus,
                                 style: TextStyle(
                                   color: tokens.textPrimary,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                   fontSize: 11,
                                 ),
                                 cursorColor: tokens.accent,
@@ -983,7 +983,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                       letter,
                       style: TextStyle(
                         color: badgeColor,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 9.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -997,7 +997,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 11,
                       ),
                     ),
@@ -1083,7 +1083,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: tokens.textPrimary,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1215,13 +1215,14 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
       String newCol = '';
       Color? bg;
       Color prefixColor = tokens.textSecondary;
+      final bool isLight = tokens.brightness == Brightness.light;
       if (prefix == '+') {
         newCol = '${curNew++}';
-        bg = tokens.runGreen.withValues(alpha: 0.12);
+        bg = tokens.runGreen.withValues(alpha: isLight ? 0.17 : 0.12);
         prefixColor = tokens.runGreen;
       } else if (prefix == '-') {
         oldCol = '${curOld++}';
-        bg = tokens.errorRed.withValues(alpha: 0.12);
+        bg = tokens.errorRed.withValues(alpha: isLight ? 0.16 : 0.12);
         prefixColor = tokens.errorRed;
       } else {
         oldCol = '${curOld++}';
@@ -1241,7 +1242,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     color: tokens.textSecondary,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 10.5,
                   ),
                 ),
@@ -1254,7 +1255,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     color: tokens.textSecondary,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 10.5,
                   ),
                 ),
@@ -1264,7 +1265,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                 prefix,
                 style: TextStyle(
                   color: prefixColor,
-                  fontFamily: 'monospace',
+                  fontFamily: kMachCodeFontFamily,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1275,7 +1276,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   body,
                   style: TextStyle(
                     color: tokens.textPrimary,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 11,
                   ),
                 ),
@@ -1310,7 +1311,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: tokens.textSecondary,
-                      fontFamily: 'monospace',
+                      fontFamily: kMachCodeFontFamily,
                       fontSize: 10.5,
                     ),
                   ),
@@ -1414,7 +1415,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                             (c['shortHash'] as String?) ?? '',
                             style: TextStyle(
                               color: tokens.accent,
-                              fontFamily: 'monospace',
+                              fontFamily: kMachCodeFontFamily,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1464,7 +1465,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                           (c['date'] as String?) ?? '',
                           style: TextStyle(
                             color: tokens.textSecondary,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 10.5,
                           ),
                         ),
@@ -1488,7 +1489,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: tokens.textSecondary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 10.5,
               ),
             ),

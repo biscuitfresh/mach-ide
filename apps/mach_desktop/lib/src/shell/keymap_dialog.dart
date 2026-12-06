@@ -293,7 +293,7 @@ class _KeymapEditorDialogState extends State<KeymapEditorDialog> {
                               b.shortcut,
                               style: TextStyle(
                                 color: tokens.textPrimary,
-                                fontFamily: 'monospace',
+                                fontFamily: kMachCodeFontFamily,
                                 fontSize: 11,
                               ),
                             ),
