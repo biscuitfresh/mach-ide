@@ -223,6 +223,52 @@ void main() {
     expect(find.descendant(of: settingsBrand, matching: find.text('Mach')), findsOneWidget);
     expect(find.descendant(of: settingsBrand, matching: find.text('v1.0.0')), findsOneWidget);
   });
+
+  testWidgets('Settings SDKs & Build Tools downloads Gradle and persists paths via prefs.set', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(MachApp(client: client, showStartupSplash: false));
+    await tester.pumpAndSettle();
+
+    // Open Settings and switch to SDKs & Build Tools.
+    await tester.tap(find.byKey(const Key('mach_topbar_settings_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_settings_nav_sdks')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('mach_settings_sdks_section')), findsOneWidget);
+    expect(find.text('Java JDK (JAVA_HOME)'), findsOneWidget);
+    expect(find.text('Gradle'), findsOneWidget);
+    expect(find.text('Maven'), findsOneWidget);
+    expect(find.text('Go SDK'), findsOneWidget);
+    expect(find.text('Flutter SDK'), findsOneWidget);
+
+    // Click Download Gradle and verify toolchains.install runs and populates the path field.
+    await tester.tap(find.byKey(const Key('mach_settings_download_gradle_btn')));
+    await tester.pumpAndSettle();
+
+    expect(client.dispatchedCommands, contains('toolchains.install'));
+    expect(client.lastCommandParams['toolchains.install']?['tool'], 'gradle');
+    final TextField gradleField = tester.widget<TextField>(
+      find.byKey(const Key('mach_settings_gradle_path')),
+    );
+    expect(gradleField.controller?.text, '/managed/mach/tools/gradle-8.12.1');
+
+    // Apply & Save sends gradlePath in prefs.set.
+    await tester.tap(find.byKey(const Key('mach_settings_save_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('prefs.set'));
+    expect(
+      client.lastCommandParams['prefs.set']?['gradlePath'],
+      '/managed/mach/tools/gradle-8.12.1',
+    );
+  });
 }
 
 class _NonRepoClient extends FallbackPreviewEngineClient {

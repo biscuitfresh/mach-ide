@@ -53,6 +53,8 @@ func (s *Session) loadPrefsFromDisk(rootDir string) {
 	s.mu.Lock()
 	s.prefs = loaded
 	s.vimState.Enabled = loaded.VimMode
+	s.loadGlobalToolchainsLocked()
+	s.applyToolchainPreferencesLocked()
 	s.mu.Unlock()
 }
 

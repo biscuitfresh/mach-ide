@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"mach.dev/engine/editorview"
 )
@@ -10,19 +11,24 @@ import (
 // Preferences holds Mach's typed user settings. `go run ./cmd/xtask scorecard`
 // audits every exported field on Preferences to guarantee "settings that do nothing: 0".
 type Preferences struct {
-	Theme            string  `json:"theme"`            // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
-	UIFontSize       int     `json:"uiFontSize"`       // 10..24 pt
-	UIZoom           float64 `json:"uiZoom"`           // 0.8..2.2 global UI scale factor (default 1.35)
-	EditorFontSize   int     `json:"editorFontSize"`   // 10..32 pt
-	TabSize          int     `json:"tabSize"`          // 1..8 spaces
-	SoftWrapColumn   int     `json:"softWrapColumn"`   // 0 (off) or 40..240 chars
-	FormatOnSave     bool    `json:"formatOnSave"`     // formats Go buffers with gofmt on doc.save
-	AutoSave         bool    `json:"autoSave"`         // automatically saves dirty buffers on idle, tab switch/close, and app exit
-	HotReloadOnSave  bool    `json:"hotReloadOnSave"`  // triggers Flutter Hot Reload when saving .dart buffers
-	HistoryMaxDepth  int     `json:"historyMaxDepth"`  // undo transaction depth (10..5000)
-	ViewportMaxLines int     `json:"viewportMaxLines"` // default virtualized viewport height (20..500)
-	VimMode          bool    `json:"vimMode"`          // optional L4 Vim modal editing layer
-	Locale           string  `json:"locale"`           // i18n locale ("en" | "es" | "de" | "ja" | "zh-Hans")
+	Theme            string  `json:"theme"`                 // "islands-dark" | "darcula" | "islands-light" | "high-contrast"
+	UIFontSize       int     `json:"uiFontSize"`            // 10..24 pt
+	UIZoom           float64 `json:"uiZoom"`                // 0.8..2.2 global UI scale factor (default 1.35)
+	EditorFontSize   int     `json:"editorFontSize"`        // 10..32 pt
+	TabSize          int     `json:"tabSize"`               // 1..8 spaces
+	SoftWrapColumn   int     `json:"softWrapColumn"`        // 0 (off) or 40..240 chars
+	FormatOnSave     bool    `json:"formatOnSave"`          // formats Go/Java buffers on doc.save
+	AutoSave         bool    `json:"autoSave"`              // automatically saves dirty buffers on idle, tab switch/close, and app exit
+	HotReloadOnSave  bool    `json:"hotReloadOnSave"`       // triggers Flutter Hot Reload when saving .dart buffers
+	HistoryMaxDepth  int     `json:"historyMaxDepth"`       // undo transaction depth (10..5000)
+	ViewportMaxLines int     `json:"viewportMaxLines"`      // default virtualized viewport height (20..500)
+	VimMode          bool    `json:"vimMode"`               // optional L4 Vim modal editing layer
+	Locale           string  `json:"locale"`                // i18n locale ("en" | "es" | "de" | "ja" | "zh-Hans")
+	GoPath           string  `json:"goPath,omitempty"`      // custom Go SDK directory or `go` binary path
+	FlutterPath      string  `json:"flutterPath,omitempty"` // custom Flutter SDK directory or `flutter` binary path
+	JavaHome         string  `json:"javaHome,omitempty"`    // custom JDK home (`JAVA_HOME`) or `java` binary path
+	GradlePath       string  `json:"gradlePath,omitempty"`  // custom Gradle home directory or `gradle` binary path
+	MavenPath        string  `json:"mavenPath,omitempty"`   // custom Maven home directory or `mvn` binary path
 }
 
 var allowedThemes = map[string]bool{
@@ -77,6 +83,17 @@ func ValidatePreferences(p Preferences) error {
 	}
 	if p.Locale != "" && !editorview.IsSupportedLocale(p.Locale) {
 		return fmt.Errorf("prefs: unsupported locale %q", p.Locale)
+	}
+	for name, val := range map[string]string{
+		"goPath":      p.GoPath,
+		"flutterPath": p.FlutterPath,
+		"javaHome":    p.JavaHome,
+		"gradlePath":  p.GradlePath,
+		"mavenPath":   p.MavenPath,
+	} {
+		if strings.ContainsRune(val, '\x00') {
+			return fmt.Errorf("prefs: %s contains NUL byte", name)
+		}
 	}
 	return nil
 }

@@ -897,6 +897,11 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _previewVimEnabled = false;
   String _previewVimMode = 'normal';
   String _previewLocale = 'en';
+  String _previewGoPath = '';
+  String _previewFlutterPath = '';
+  String _previewJavaHome = '';
+  String _previewGradlePath = '';
+  String _previewMavenPath = '';
   double _previewUiZoom = 1.35;
   String _previewTheme = 'islands-dark';
   int _previewUiFontSize = 13;
@@ -2224,6 +2229,63 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,
           'locale': _previewLocale,
+          'goPath': _previewGoPath,
+          'flutterPath': _previewFlutterPath,
+          'javaHome': _previewJavaHome,
+          'gradlePath': _previewGradlePath,
+          'mavenPath': _previewMavenPath,
+        };
+      case 'toolchains.inspect':
+        return _previewToolchainsPayload();
+      case 'toolchains.install':
+        final String tool = ((params['tool'] as String?) ?? '').trim().toLowerCase();
+        if (tool != 'gradle' && tool != 'maven' && tool != 'java') {
+          throw Exception('tool must be one of gradle, maven, java');
+        }
+        final String ver = tool == 'gradle'
+            ? '8.12.1'
+            : (tool == 'maven' ? '3.9.9' : '21');
+        final String home = tool == 'gradle'
+            ? '/managed/mach/tools/gradle-$ver'
+            : (tool == 'maven'
+                ? '/managed/mach/tools/apache-maven-$ver'
+                : '/managed/mach/tools/jdk-$ver');
+        final String bin = tool == 'gradle'
+            ? '$home/bin/gradle'
+            : (tool == 'maven' ? '$home/bin/mvn' : '$home/bin/java');
+        if (tool == 'gradle') _previewGradlePath = home;
+        if (tool == 'maven') _previewMavenPath = home;
+        if (tool == 'java') _previewJavaHome = home;
+        final Map<String, dynamic> inspected = _previewToolchainsPayload();
+        return <String, dynamic>{
+          'installed': <String, dynamic>{
+            'tool': tool,
+            'version': ver,
+            'homeDir': home,
+            'binaryPath': bin,
+          },
+          'managedDir': inspected['managedDir'],
+          'toolchains': inspected['toolchains'],
+          'preferences': <String, dynamic>{
+            'theme': _previewTheme,
+            'uiFontSize': _previewUiFontSize,
+            'uiZoom': _previewUiZoom,
+            'editorFontSize': _previewEditorFontSize,
+            'tabSize': _previewTabSize,
+            'softWrapColumn': _softWrapColumn,
+            'formatOnSave': _previewFormatOnSave,
+            'autoSave': _previewAutoSave,
+            'hotReloadOnSave': _previewHotReloadOnSave,
+            'historyMaxDepth': _previewHistoryMaxDepth,
+            'viewportMaxLines': _previewViewportMaxLines,
+            'vimMode': _previewVimEnabled,
+            'locale': _previewLocale,
+            'goPath': _previewGoPath,
+            'flutterPath': _previewFlutterPath,
+            'javaHome': _previewJavaHome,
+            'gradlePath': _previewGradlePath,
+            'mavenPath': _previewMavenPath,
+          },
         };
       case 'workspace.getState':
         return Map<String, dynamic>.from(_previewWorkspaceState);
@@ -2702,6 +2764,11 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         if (params['vimMode'] is bool) _previewVimEnabled = params['vimMode'] as bool;
         if (params['locale'] is String) _previewLocale = params['locale'] as String;
+        if (params['goPath'] is String) _previewGoPath = params['goPath'] as String;
+        if (params['flutterPath'] is String) _previewFlutterPath = params['flutterPath'] as String;
+        if (params['javaHome'] is String) _previewJavaHome = params['javaHome'] as String;
+        if (params['gradlePath'] is String) _previewGradlePath = params['gradlePath'] as String;
+        if (params['mavenPath'] is String) _previewMavenPath = params['mavenPath'] as String;
         return <String, dynamic>{
           'theme': _previewTheme,
           'uiFontSize': _previewUiFontSize,
@@ -2716,6 +2783,11 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,
           'locale': _previewLocale,
+          'goPath': _previewGoPath,
+          'flutterPath': _previewFlutterPath,
+          'javaHome': _previewJavaHome,
+          'gradlePath': _previewGradlePath,
+          'mavenPath': _previewMavenPath,
         };
       case 'vcs.localHistory':
         return _previewHistory
@@ -3568,5 +3640,84 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       bindings: bindings,
       conflicts: conflicts,
     );
+  }
+
+  Map<String, dynamic> _previewToolchainsPayload() {
+    return <String, dynamic>{
+      'managedDir': '/managed/mach/tools',
+      'toolchains': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'java',
+          'label': 'Java JDK (JAVA_HOME)',
+          'configuredPath': _previewJavaHome,
+          'resolvedPath': _previewJavaHome.isNotEmpty
+              ? '$_previewJavaHome/bin/java'
+              : '/usr/lib/jvm/java-21/bin/java',
+          'homeDir': _previewJavaHome.isNotEmpty ? _previewJavaHome : '/usr/lib/jvm/java-21',
+          'version': '21',
+          'found': true,
+          'source': _previewJavaHome.isNotEmpty ? 'configured' : 'system',
+          'canDownload': true,
+          'defaultVersion': '21',
+          'downloadLabel': 'Download JDK 21',
+        },
+        <String, dynamic>{
+          'id': 'gradle',
+          'label': 'Gradle',
+          'configuredPath': _previewGradlePath,
+          'resolvedPath': _previewGradlePath.isNotEmpty ? '$_previewGradlePath/bin/gradle' : '',
+          'homeDir': _previewGradlePath,
+          'version': _previewGradlePath.isNotEmpty ? '8.12.1' : '',
+          'found': _previewGradlePath.isNotEmpty,
+          'source': _previewGradlePath.isNotEmpty ? 'configured' : 'missing',
+          'canDownload': true,
+          'defaultVersion': '8.12.1',
+          'downloadLabel': 'Download Gradle 8.12.1',
+        },
+        <String, dynamic>{
+          'id': 'maven',
+          'label': 'Maven',
+          'configuredPath': _previewMavenPath,
+          'resolvedPath': _previewMavenPath.isNotEmpty ? '$_previewMavenPath/bin/mvn' : '',
+          'homeDir': _previewMavenPath,
+          'version': _previewMavenPath.isNotEmpty ? '3.9.9' : '',
+          'found': _previewMavenPath.isNotEmpty,
+          'source': _previewMavenPath.isNotEmpty ? 'configured' : 'missing',
+          'canDownload': true,
+          'defaultVersion': '3.9.9',
+          'downloadLabel': 'Download Maven 3.9.9',
+        },
+        <String, dynamic>{
+          'id': 'go',
+          'label': 'Go SDK',
+          'configuredPath': _previewGoPath,
+          'resolvedPath': _previewGoPath.isNotEmpty ? '$_previewGoPath/bin/go' : '/usr/local/go/bin/go',
+          'homeDir': _previewGoPath.isNotEmpty ? _previewGoPath : '/usr/local/go',
+          'version': 'go1.26.0',
+          'found': true,
+          'source': _previewGoPath.isNotEmpty ? 'configured' : 'system',
+          'canDownload': false,
+        },
+        <String, dynamic>{
+          'id': 'flutter',
+          'label': 'Flutter SDK',
+          'configuredPath': _previewFlutterPath,
+          'resolvedPath':
+              _previewFlutterPath.isNotEmpty ? '$_previewFlutterPath/bin/flutter' : '/opt/flutter/bin/flutter',
+          'homeDir': _previewFlutterPath.isNotEmpty ? _previewFlutterPath : '/opt/flutter',
+          'version': '3.44.9',
+          'found': true,
+          'source': _previewFlutterPath.isNotEmpty ? 'configured' : 'system',
+          'canDownload': false,
+        },
+      ],
+      'preferences': <String, dynamic>{
+        'javaHome': _previewJavaHome,
+        'gradlePath': _previewGradlePath,
+        'mavenPath': _previewMavenPath,
+        'goPath': _previewGoPath,
+        'flutterPath': _previewFlutterPath,
+      },
+    };
   }
 }

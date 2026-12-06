@@ -172,6 +172,8 @@ func New(fsys vfs.FS) *Session {
 		viewCache:      editorview.NewCache(),
 	}
 	s.fallbackDiags = newDiagDebouncer(fallbackDiagDebounce, s.applyFallbackDiagnostics)
+	s.loadGlobalToolchainsLocked()
+	s.applyToolchainPreferencesLocked()
 	return s
 }
 
@@ -1351,7 +1353,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.prefs = next
 			s.vimState.Enabled = next.VimMode
 			s.history = ops.NewHistory(next.HistoryMaxDepth)
+			s.applyToolchainPreferencesLocked()
 			s.savePrefsToDiskLocked()
+			s.saveGlobalToolchainsLocked()
 			s.mu.Unlock()
 			return next, nil
 		},
@@ -1393,6 +1397,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerProjectWizardCommands(reg)
 	registerRunConfigCommands(reg)
 	registerWorkspaceStateCommands(reg)
+	registerToolchainCommands(reg)
 
 	return reg
 }

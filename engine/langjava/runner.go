@@ -74,8 +74,17 @@ func ResolveRunCommand(workDir string, kind RunTargetKind, target, filePath stri
 	case "maven":
 		bin := filepath.Join(workDir, "mvnw")
 		if _, err := os.Stat(bin); err != nil {
-			bin = tc.MavenPath
-			if bin == "" {
+			if tc.MavenPath != "" {
+				if resolved := ResolveMavenExecutable(tc.MavenPath); resolved != "" {
+					bin = resolved
+				} else {
+					bin = tc.MavenPath
+				}
+			} else if p, err := exec.LookPath("mvn"); err == nil {
+				bin = p
+			} else if _, managed := FindManagedTool("maven"); managed != "" {
+				bin = managed
+			} else {
 				bin = "mvn"
 			}
 		}
@@ -93,13 +102,7 @@ func ResolveRunCommand(workDir string, kind RunTargetKind, target, filePath stri
 		return bin, args, nil
 
 	case "gradle":
-		bin := filepath.Join(workDir, "gradlew")
-		if _, err := os.Stat(bin); err != nil {
-			bin = tc.GradlePath
-			if bin == "" {
-				bin = "gradle"
-			}
-		}
+		bin, _ := ResolveGradleBinary(workDir, tc)
 		if kind == TargetTest {
 			args := []string{"test"}
 			if strings.TrimSpace(target) != "" {
@@ -133,18 +136,21 @@ func RunTargetCommand(ctx context.Context, workDir string, kind RunTargetKind, t
 	}
 	cmdLine := append([]string{bin}, args...)
 	if _, lookErr := exec.LookPath(bin); lookErr != nil {
-		return RunResult{
-			Command:    cmdLine,
-			WorkingDir: workDir,
-			Passed:     false,
-			ExitCode:   -1,
-			Error:      fmt.Sprintf("required Java tool %q not found on PATH", bin),
+		if _, statErr := os.Stat(bin); statErr != nil {
+			return RunResult{
+				Command:    cmdLine,
+				WorkingDir: workDir,
+				Passed:     false,
+				ExitCode:   -1,
+				Error:      fmt.Sprintf("required Java tool %q not found — open Settings (Ctrl+Alt+S) → SDKs & Build Tools to configure or download it", bin),
+			}
 		}
 	}
 
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = workDir
+	cmd.Env = buildJavaProcessEnv(tc)
 	out, runErr := cmd.CombinedOutput()
 	dur := time.Since(start).Milliseconds()
 
@@ -170,4 +176,31 @@ func RunTargetCommand(ctx context.Context, workDir string, kind RunTargetKind, t
 		Diagnostics: ParseJavacDiagnostics(outputStr),
 		Error:       errMsg,
 	}
+}
+
+func buildJavaProcessEnv(tc ToolchainInfo) []string {
+	env := os.Environ()
+	if strings.TrimSpace(tc.JavaHome) == "" {
+		return env
+	}
+	javaHome := filepath.Clean(tc.JavaHome)
+	javaBinDir := filepath.Join(javaHome, "bin")
+	out := make([]string, 0, len(env)+2)
+	pathUpdated := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "JAVA_HOME=") {
+			continue
+		}
+		if strings.HasPrefix(kv, "PATH=") {
+			out = append(out, "PATH="+javaBinDir+string(os.PathListSeparator)+strings.TrimPrefix(kv, "PATH="))
+			pathUpdated = true
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "JAVA_HOME="+javaHome)
+	if !pathUpdated {
+		out = append(out, "PATH="+javaBinDir)
+	}
+	return out
 }

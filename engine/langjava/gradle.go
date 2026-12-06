@@ -245,7 +245,16 @@ func ResolveGradleBinary(workDir string, tc ToolchainInfo) (bin string, isWrappe
 		return candidate, true
 	}
 	if tc.GradlePath != "" {
+		if resolved := ResolveGradleExecutable(tc.GradlePath); resolved != "" {
+			return resolved, false
+		}
 		return tc.GradlePath, false
+	}
+	if p, err := exec.LookPath("gradle"); err == nil {
+		return p, false
+	}
+	if _, managed := FindManagedTool("gradle"); managed != "" {
+		return managed, false
 	}
 	return "gradle", false
 }
@@ -272,12 +281,14 @@ func RunGradleTask(ctx context.Context, workDir, task string, extraArgs []string
 
 	if !isWrapper {
 		if _, err := exec.LookPath(bin); err != nil {
-			return RunResult{
-				Command:    cmdLine,
-				WorkingDir: workDir,
-				Passed:     false,
-				ExitCode:   -1,
-				Error:      fmt.Sprintf("Gradle not found (%q missing and no ./gradlew wrapper in %s)", bin, workDir),
+			if _, statErr := os.Stat(bin); statErr != nil {
+				return RunResult{
+					Command:    cmdLine,
+					WorkingDir: workDir,
+					Passed:     false,
+					ExitCode:   -1,
+					Error:      fmt.Sprintf("Gradle not found (%q missing and no ./gradlew wrapper). Open Settings (Ctrl+Alt+S) → SDKs & Build Tools to point to Gradle or click Download Gradle.", bin),
+				}
 			}
 		}
 	}
@@ -285,6 +296,7 @@ func RunGradleTask(ctx context.Context, workDir, task string, extraArgs []string
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = workDir
+	cmd.Env = buildJavaProcessEnv(tc)
 	out, runErr := cmd.CombinedOutput()
 	dur := time.Since(start).Milliseconds()
 

@@ -153,6 +153,8 @@ func Items() []Item {
 		{ID: "java.organizeImports", Menu: "Code", MenuPath: []string{"Code", "Optimize Java Imports"}, Label: "Optimize Java Imports", DefaultShortcut: "Ctrl+Alt+O", ExpectedReach: ReachEngine},
 		{ID: "java.gradleTasks", Menu: "Run", MenuPath: []string{"Run", "Java", "Inspect Gradle Tasks & Subprojects"}, Label: "Inspect Gradle Tasks & Subprojects", ExpectedReach: ReachEngine},
 		{ID: "java.runGradleTask", Menu: "Run", MenuPath: []string{"Run", "Java", "Run Gradle Task…"}, Label: "Run Gradle Task…", ExpectedReach: ReachEngine},
+		{ID: "toolchains.inspect", Menu: "File", MenuPath: []string{"File", "Settings", "SDKs & Build Tools"}, Label: "Inspect SDKs & Build Tools", ExpectedReach: ReachEngine},
+		{ID: "toolchains.install", Menu: "File", MenuPath: []string{"File", "Settings", "Download Managed SDK / Build Tool…"}, Label: "Download Managed SDK / Build Tool…", ExpectedReach: ReachEngine},
 		{ID: "debug.startDart", Menu: "Run", MenuPath: []string{"Run", "Debug Flutter / Dart Target"}, Label: "Debug Flutter / Dart Target", ExpectedReach: ReachEngine},
 		{ID: "debug.setBreakpoint", Menu: "Run", MenuPath: []string{"Run", "Toggle Line Breakpoint"}, Label: "Toggle Line Breakpoint", DefaultShortcut: "Ctrl+F8", ExpectedReach: ReachEngine},
 		{ID: "debug.listBreakpoints", Menu: "Run", MenuPath: []string{"Run", "View Breakpoints…"}, Label: "View Breakpoints…", DefaultShortcut: "Ctrl+Shift+F8", ExpectedReach: ReachEngine},

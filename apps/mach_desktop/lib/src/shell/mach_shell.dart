@@ -2891,7 +2891,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _openSettingsDialog() async {
+  Future<void> _openSettingsDialog({String initialSection = 'general'}) async {
     Map<String, dynamic> initialPrefs = <String, dynamic>{};
     try {
       final dynamic raw =
@@ -2907,6 +2907,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       builder: (BuildContext ctx) => MachSettingsDialog(
         client: widget.client,
         initialPrefs: initialPrefs,
+        initialSection: initialSection,
       ),
     );
     if (updated == null || !mounted) return;
@@ -7857,6 +7858,29 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   ),
                 ),
               ],
+              if (_bottomTab == 'run' &&
+                  (_statusMessage.contains('not found') ||
+                      _statusMessage.contains('SDKs & Build Tools') ||
+                      _statusMessage.contains('required Java tool')))
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: TextButton.icon(
+                    key: const Key('mach_output_setup_sdks_btn'),
+                    style: TextButton.styleFrom(
+                      backgroundColor: tokens.accent.withValues(alpha: 0.16),
+                      foregroundColor: tokens.accent,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: const Size(0, 22),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _openSettingsDialog(initialSection: 'sdks'),
+                    icon: const Icon(Icons.build_circle_outlined, size: 13),
+                    label: const Text(
+                      'Setup SDKs…',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
               if (_bottomTab == 'run' ||
                   _bottomTab == 'debug' ||
                   _bottomTab == 'problems' ||

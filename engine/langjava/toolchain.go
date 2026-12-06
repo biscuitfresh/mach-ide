@@ -55,6 +55,9 @@ func DiscoverToolchains() []ToolchainInfo {
 	if jh := strings.TrimSpace(os.Getenv("JAVA_HOME")); jh != "" {
 		add(filepath.Join(jh, "bin", "java"+exeSuffix))
 	}
+	if _, managedJava := FindManagedTool("java"); managedJava != "" {
+		add(managedJava)
+	}
 	if p, err := exec.LookPath("java"); err == nil {
 		add(p)
 	}
@@ -89,7 +92,13 @@ func DiscoverToolchains() []ToolchainInfo {
 	}
 
 	mvnPath, _ := exec.LookPath("mvn")
+	if mvnPath == "" {
+		_, mvnPath = FindManagedTool("maven")
+	}
 	gradlePath, _ := exec.LookPath("gradle")
+	if gradlePath == "" {
+		_, gradlePath = FindManagedTool("gradle")
+	}
 	jdtlsPath, _ := exec.LookPath("jdtls")
 	fmtPath, _ := exec.LookPath("google-java-format")
 

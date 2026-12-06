@@ -68,12 +68,38 @@ func (s *Session) ConfigureJavaLSPForTest(spec lsp.SupervisorSpec) error {
 }
 
 func (s *Session) ensureJavaToolchainLocked() langjava.ToolchainInfo {
-	if s.javaToolchain.JavaBinary != "" {
-		return s.javaToolchain
-	}
-	chains := langjava.DiscoverToolchains()
-	if len(chains) > 0 {
-		s.javaToolchain = chains[0]
+	if s.javaToolchain.JavaBinary == "" || s.javaToolchain.GradlePath == "" || s.javaToolchain.MavenPath == "" {
+		chains := langjava.DiscoverToolchains()
+		if len(chains) > 0 {
+			if s.javaToolchain.JavaBinary == "" {
+				s.javaToolchain.JavaBinary = chains[0].JavaBinary
+				s.javaToolchain.JavacBinary = chains[0].JavacBinary
+				s.javaToolchain.JavaHome = chains[0].JavaHome
+				s.javaToolchain.Version = chains[0].Version
+			}
+			if s.javaToolchain.GradlePath == "" {
+				s.javaToolchain.GradlePath = chains[0].GradlePath
+			}
+			if s.javaToolchain.MavenPath == "" {
+				s.javaToolchain.MavenPath = chains[0].MavenPath
+			}
+			if s.javaToolchain.JdtlsPath == "" {
+				s.javaToolchain.JdtlsPath = chains[0].JdtlsPath
+			}
+			if s.javaToolchain.FormatPath == "" {
+				s.javaToolchain.FormatPath = chains[0].FormatPath
+			}
+		}
+		if s.javaToolchain.GradlePath == "" {
+			if _, managed := langjava.FindManagedTool("gradle"); managed != "" {
+				s.javaToolchain.GradlePath = managed
+			}
+		}
+		if s.javaToolchain.MavenPath == "" {
+			if _, managed := langjava.FindManagedTool("maven"); managed != "" {
+				s.javaToolchain.MavenPath = managed
+			}
+		}
 	}
 	return s.javaToolchain
 }
