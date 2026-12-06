@@ -506,6 +506,8 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}
 			for _, m := range toMove {
 				delete(s.docs, m.oldID)
+				delete(s.lspEdits, m.oldID)
+				s.viewCache.Forget(m.oldID)
 				if tree, ok := s.syntaxTrees[m.oldID]; ok {
 					delete(s.syntaxTrees, m.oldID)
 					if tree != nil {
@@ -517,6 +519,12 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				updated++
 			}
 			s.mu.Unlock()
+			for _, m := range toMove {
+				_ = s.recovery.clear(string(m.oldID))
+				if m.snap.Dirty {
+					s.recovery.schedule(m.snap)
+				}
+			}
 
 			return map[string]any{
 				"oldPath":     oldAbs,
