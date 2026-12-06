@@ -177,10 +177,19 @@ func Discover(fsys vfs.FS, rootDir string) (Workspace, error) {
 				seenJavaSDK = true
 				sdks = append(sdks, SDKRef{Kind: "java", Version: meta["java"]})
 			}
+		case "settings.gradle", "settings.gradle.kts":
+			raw, _ := fsys.ReadFile(f, 1<<20)
+			if rn := parseGradleRootName(string(raw)); rn != "" {
+				mod := ensureModule(dir, rn)
+				mod.Name = rn
+			}
 		case "build.gradle", "build.gradle.kts":
 			raw, _ := fsys.ReadFile(f, 1<<20)
 			meta := parseGradleBuild(string(raw))
 			name := meta["project"]
+			if existing, ok := byDir[dir]; ok && existing.Name != "" && name == "" {
+				name = existing.Name
+			}
 			if name == "" {
 				name = filepath.Base(dir)
 			}
@@ -374,7 +383,32 @@ func parseGradleBuild(src string) map[string]string {
 					meta["group"] = g
 				}
 			}
+		} else if strings.Contains(line, "mainClass") && (strings.Contains(line, "=") || strings.Contains(line, ".set(")) {
+			if q1 := strings.IndexAny(line, `"'`); q1 >= 0 {
+				rest := line[q1+1:]
+				if q2 := strings.IndexAny(rest, `"'`); q2 > 0 {
+					meta["mainClass"] = rest[:q2]
+				}
+			}
+		}
+		if strings.Contains(line, "org.springframework.boot") {
+			meta["springBoot"] = "true"
+		}
+		if line == "application" || strings.Contains(line, `id("application")`) || strings.Contains(line, `id 'application'`) {
+			meta["application"] = "true"
 		}
 	}
 	return meta
+}
+
+func parseGradleRootName(src string) string {
+	for _, raw := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "rootProject.name") {
+			if eq := strings.IndexByte(line, '='); eq >= 0 {
+				return strings.Trim(strings.TrimSpace(line[eq+1:]), `"'`)
+			}
+		}
+	}
+	return ""
 }

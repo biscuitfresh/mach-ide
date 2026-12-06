@@ -101,6 +101,20 @@ func builtinProjectTemplates() []ProjectTemplate {
 			},
 		},
 		{
+			ID:          "java-gradle",
+			Name:        "Java Application (Gradle)",
+			Category:    "Java",
+			Description: "Java 21 Gradle Kotlin DSL project with build.gradle.kts, settings.gradle.kts, Main.java, and JUnit 5 tests",
+			EntryFile:   "src/main/java/com/example/Main.java",
+			Files: []string{
+				"settings.gradle.kts",
+				"build.gradle.kts",
+				"src/main/java/com/example/Main.java",
+				"src/test/java/com/example/MainTest.java",
+				".gitignore",
+			},
+		},
+		{
 			ID:          "empty",
 			Name:        "Empty Project",
 			Category:    "General",
@@ -487,6 +501,77 @@ class PolyglotApp extends StatelessWidget {
     </build>
 </project>
 `, groupID, artifact, pkg),
+			mainRel: fmt.Sprintf(`package %s;
+
+public class Main {
+    public static String greet(String target) {
+        return "Hello from " + target + "!";
+    }
+
+    public static void main(String[] args) {
+        System.out.println(greet("%s"));
+    }
+}
+`, pkg, projectName),
+			testRel: fmt.Sprintf(`package %s;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class MainTest {
+    @Test
+    void greetsProject() {
+        assertEquals("Hello from %s!", Main.greet("%s"));
+    }
+}
+`, pkg, projectName, projectName),
+			".gitignore": javaGitignore,
+		}, mainRel, nil
+
+	case "java-gradle":
+		pkg := sanitizeJavaPackage(modulePath, projectName)
+		pkgDir := strings.ReplaceAll(pkg, ".", "/")
+		artifact := strings.ToLower(strings.ReplaceAll(projectName, "_", "-"))
+		groupID := pkg
+		if dot := strings.LastIndexByte(pkg, '.'); dot > 0 {
+			groupID = pkg[:dot]
+		}
+		mainRel := fmt.Sprintf("src/main/java/%s/Main.java", pkgDir)
+		testRel := fmt.Sprintf("src/test/java/%s/MainTest.java", pkgDir)
+		javaGitignore := gitignore + "target/\n.gradle/\n*.class\n*.jar\n"
+		return map[string]string{
+			"settings.gradle.kts": fmt.Sprintf("rootProject.name = \"%s\"\n", artifact),
+			"build.gradle.kts": fmt.Sprintf(`plugins {
+    java
+    application
+}
+
+group = "%s"
+version = "1.0.0-SNAPSHOT"
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation(platform("org.junit:junit-bom:5.11.3"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+}
+
+application {
+    mainClass = "%s.Main"
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+`, groupID, pkg),
 			mainRel: fmt.Sprintf(`package %s;
 
 public class Main {

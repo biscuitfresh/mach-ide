@@ -2369,7 +2369,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'workspace.listTemplates':
         return <String, dynamic>{
-          'count': 6,
+          'count': 7,
           'templates': <Map<String, dynamic>>[
             <String, dynamic>{
               'id': 'go-cli',
@@ -2410,6 +2410,14 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               'description': 'Java 21 Maven project with Main.java, JUnit 5 test suite, pom.xml, and .gitignore',
               'entryFile': 'src/main/java/com/example/Main.java',
               'files': <String>['pom.xml', 'src/main/java/com/example/Main.java', 'src/test/java/com/example/MainTest.java', '.gitignore'],
+            },
+            <String, dynamic>{
+              'id': 'java-gradle',
+              'name': 'Java Application (Gradle)',
+              'category': 'Java',
+              'description': 'Java 21 Gradle Kotlin DSL project with build.gradle.kts, settings.gradle.kts, Main.java, and JUnit 5 tests',
+              'entryFile': 'src/main/java/com/example/Main.java',
+              'files': <String>['settings.gradle.kts', 'build.gradle.kts', 'src/main/java/com/example/Main.java', 'src/test/java/com/example/MainTest.java', '.gitignore'],
             },
             <String, dynamic>{
               'id': 'empty',

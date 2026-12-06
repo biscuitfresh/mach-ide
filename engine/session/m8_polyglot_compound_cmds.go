@@ -183,6 +183,22 @@ func (s *Session) resolveConfigToSpecsLocked(cfg runengine.Configuration, byID m
 			WorkingDir: cfg.WorkingDir,
 			Env:        append([]string(nil), cfg.Env...),
 		}}
+	case runengine.ConfigGradleTask:
+		task := strings.TrimSpace(cfg.Target)
+		if task == "" {
+			task = "build"
+		}
+		bin, _ := langjava.ResolveGradleBinary(cfg.WorkingDir, s.javaToolchain)
+		args := append([]string{task}, cfg.Args...)
+		return []runengine.ProcessSpec{{
+			ID:         cfg.ID,
+			Name:       cfg.Name,
+			Kind:       cfg.Kind,
+			Binary:     bin,
+			Args:       args,
+			WorkingDir: cfg.WorkingDir,
+			Env:        append([]string(nil), cfg.Env...),
+		}}
 	case runengine.ConfigShellCommand:
 		cmdLine := strings.TrimSpace(cfg.Target)
 		if cmdLine == "" {

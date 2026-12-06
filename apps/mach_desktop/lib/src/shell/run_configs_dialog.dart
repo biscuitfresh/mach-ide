@@ -47,6 +47,8 @@ class RunConfigurationsDialog extends StatefulWidget {
         return Icons.coffee_outlined;
       case 'java.test':
         return Icons.science_outlined;
+      case 'java.gradleTask':
+        return Icons.build_circle_outlined;
       case 'compound.fullstack':
         return Icons.layers_outlined;
       case 'shell.command':
@@ -68,6 +70,7 @@ class _RunConfigurationsDialogState extends State<RunConfigurationsDialog> {
     ('flutter.test', 'Flutter Test'),
     ('java.app', 'Java Run (Maven / Gradle / JDK)'),
     ('java.test', 'Java Test (JUnit)'),
+    ('java.gradleTask', 'Gradle Task (./gradlew)'),
     ('compound.fullstack', 'Compound Stack'),
     ('shell.command', 'Shell Command'),
   ];

@@ -24,10 +24,12 @@ class FileSymbolEntry {
 List<FileSymbolEntry> extractOutlineSymbols(List<String> lines) {
   final RegExp goFuncRe = RegExp(r'^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)');
   final RegExp goTypeRe = RegExp(r'^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface|\S+)');
-  final RegExp dartClassRe =
-      RegExp(r'^(?:abstract\s+)?(class|enum|mixin|extension)\s+([A-Za-z_][A-Za-z0-9_]*)');
-  final RegExp dartTopFnRe =
-      RegExp(r'^(?:Future<[^>]+>|void|String|int|double|bool|Widget|dynamic|[A-Z][A-Za-z0-9_<>?]*)\s+([a-zA-Z_][A-Za-z0-9_]*)\s*\(');
+  final RegExp dartClassRe = RegExp(
+    r'^(?:(?:public|private|protected|abstract|final|sealed|static)\s+)*(class|interface|enum|record|mixin|extension)\s+([A-Za-z_][A-Za-z0-9_]*)',
+  );
+  final RegExp dartTopFnRe = RegExp(
+    r'^(?:(?:public|private|protected|static|final|synchronized|abstract|default)\s+)*(?:Future<[^>]+>|void|String|int|long|double|float|boolean|bool|Widget|dynamic|[A-Z][A-Za-z0-9_<>?,\s]*)\s+([a-zA-Z_][A-Za-z0-9_]*)\s*\(',
+  );
 
   final List<FileSymbolEntry> out = <FileSymbolEntry>[];
   for (int i = 0; i < lines.length; i++) {

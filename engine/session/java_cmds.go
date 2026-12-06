@@ -13,6 +13,7 @@ import (
 	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/runengine"
+	"mach.dev/engine/text"
 )
 
 const jdtlsInstallHint = "Install Eclipse JDT Language Server (`jdtls`) and ensure `jdtls` is on PATH"
@@ -264,6 +265,174 @@ func registerJavaCommands(reg *CommandRegistry) {
 			}, nil
 		},
 	})
+
+	reg.Register(CommandSpec{
+		ID:          "java.organizeImports",
+		Summary:     "Remove unused imports, add unambiguous missing JDK/JUnit imports, and sort Java import groups (Ctrl+Alt+O)",
+		ParamSchema: `{"docId": "string", "addMissing": "optional bool (default true)"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				DocID      string `json:"docId"`
+				AddMissing *bool  `json:"addMissing"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			addMissing := true
+			if p.AddMissing != nil {
+				addMissing = *p.AddMissing
+			}
+			s.mu.Lock()
+			before, ok := s.docs[doc.DocID(p.DocID)]
+			if !ok {
+				s.mu.Unlock()
+				return nil, ErrUnknownDoc
+			}
+			if before.Language != doc.LangJava {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: document %q is not a Java file", ErrInvalidParams, p.DocID)
+			}
+			orig := before.Rope.String()
+			org := langjava.OrganizeImports(orig, addMissing)
+			if !org.Changed {
+				s.mu.Unlock()
+				return map[string]any{
+					"docId":    string(before.ID),
+					"changed":  false,
+					"revision": before.Revision,
+					"removed":  org.Removed,
+					"added":    org.Added,
+					"kept":     org.Kept,
+				}, nil
+			}
+			nextRope, rErr := text.NewRope(org.Source)
+			if rErr != nil {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, rErr)
+			}
+			after := before.RebaseAfterEdit(nextRope, 0, len(orig), len(org.Source))
+			s.commitEditLocked(before, after, "java.organizeImports", 0, len(orig), len(org.Source))
+			s.mu.Unlock()
+			s.syncDocToLSPImmediate(after)
+			return map[string]any{
+				"docId":    string(after.ID),
+				"changed":  true,
+				"revision": after.Revision,
+				"removed":  org.Removed,
+				"added":    org.Added,
+				"kept":     org.Kept,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "java.gradleTasks",
+		Summary:     "Inspect Gradle settings, plugins, subprojects, dependencies, wrapper, and runnable tasks",
+		ParamSchema: `{"dir": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Dir string `json:"dir"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			s.mu.RLock()
+			workDir := strings.TrimSpace(p.Dir)
+			if workDir == "" {
+				workDir = s.workspace.RootDir
+			}
+			s.mu.RUnlock()
+			if workDir == "" {
+				return nil, fmt.Errorf("%w: dir or open workspace is required", ErrInvalidParams)
+			}
+			proj := langjava.InspectGradleProject(workDir, func(path string) ([]byte, error) {
+				return s.fsys.ReadFile(path, 2<<20)
+			})
+			return map[string]any{
+				"project": proj,
+				"count":   len(proj.Tasks),
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "java.runGradleTask",
+		Summary:     "Run a Gradle task (preferring ./gradlew wrapper) and persist/select its Gradle run configuration",
+		ParamSchema: `{"dir": "optional string", "task": "string", "args": "optional []string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Dir  string   `json:"dir"`
+				Task string   `json:"task"`
+				Args []string `json:"args"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			task := strings.TrimSpace(p.Task)
+			if task == "" {
+				task = "build"
+			}
+			s.mu.Lock()
+			workDir := strings.TrimSpace(p.Dir)
+			if workDir == "" {
+				workDir = s.workspace.RootDir
+			}
+			tc := s.ensureJavaToolchainLocked()
+			s.mu.Unlock()
+			if workDir == "" {
+				return nil, fmt.Errorf("%w: dir or open workspace is required", ErrInvalidParams)
+			}
+
+			cfg := s.upsertRunConfigForGradleTask(workDir, task, p.Args)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			res := langjava.RunGradleTask(ctx, workDir, task, p.Args, tc)
+			return map[string]any{
+				"task":          task,
+				"result":        res,
+				"configuration": cfg,
+			}, nil
+		},
+	})
+}
+
+func (s *Session) upsertRunConfigForGradleTask(workDir, task string, args []string) runengine.Configuration {
+	cleanDir := filepath.Clean(workDir)
+	cleanTask := strings.TrimSpace(task)
+	if cleanTask == "" {
+		cleanTask = "build"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg := runengine.Configuration{
+		ID:         "gradle-task:" + cleanTask,
+		Name:       "Gradle " + cleanTask + " (" + filepath.Base(cleanDir) + ")",
+		Kind:       runengine.ConfigGradleTask,
+		WorkingDir: cleanDir,
+		Target:     cleanTask,
+		Args:       append([]string(nil), args...),
+		Debugger:   dap.AdapterJava,
+		Temporary:  true,
+	}
+	if s.hiddenRunConfigIDs != nil {
+		delete(s.hiddenRunConfigIDs, cfg.ID)
+	}
+	replaced := false
+	for i := range s.runConfigs {
+		if s.runConfigs[i].ID == cfg.ID {
+			s.runConfigs[i] = cfg
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.runConfigs = append(s.runConfigs, cfg)
+	}
+	s.saveRunConfigsToDiskLocked()
+	return cfg
 }
 
 func (s *Session) upsertRunConfigForJavaTarget(

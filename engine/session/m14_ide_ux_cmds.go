@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/text"
 )
@@ -30,10 +31,41 @@ type CompletionCandidate struct {
 
 const maxFallbackDiagBytes = 512 << 10 // 512 KiB fast syntax-check guard
 
-// applyFallbackDiagnostics populates fast in-process Go syntax diagnostics when
-// `gopls` is not attached so live squiggles & PROBLEMS work out of the box.
+// applyFallbackDiagnostics populates fast in-process Go & Java syntax diagnostics when
+// `gopls` / `jdtls` is not attached so live squiggles & PROBLEMS work out of the box.
 func (s *Session) applyFallbackDiagnostics(snap doc.BufferSnapshot) {
-	if snap.Language != doc.LangGo || snap.Rope.ByteLen() == 0 || snap.Rope.ByteLen() > maxFallbackDiagBytes {
+	if snap.Rope.ByteLen() == 0 || snap.Rope.ByteLen() > maxFallbackDiagBytes {
+		return
+	}
+	if snap.Language == doc.LangJava {
+		src := snap.Rope.String()
+		rawDiags := langjava.CheckSyntaxDiagnostics(src)
+		nextDiags := make([]doc.Diagnostic, 0, len(rawDiags))
+		for _, rd := range rawDiags {
+			nextDiags = append(nextDiags, doc.Diagnostic{
+				Start:    text.Anchor{Offset: clampInt(rd.Offset, 0, snap.Rope.ByteLen()), Bias: text.BiasLeft},
+				End:      text.Anchor{Offset: clampInt(rd.EndOff, 0, snap.Rope.ByteLen()), Bias: text.BiasRight},
+				Severity: doc.SeverityError,
+				Source:   "java/syntax",
+				Message:  rd.Message,
+			})
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		cur, ok := s.docs[snap.ID]
+		if !ok || cur.Revision != snap.Revision {
+			return
+		}
+		for _, existing := range cur.Diagnostics {
+			if existing.Source != "" && existing.Source != "java/syntax" {
+				return
+			}
+		}
+		cur.Diagnostics = nextDiags
+		s.docs[snap.ID] = cur
+		return
+	}
+	if snap.Language != doc.LangGo {
 		return
 	}
 	src := snap.Rope.String()
@@ -464,6 +496,24 @@ func languageFallbackKeywords(lang doc.LanguageID) []CompletionCandidate {
 			{Label: "final", Kind: "keyword", Detail: "Dart keyword", InsertText: "final"},
 			{Label: "const", Kind: "keyword", Detail: "Dart keyword", InsertText: "const"},
 			{Label: "return", Kind: "keyword", Detail: "Dart keyword", InsertText: "return"},
+		}
+	case doc.LangJava:
+		return []CompletionCandidate{
+			{Label: "public", Kind: "keyword", Detail: "Java access modifier", InsertText: "public"},
+			{Label: "private", Kind: "keyword", Detail: "Java access modifier", InsertText: "private"},
+			{Label: "class", Kind: "keyword", Detail: "Java class declaration", InsertText: "class"},
+			{Label: "interface", Kind: "keyword", Detail: "Java interface declaration", InsertText: "interface"},
+			{Label: "record", Kind: "keyword", Detail: "Java record declaration", InsertText: "record"},
+			{Label: "System.out.println", Kind: "function", Detail: "java.io.PrintStream", InsertText: "System.out.println"},
+			{Label: "String", Kind: "class", Detail: "java.lang.String", InsertText: "String"},
+			{Label: "List", Kind: "interface", Detail: "java.util.List", InsertText: "List"},
+			{Label: "Map", Kind: "interface", Detail: "java.util.Map", InsertText: "Map"},
+			{Label: "Optional", Kind: "class", Detail: "java.util.Optional", InsertText: "Optional"},
+			{Label: "Stream", Kind: "interface", Detail: "java.util.stream.Stream", InsertText: "Stream"},
+			{Label: "CompletableFuture", Kind: "class", Detail: "java.util.concurrent.CompletableFuture", InsertText: "CompletableFuture"},
+			{Label: "@Override", Kind: "keyword", Detail: "java.lang.Override", InsertText: "@Override"},
+			{Label: "@Test", Kind: "keyword", Detail: "org.junit.jupiter.api.Test", InsertText: "@Test"},
+			{Label: "return", Kind: "keyword", Detail: "Java keyword", InsertText: "return"},
 		}
 	default:
 		return []CompletionCandidate{

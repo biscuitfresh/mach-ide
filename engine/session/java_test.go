@@ -3,6 +3,7 @@ package session_test
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mach.dev/engine/doc"
@@ -134,5 +135,141 @@ func TestJavaWorkspaceSyntaxGutterIndexAndWizard(t *testing.T) {
 	}
 	if _, err := s.Dispatch("java.lspStatus", json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("java.lspStatus failed: %v", err)
+	}
+}
+
+func TestJavaOrganizeImportsFormatContextActionsAndGradle(t *testing.T) {
+	mem := vfs.NewMemFS()
+	s := session.New(mem)
+	defer s.Close()
+
+	// 1. Create a Gradle Java project via workspace.createProject (`java-gradle`).
+	createRaw, err := s.Dispatch("workspace.createProject", json.RawMessage(`{
+		"parentDir": "/projects",
+		"name": "payments_svc",
+		"template": "java-gradle",
+		"modulePath": "com.acme.payments",
+		"openAfterCreate": true,
+		"initGit": false
+	}`))
+	if err != nil {
+		t.Fatalf("workspace.createProject java-gradle failed: %v", err)
+	}
+	created := createRaw.(map[string]any)
+	rootDir := created["rootDir"].(string)
+	entryFile := created["entryFile"].(string)
+
+	// 2. Verify Gradle facet and synthesized Gradle Run/Tests/Build configs.
+	wsRaw, err := s.Dispatch("workspace.inspect", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("workspace.inspect failed: %v", err)
+	}
+	ws := wsRaw.(map[string]any)["workspace"].(project.Workspace)
+	if !ws.HasFacet(project.FacetJavaGradle) {
+		t.Fatalf("expected FacetJavaGradle on created workspace, got %+v", ws.Modules)
+	}
+
+	cfgsRaw, err := s.Dispatch("run.listConfigurations", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("run.listConfigurations failed: %v", err)
+	}
+	cfgs := cfgsRaw.([]runengine.Configuration)
+	gradleTargets := map[string]bool{}
+	for _, c := range cfgs {
+		if c.Kind == runengine.ConfigGradleTask {
+			gradleTargets[c.Target] = true
+		}
+	}
+	if !gradleTargets["run"] || !gradleTargets["test"] || !gradleTargets["build"] {
+		t.Fatalf("expected Gradle run/test/build configs, got %+v", cfgs)
+	}
+
+	// 3. Verify java.gradleTasks parses settings.gradle.kts & build.gradle.kts.
+	tasksRaw, err := s.Dispatch("java.gradleTasks", json.RawMessage(`{"dir":"`+filepath.ToSlash(rootDir)+`"}`))
+	if err != nil {
+		t.Fatalf("java.gradleTasks failed: %v", err)
+	}
+	if tasksRaw.(map[string]any)["count"].(int) < 5 {
+		t.Fatalf("expected >= 5 Gradle tasks, got %+v", tasksRaw)
+	}
+
+	// 4. Write a messy Java file with unused + missing imports and verify organizeImports + format + contextActions!
+	messyPath := filepath.Join(rootDir, "src", "main", "java", "com", "acme", "payments", "Ledger.java")
+	messySrc := `package com.acme.payments;
+
+import java.util.Set;
+import java.io.File;
+
+public class Ledger {
+public Optional<List<String>> entries() {
+return Optional.empty();
+}
+}
+`
+	if _, err := mem.WriteFileAtomic(messyPath, []byte(messySrc), "test"); err != nil {
+		t.Fatalf("write Ledger.java: %v", err)
+	}
+	openRaw, err := s.Dispatch("doc.open", json.RawMessage(`{"path":"`+filepath.ToSlash(messyPath)+`"}`))
+	if err != nil {
+		t.Fatalf("doc.open Ledger.java: %v", err)
+	}
+	docID := string(openRaw.(map[string]any)["docId"].(doc.DocID))
+
+	// Alt+Enter Context Actions should suggest missing imports (`java.util.List`, `java.util.Optional`), organizeImports, and format.
+	ctxRaw, err := s.Dispatch("code.contextActions", json.RawMessage(`{"docId":"`+docID+`","line":6}`))
+	if err != nil {
+		t.Fatalf("code.contextActions: %v", err)
+	}
+	if ctxRaw.(map[string]any)["count"].(int) < 3 {
+		t.Fatalf("expected >= 3 Java context actions, got %+v", ctxRaw)
+	}
+
+	// Run java.organizeImports -> removes unused Set & File, adds List & Optional!
+	orgRaw, err := s.Dispatch("java.organizeImports", json.RawMessage(`{"docId":"`+docID+`"}`))
+	if err != nil {
+		t.Fatalf("java.organizeImports: %v", err)
+	}
+	if orgRaw.(map[string]any)["changed"] != true {
+		t.Fatalf("expected java.organizeImports changed=true, got %+v", orgRaw)
+	}
+
+	// Run editor.format (Ctrl+Alt+L) -> indents body to 4 spaces!
+	fmtRaw, err := s.Dispatch("editor.format", json.RawMessage(`{"docId":"`+docID+`"}`))
+	if err != nil {
+		t.Fatalf("editor.format Java: %v", err)
+	}
+	if fmtRaw.(map[string]any)["changed"] != true {
+		t.Fatalf("expected editor.format changed=true on messy Java file")
+	}
+
+	snapRaw, err := s.Dispatch("editor.displaySnapshot", json.RawMessage(`{"docId":"`+docID+`","startLine":0,"maxLines":40}`))
+	if err != nil {
+		t.Fatalf("displaySnapshot: %v", err)
+	}
+	var joined strings.Builder
+	for _, l := range snapRaw.(editorview.EditorDisplaySnapshot).Lines {
+		joined.WriteString(l.Text)
+		joined.WriteByte('\n')
+	}
+	body := joined.String()
+	if strings.Contains(body, "java.util.Set") || !strings.Contains(body, "import java.util.List;") || !strings.Contains(body, "import java.util.Optional;") {
+		t.Fatalf("unexpected organized imports in Ledger.java:\n%s", body)
+	}
+	if !strings.Contains(body, "    public Optional<List<String>> entries() {") {
+		t.Fatalf("expected 4-space Java indentation after editor.format:\n%s", body)
+	}
+
+	// 5. Verify Java fallback diagnostics catch syntax error in Problems dock.
+	brokenPath := filepath.Join(filepath.Dir(entryFile), "Broken.java")
+	_, _ = mem.WriteFileAtomic(brokenPath, []byte("package com.acme.payments\npublic class Broken {\n"), "test")
+	if _, err := s.Dispatch("doc.open", json.RawMessage(`{"path":"`+filepath.ToSlash(brokenPath)+`"}`)); err != nil {
+		t.Fatalf("doc.open Broken.java: %v", err)
+	}
+	probRaw, err := s.Dispatch("workspace.problems", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("workspace.problems: %v", err)
+	}
+	if probRaw.(map[string]any)["errors"].(int) < 1 {
+		t.Fatalf("expected Java fallback syntax error in workspace.problems, got %+v", probRaw)
 	}
 }

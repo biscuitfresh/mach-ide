@@ -3580,6 +3580,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _invokeCommand('window.openKeymap'),
         const SingleActivator(LogicalKeyboardKey.keyS, control: true, alt: true):
             _openSettingsDialog,
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true, alt: true):
+            _organizeActiveImports,
         if (_keymapProfile?.preset != 'eclipse')
           const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
               _openFindInFilesDialog,
@@ -5583,6 +5585,51 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
       if (mounted) {
         setState(() => _statusMessage = 'go.runTarget failed: $err');
+      }
+    }
+  }
+
+  Future<void> _organizeActiveImports() async {
+    if (_openTabs.isEmpty || _activeSnapshot.docId.isEmpty) return;
+    final String docId = _activeSnapshot.docId;
+    try {
+      if (_activeSnapshot.language == 'java' || _activeSnapshot.path.endsWith('.java')) {
+        final dynamic res = await widget.client.dispatchCommand(
+          'java.organizeImports',
+          <String, dynamic>{'docId': docId, 'addMissing': true},
+        );
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{'docId': docId, 'startLine': _activeSnapshot.startLine, 'maxLines': 120},
+        );
+        if (!mounted) return;
+        if (snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
+        final bool changed = res is Map<String, dynamic> && res['changed'] == true;
+        setState(() {
+          _statusMessage = changed
+              ? 'Organized Java imports (Ctrl+Alt+O)'
+              : 'Java imports already organized';
+        });
+      } else if (_activeSnapshot.language == 'go' || _activeSnapshot.path.endsWith('.go')) {
+        await widget.client.dispatchCommand(
+          'code.contextActions',
+          <String, dynamic>{'docId': docId, 'applyActionId': 'go.organizeImports'},
+        );
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{'docId': docId, 'startLine': _activeSnapshot.startLine, 'maxLines': 120},
+        );
+        if (!mounted) return;
+        if (snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
+        setState(() => _statusMessage = 'Organized Go imports (Ctrl+Alt+O)');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Organize imports failed: $err');
       }
     }
   }

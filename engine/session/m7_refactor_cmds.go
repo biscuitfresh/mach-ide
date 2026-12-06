@@ -9,6 +9,7 @@ import (
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/langgo"
+	"mach.dev/engine/langjava"
 	"mach.dev/engine/refactor"
 	"mach.dev/engine/text"
 )
@@ -205,8 +206,71 @@ func registerM7RefactorCommands(reg *CommandRegistry) {
 						return nil, selErr
 					}
 					plan, err = refactor.PlanWrapFlutterWidget(snap, lo, hi, "Center")
+				case "java.organizeImports":
+					orig := snap.Rope.String()
+					org := langjava.OrganizeImports(orig, true)
+					if !org.Changed {
+						return map[string]any{
+							"applied": false,
+							"changed": false,
+							"summary": "Java imports already organized",
+						}, nil
+					}
+					cleanPath := filepath.Clean(snap.Path)
+					plan, err = refactor.BuildPlan(
+						refactor.Kind("java.organizeImports"),
+						"Organize Java Imports",
+						map[string]doc.BufferSnapshot{cleanPath: snap},
+						map[string][]refactor.TextEdit{
+							cleanPath: {{StartOffset: 0, EndOffset: len(orig), NewText: org.Source}},
+						},
+					)
+				case "java.format":
+					orig := snap.Rope.String()
+					formatted, changed, _, fmtErr := langjava.FormatSource(orig, "")
+					if fmtErr != nil {
+						return nil, fmt.Errorf("%w: %v", ErrInvalidParams, fmtErr)
+					}
+					if !changed {
+						return map[string]any{
+							"applied": false,
+							"changed": false,
+							"summary": "Java file already formatted",
+						}, nil
+					}
+					cleanPath := filepath.Clean(snap.Path)
+					plan, err = refactor.BuildPlan(
+						refactor.Kind("java.format"),
+						"Reformat Java File",
+						map[string]doc.BufferSnapshot{cleanPath: snap},
+						map[string][]refactor.TextEdit{
+							cleanPath: {{StartOffset: 0, EndOffset: len(orig), NewText: formatted}},
+						},
+					)
 				default:
-					return nil, fmt.Errorf("%w: unknown quick intention %q", ErrInvalidParams, p.ApplyActionID)
+					if strings.HasPrefix(p.ApplyActionID, "java.addImport:") {
+						fqn := strings.TrimPrefix(p.ApplyActionID, "java.addImport:")
+						orig := snap.Rope.String()
+						nextSrc, changed := langjava.AddImport(orig, fqn)
+						if !changed {
+							return map[string]any{
+								"applied": false,
+								"changed": false,
+								"summary": "Import already present",
+							}, nil
+						}
+						cleanPath := filepath.Clean(snap.Path)
+						plan, err = refactor.BuildPlan(
+							refactor.Kind("java.addImport"),
+							"Import "+fqn,
+							map[string]doc.BufferSnapshot{cleanPath: snap},
+							map[string][]refactor.TextEdit{
+								cleanPath: {{StartOffset: 0, EndOffset: len(orig), NewText: nextSrc}},
+							},
+						)
+					} else {
+						return nil, fmt.Errorf("%w: unknown quick intention %q", ErrInvalidParams, p.ApplyActionID)
+					}
 				}
 				if err != nil {
 					return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
@@ -227,6 +291,36 @@ func registerM7RefactorCommands(reg *CommandRegistry) {
 						Params:    map[string]any{"docId": snap.ID, "applyActionId": "go.organizeImports"},
 					}}, actions...)
 				}
+			}
+			if snap.Language == doc.LangJava {
+				javaSrc := snap.Rope.String()
+				missing := langjava.MissingImportsForSource(javaSrc)
+				for _, fqn := range missing {
+					actionID := "java.addImport:" + fqn
+					actions = append(actions, refactor.ContextAction{
+						ID:        actionID,
+						Title:     "Import '" + fqn + "'",
+						Kind:      refactor.Kind("java.addImport"),
+						CommandID: "code.contextActions",
+						Params:    map[string]any{"docId": snap.ID, "applyActionId": actionID},
+					})
+				}
+				if org := langjava.OrganizeImports(javaSrc, true); org.Changed {
+					actions = append(actions, refactor.ContextAction{
+						ID:        "java.organizeImports",
+						Title:     "Organize Java Imports (Ctrl+Alt+O)",
+						Kind:      refactor.Kind("java.organizeImports"),
+						CommandID: "code.contextActions",
+						Params:    map[string]any{"docId": snap.ID, "applyActionId": "java.organizeImports"},
+					})
+				}
+				actions = append(actions, refactor.ContextAction{
+					ID:        "java.format",
+					Title:     "Reformat Java File (Ctrl+Alt+L)",
+					Kind:      refactor.Kind("java.format"),
+					CommandID: "code.contextActions",
+					Params:    map[string]any{"docId": snap.ID, "applyActionId": "java.format"},
+				})
 			}
 			return map[string]any{
 				"docId":   snap.ID,

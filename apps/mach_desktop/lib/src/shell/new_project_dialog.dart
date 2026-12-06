@@ -130,7 +130,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       _selectedTemplateId == 'go-service' ||
       _selectedTemplateId == 'polyglot-fullstack';
 
-  bool get _showsJavaPackage => _selectedTemplateId == 'java-cli';
+  bool get _showsJavaPackage =>
+      _selectedTemplateId == 'java-cli' || _selectedTemplateId == 'java-gradle';
 
   bool get _showsFlutterPlatforms =>
       _selectedTemplateId == 'flutter-app' ||
