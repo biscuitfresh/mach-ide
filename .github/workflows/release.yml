@@ -1,0 +1,237 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (.deb + Cross-OS CLI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.9'
+          channel: 'stable'
+
+      - name: Build Linux .deb and cross-OS mach-cli archives
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          chmod +x scripts/build-deb.sh scripts/package.sh
+          ./scripts/build-deb.sh "${VERSION}"
+          ./scripts/package.sh "${VERSION}"
+          mkdir -p release-assets
+          cp "dist/mach-ide_${VERSION}_amd64.deb" release-assets/
+          cp "dist/${VERSION}"/mach-"${VERSION}"-*.tar.gz release-assets/
+          ls -lh release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets/*
+
+  build-windows:
+    name: Build Windows (Setup .exe + Portable .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.9'
+          channel: 'stable'
+
+      - name: Build Windows engine CLI and Flutter desktop bundle
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $stage = Join-Path $PWD "dist\win-stage"
+          $out = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
+
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-s -w" -o (Join-Path $stage "mach-cli.exe") ./cmd/mach-cli
+
+          Push-Location apps/mach_desktop
+          flutter build windows --release
+          Pop-Location
+
+          Copy-Item -Recurse -Force "apps\mach_desktop\build\windows\x64\runner\Release\*" $stage
+          Copy-Item -Force "packaging\windows\mach.cmd" $stage
+          Copy-Item -Force "packaging\windows\mach-gui.vbs" $stage
+          Copy-Item -Force "LICENSE-MIT", "LICENSE-APACHE", "README.md" $stage
+
+          # Build portable .zip
+          $zipPath = Join-Path $out "mach-ide-$version-windows-x64-portable.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          # Build native Inno Setup installer (.exe)
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=$version" "/DStageDir=$stage" "/DOutputDir=$out" "packaging\windows\mach.iss"
+          Get-ChildItem $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets/*
+
+  build-macos:
+    name: Build macOS (.dmg + .zip)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.9'
+          channel: 'stable'
+
+      - name: Build macOS universal engine CLI and Flutter desktop .app/.dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          mkdir -p dist/macos-stage release-assets
+
+          # Build universal mach-cli (Apple Silicon + Intel)
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/mach-cli-arm64 ./cmd/mach-cli
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/mach-cli-amd64 ./cmd/mach-cli
+          lipo -create -output dist/mach-cli-universal dist/mach-cli-arm64 dist/mach-cli-amd64
+          chmod 0755 dist/mach-cli-universal
+
+          # Build Flutter macOS release app
+          (cd apps/mach_desktop && flutter build macos --release)
+
+          APP_DST="dist/macos-stage/Mach.app"
+          cp -R "apps/mach_desktop/build/macos/Build/Products/Release/mach_desktop.app" "${APP_DST}"
+          cp dist/mach-cli-universal "${APP_DST}/Contents/MacOS/mach-cli"
+          chmod 0755 "${APP_DST}/Contents/MacOS/mach-cli"
+
+          # Wrap Mach.app executable so double-clicking starts mach-cli serve automatically
+          mv "${APP_DST}/Contents/MacOS/mach_desktop" "${APP_DST}/Contents/MacOS/mach_desktop_bin"
+          cat > "${APP_DST}/Contents/MacOS/mach_desktop" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(cd "$(dirname "$0")" && pwd)"
+          RUNTIME_DIR="${TMPDIR:-/tmp}/mach"
+          mkdir -p "$RUNTIME_DIR"
+          chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+          SOCK="${MACH_SOCKET:-$RUNTIME_DIR/machd-$$.sock}"
+          TOKEN="${MACH_TOKEN:-$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')}"
+          DAEMON_PID=""
+          cleanup() {
+            if [[ -n "$DAEMON_PID" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+              kill "$DAEMON_PID" 2>/dev/null || true
+              wait "$DAEMON_PID" 2>/dev/null || true
+            fi
+            rm -f "$SOCK"
+          }
+          trap cleanup EXIT INT TERM
+          "$HERE/mach-cli" serve --socket "$SOCK" --token "$TOKEN" >/dev/null 2>&1 &
+          DAEMON_PID=$!
+          for _ in $(seq 1 50); do
+            [[ -S "$SOCK" ]] && break
+            kill -0 "$DAEMON_PID" 2>/dev/null || break
+            sleep 0.1
+          done
+          export MACH_SOCKET="$SOCK"
+          export MACH_TOKEN="$TOKEN"
+          export MACH_CLI_BIN="$HERE/mach-cli"
+          export MACH_SHOW_WELCOME="${MACH_SHOW_WELCOME:-1}"
+          "$HERE/mach_desktop_bin" "$@"
+          EOF
+          chmod 0755 "${APP_DST}/Contents/MacOS/mach_desktop"
+
+          # Ad-hoc re-sign bundle after adding mach-cli + wrapper
+          codesign --force --deep --sign - "${APP_DST}"
+
+          # Package .zip and .dmg
+          ditto -c -k --sequesterRsrc --keepParent "${APP_DST}" "release-assets/mach-ide-${VERSION}-macos.zip"
+          ln -s /Applications dist/macos-stage/Applications
+          hdiutil create -volname "Mach IDE ${VERSION}" -srcfolder dist/macos-stage -ov -format UDZO \
+            "release-assets/mach-ide-${VERSION}-macos.dmg"
+          ls -lh release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-all
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          (cd release-all && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-all/
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-all/* --clobber
+          else
+            gh release create "${TAG}" \
+              --title "Mach IDE ${TAG}" \
+              --generate-notes \
+              release-all/*
+          fi
