@@ -2431,12 +2431,31 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           }
 
           _selectedTreePath = newRel;
-          _statusMessage = '$verb $oldRel → $newRel';
+          final List<dynamic> updatedRefs =
+              res['updatedReferences'] as List<dynamic>? ?? const <dynamic>[];
+          final int refEdits = (res['referenceEditCount'] as num?)?.toInt() ?? 0;
+          _statusMessage = updatedRefs.isNotEmpty
+              ? '$verb $oldRel → $newRel (updated $refEdits references in ${updatedRefs.length} file${updatedRefs.length == 1 ? '' : 's'})'
+              : '$verb $oldRel → $newRel';
         });
       }
 
       if (movedActiveDocId != null && movedActiveDocId!.isNotEmpty) {
         await _switchToTab(movedActiveDocId!);
+      } else if ((res['updatedReferences'] as List<dynamic>? ?? const <dynamic>[]).isNotEmpty &&
+          _activeSnapshot.docId.isNotEmpty) {
+        // Refresh the active open buffer in case its imports/references were rewritten by the move.
+        final dynamic snapRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{
+            'docId': _activeSnapshot.docId,
+            'startLine': _activeSnapshot.startLine,
+            'maxLines': 120,
+          },
+        );
+        if (mounted && snapRaw is Map<String, dynamic>) {
+          _applySnapshotFast(EditorDisplaySnapshotDto.fromJson(snapRaw));
+        }
       }
       await _refreshWorkspaceTree();
       unawaited(_refreshGitBranchHeader());

@@ -291,6 +291,10 @@ func DiscoverContextActions(
 		}
 	}
 
+	if snap.Language == doc.LangJava {
+		actions = append(actions, discoverJavaContextActions(snap, line, col, selLo, selHi, hasSelection)...)
+	}
+
 	return actions
 }
 

@@ -34,7 +34,8 @@ func PlanExtractFunction(
 	snaps := map[string]doc.BufferSnapshot{cleanPath: snap}
 
 	var edits []TextEdit
-	if snap.Language == doc.LangGo {
+	switch snap.Language {
+	case doc.LangGo:
 		insertAt := findEnclosingGoDeclEnd(cleanPath, src, startOffset)
 		bodyLines := indentBlock(selected, "\t")
 		newFunc := fmt.Sprintf("\n\nfunc %s() {\n%s\n}\n", funcName, bodyLines)
@@ -43,7 +44,23 @@ func PlanExtractFunction(
 			{StartOffset: startOffset, EndOffset: endOffset, NewText: callExpr},
 			{StartOffset: insertAt, EndOffset: insertAt, NewText: newFunc},
 		}
-	} else {
+	case doc.LangJava:
+		insertAt := findEnclosingJavaClassClose(src, startOffset)
+		staticMod := ""
+		if isInsideJavaStaticMethod(src, startOffset) {
+			staticMod = "static "
+		}
+		bodyLines := indentBlock(selected, "        ")
+		newMethod := fmt.Sprintf("\n    private %svoid %s() {\n%s\n    }\n", staticMod, funcName, bodyLines)
+		callExpr := funcName + "();"
+		if !strings.HasSuffix(selected, ";") {
+			callExpr = funcName + "()"
+		}
+		edits = []TextEdit{
+			{StartOffset: startOffset, EndOffset: endOffset, NewText: callExpr},
+			{StartOffset: insertAt, EndOffset: insertAt, NewText: newMethod},
+		}
+	default:
 		insertAt := len(src)
 		bodyLines := indentBlock(selected, "  ")
 		newFunc := fmt.Sprintf("\n\nvoid %s() {\n%s\n}\n", funcName, bodyLines)

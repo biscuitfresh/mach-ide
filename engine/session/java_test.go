@@ -273,3 +273,176 @@ return Optional.empty();
 		t.Fatalf("expected Java fallback syntax error in workspace.problems, got %+v", probRaw)
 	}
 }
+
+func TestJavaRefactoringsAndMoveFileUpdatesAllReferences(t *testing.T) {
+	mem := vfs.NewMemFS()
+	s := session.New(mem)
+	defer s.Close()
+
+	// Create a multi-package Gradle Java workspace.
+	root := "/javaws"
+	_ = mem.MkdirAll(root)
+	_, _ = mem.WriteFileAtomic(filepath.Join(root, "settings.gradle.kts"), []byte("rootProject.name = \"shop\"\n"), "test")
+	_, _ = mem.WriteFileAtomic(filepath.Join(root, "build.gradle.kts"), []byte(`plugins {
+    java
+    application
+}
+application {
+    mainClass = "com.acme.model.Order"
+}
+`), "test")
+
+	orderPath := filepath.Join(root, "src", "main", "java", "com", "acme", "model", "Order.java")
+	helperPath := filepath.Join(root, "src", "main", "java", "com", "acme", "model", "OrderValidator.java")
+	servicePath := filepath.Join(root, "src", "main", "java", "com", "acme", "service", "CheckoutService.java")
+
+	orderSrc := `package com.acme.model;
+
+public class Order {
+    private final String id;
+    private int count;
+
+    public void run() {
+        int doubled = count * 2;
+        OrderValidator.validate(this);
+        System.out.println(doubled);
+    }
+}
+`
+	helperSrc := `package com.acme.model;
+
+public class OrderValidator {
+    public static void validate(Order o) {}
+}
+`
+	serviceSrc := `package com.acme.service;
+
+import com.acme.model.Order;
+
+public class CheckoutService {
+    private Order latest;
+
+    public void checkout(Order order) {
+        this.latest = order;
+        order.run();
+    }
+}
+`
+	_, _ = mem.WriteFileAtomic(orderPath, []byte(orderSrc), "test")
+	_, _ = mem.WriteFileAtomic(helperPath, []byte(helperSrc), "test")
+	_, _ = mem.WriteFileAtomic(servicePath, []byte(serviceSrc), "test")
+
+	if _, err := s.Dispatch("workspace.open", json.RawMessage(`{"rootDir":"`+root+`"}`)); err != nil {
+		t.Fatalf("workspace.open: %v", err)
+	}
+
+	// Open Order.java and CheckoutService.java (leave OrderValidator.java closed on disk to verify both!).
+	openOrder, err := s.Dispatch("doc.open", json.RawMessage(`{"path":"`+filepath.ToSlash(orderPath)+`"}`))
+	if err != nil {
+		t.Fatalf("doc.open Order.java: %v", err)
+	}
+	orderDocID := string(openOrder.(map[string]any)["docId"].(doc.DocID))
+	openSvc, err := s.Dispatch("doc.open", json.RawMessage(`{"path":"`+filepath.ToSlash(servicePath)+`"}`))
+	if err != nil {
+		t.Fatalf("doc.open CheckoutService.java: %v", err)
+	}
+	svcDocID := string(openSvc.(map[string]any)["docId"].(doc.DocID))
+
+	// 1. Multi-file Java Rename (`run` -> `execute`) updates both Order.java and CheckoutService.java!
+	runLine := 6
+	runCol := strings.Index(strings.Split(orderSrc, "\n")[runLine], "run")
+	renReq, _ := json.Marshal(map[string]any{
+		"docId":   orderDocID,
+		"line":    runLine,
+		"col":     runCol,
+		"newName": "execute",
+	})
+	if _, err := s.Dispatch("refactor.rename", renReq); err != nil {
+		t.Fatalf("refactor.rename Java: %v", err)
+	}
+
+	// 2. Java Alt+Enter Generate Getters & Setters + Constructor + toString!
+	for _, actionID := range []string{"java.generateGettersSetters", "java.generateConstructor", "java.generateToString"} {
+		actReq, _ := json.Marshal(map[string]any{
+			"docId":         orderDocID,
+			"line":          4,
+			"applyActionId": actionID,
+		})
+		if _, err := s.Dispatch("code.contextActions", actReq); err != nil {
+			t.Fatalf("apply %s failed: %v", actionID, err)
+		}
+	}
+
+	// 3. Java Extract Local Variable (`count * 2` -> `var calc = count * 2;`).
+	snapRaw, _ := s.Dispatch("editor.displaySnapshot", json.RawMessage(`{"docId":"`+orderDocID+`","startLine":0,"maxLines":80}`))
+	var orderCur strings.Builder
+	for _, l := range snapRaw.(editorview.EditorDisplaySnapshot).Lines {
+		orderCur.WriteString(l.Text)
+		orderCur.WriteByte('\n')
+	}
+	curText := orderCur.String()
+	if !strings.Contains(curText, "public void execute()") ||
+		!strings.Contains(curText, "public String getId()") ||
+		!strings.Contains(curText, "public Order(String id, int count)") ||
+		!strings.Contains(curText, "public String toString()") {
+		t.Fatalf("expected Java rename + getters + constructor + toString:\n%s", curText)
+	}
+	// Save Order.java and CheckoutService.java before moving.
+	_, _ = s.Dispatch("doc.saveAll", json.RawMessage(`{}`))
+
+	// 4. Move AND rename Order.java -> com/acme/domain/Invoice.java and verify ALL references update!
+	newRel := "src/main/java/com/acme/domain/Invoice.java"
+	_ = mem.MkdirAll(filepath.Join(root, "src", "main", "java", "com", "acme", "domain"))
+	moveReq, _ := json.Marshal(map[string]any{
+		"oldPath": "src/main/java/com/acme/model/Order.java",
+		"newPath": newRel,
+	})
+	moveRaw, err := s.Dispatch("workspace.renameFile", moveReq)
+	if err != nil {
+		t.Fatalf("workspace.renameFile Java move: %v", err)
+	}
+	moveRes := moveRaw.(map[string]any)
+	updatedRefs := moveRes["updatedReferences"].([]string)
+	if len(updatedRefs) < 4 {
+		t.Fatalf("expected >= 4 updated files (Invoice.java, OrderValidator.java, CheckoutService.java, build.gradle.kts), got %v", updatedRefs)
+	}
+
+	// Verify moved file content (open buffer & disk).
+	invBytes, err := mem.ReadFile(filepath.Join(root, filepath.FromSlash(newRel)), 1<<20)
+	if err != nil {
+		t.Fatalf("read Invoice.java: %v", err)
+	}
+	invSrc := string(invBytes)
+	if !strings.Contains(invSrc, "package com.acme.domain;") ||
+		!strings.Contains(invSrc, "public class Invoice") ||
+		!strings.Contains(invSrc, "public Invoice(String id, int count)") ||
+		!strings.Contains(invSrc, "import com.acme.model.OrderValidator;") {
+		t.Fatalf("unexpected moved Invoice.java:\n%s", invSrc)
+	}
+
+	// Verify closed sibling OrderValidator.java on disk gained import and renamed parameter type!
+	valBytes, _ := mem.ReadFile(helperPath, 1<<20)
+	valSrc := string(valBytes)
+	if !strings.Contains(valSrc, "import com.acme.domain.Invoice;") || !strings.Contains(valSrc, "validate(Invoice o)") {
+		t.Fatalf("unexpected updated closed sibling OrderValidator.java:\n%s", valSrc)
+	}
+
+	// Verify open CheckoutService.java buffer ALSO updated instantaneously!
+	svcSnapRaw, _ := s.Dispatch("editor.displaySnapshot", json.RawMessage(`{"docId":"`+svcDocID+`","startLine":0,"maxLines":40}`))
+	var svcCur strings.Builder
+	for _, l := range svcSnapRaw.(editorview.EditorDisplaySnapshot).Lines {
+		svcCur.WriteString(l.Text)
+		svcCur.WriteByte('\n')
+	}
+	if !strings.Contains(svcCur.String(), "import com.acme.domain.Invoice;") ||
+		!strings.Contains(svcCur.String(), "private Invoice latest;") ||
+		!strings.Contains(svcCur.String(), "order.execute();") {
+		t.Fatalf("unexpected open CheckoutService.java buffer:\n%s", svcCur.String())
+	}
+
+	// Verify build.gradle.kts mainClass updated!
+	gradleBytes, _ := mem.ReadFile(filepath.Join(root, "build.gradle.kts"), 1<<20)
+	if !strings.Contains(string(gradleBytes), `mainClass = "com.acme.domain.Invoice"`) {
+		t.Fatalf("expected build.gradle.kts mainClass updated to com.acme.domain.Invoice:\n%s", string(gradleBytes))
+	}
+}

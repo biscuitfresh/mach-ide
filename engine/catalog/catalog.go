@@ -119,6 +119,7 @@ func Items() []Item {
 		{ID: "workspace.problems", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Inspect Problems"}, Label: "Inspect Workspace Problems", ExpectedReach: ReachEngine},
 		{ID: "refactor.rename", Menu: "Refactor", MenuPath: []string{"Refactor", "Rename…"}, Label: "Rename…", DefaultShortcut: "Shift+F6", ExpectedReach: ReachEngine},
 		{ID: "refactor.extractFunction", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Method / Function…"}, Label: "Extract Method / Function…", DefaultShortcut: "Ctrl+Alt+M", ExpectedReach: ReachEngine},
+		{ID: "refactor.javaExtractVariable", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Java Local Variable…"}, Label: "Extract Java Local Variable…", DefaultShortcut: "Ctrl+Alt+V", ExpectedReach: ReachEngine},
 		{ID: "refactor.extractFlutterWidget", Menu: "Refactor", MenuPath: []string{"Refactor", "Extract Flutter Widget…"}, Label: "Extract Flutter Widget…", DefaultShortcut: "Ctrl+Alt+W", ExpectedReach: ReachEngine},
 		{ID: "refactor.goImplementInterface", Menu: "Refactor", MenuPath: []string{"Refactor", "Implement Go Interface…"}, Label: "Implement Go Interface…", DefaultShortcut: "Ctrl+I", ExpectedReach: ReachEngine},
 
