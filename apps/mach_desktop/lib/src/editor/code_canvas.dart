@@ -211,9 +211,10 @@ class CodeCanvasRenderBox extends RenderBox {
       'comment': ui.TextStyle(color: _tokens.syntaxComment, fontFamily: 'monospace'),
       'number': ui.TextStyle(color: _tokens.syntaxNumber, fontFamily: 'monospace'),
     };
-    _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: 0.56);
-    _gitModifiedPaint = Paint()..color = _tokens.accent.withValues(alpha: 0.58);
-    _gitDeletedPaint = Paint()..color = _tokens.errorRed.withValues(alpha: 0.65);
+    final bool isLight = _tokens.brightness == Brightness.light;
+    _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: isLight ? 0.85 : 0.56);
+    _gitModifiedPaint = Paint()..color = _tokens.accent.withValues(alpha: isLight ? 0.85 : 0.58);
+    _gitDeletedPaint = Paint()..color = _tokens.errorRed.withValues(alpha: isLight ? 0.88 : 0.65);
     _canvasBgPaint = Paint()..color = _tokens.canvasBg;
     _panelBgPaint = Paint()..color = _tokens.panelBg;
     _gutterBorderPaint = Paint()
@@ -226,7 +227,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _foldExpandedPaint = Paint()..color = _tokens.textSecondary;
     _foldCollapsedPaint = Paint()..color = _tokens.accent;
     _indentGuidePaint = Paint()
-      ..color = _tokens.borderSubtle.withValues(alpha: 0.45)
+      ..color = _tokens.borderSubtle.withValues(alpha: isLight ? 0.65 : 0.45)
       ..strokeWidth = 1.0;
     _wordOccurPaint = Paint()..color = _tokens.foldBadgeBg;
     _bracketFillPaint = Paint()..color = _tokens.selectionBg;

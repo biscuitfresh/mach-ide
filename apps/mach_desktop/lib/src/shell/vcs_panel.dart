@@ -1215,13 +1215,14 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
       String newCol = '';
       Color? bg;
       Color prefixColor = tokens.textSecondary;
+      final bool isLight = tokens.brightness == Brightness.light;
       if (prefix == '+') {
         newCol = '${curNew++}';
-        bg = tokens.runGreen.withValues(alpha: 0.12);
+        bg = tokens.runGreen.withValues(alpha: isLight ? 0.17 : 0.12);
         prefixColor = tokens.runGreen;
       } else if (prefix == '-') {
         oldCol = '${curOld++}';
-        bg = tokens.errorRed.withValues(alpha: 0.12);
+        bg = tokens.errorRed.withValues(alpha: isLight ? 0.16 : 0.12);
         prefixColor = tokens.errorRed;
       } else {
         oldCol = '${curOld++}';

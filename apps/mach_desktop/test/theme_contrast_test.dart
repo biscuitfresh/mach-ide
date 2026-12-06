@@ -53,6 +53,29 @@ void main() {
           reason: '${theme.id}: textSecondary on $surfaceName has contrast $secondaryRatio < 4.5',
         );
       }
+
+      // Syntax tokens must hold >= 4.5:1 contrast on canvasBg in light theme and remain distinct.
+      if (theme.brightness == Brightness.light) {
+        final List<(String, Color)> syntaxColors = <(String, Color)>[
+          ('syntaxKeyword', theme.syntaxKeyword),
+          ('syntaxType', theme.syntaxType),
+          ('syntaxFunction', theme.syntaxFunction),
+          ('syntaxString', theme.syntaxString),
+          ('syntaxComment', theme.syntaxComment),
+          ('syntaxNumber', theme.syntaxNumber),
+        ];
+        for (final (String name, Color fg) in syntaxColors) {
+          final double ratio = _contrastRatio(fg, theme.canvasBg);
+          expect(
+            ratio,
+            greaterThanOrEqualTo(4.5),
+            reason: '${theme.id}: $name on canvasBg has contrast $ratio < 4.5',
+          );
+        }
+        expect(theme.syntaxType, isNot(equals(theme.syntaxFunction)));
+        expect(theme.headerBg, isNot(equals(theme.panelBg)));
+        expect(theme.panelBg, isNot(equals(theme.canvasBg)));
+      }
     }
   });
 }
