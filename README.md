@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Mach IDE Logo" height="96" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v0.2.0" width="760" />
 </p>
-
-<h1 align="center">Mach <sub>v0.2.0</sub></h1>
 
 <p align="center">
   <strong>An IntelliJ-class polyglot IDE built for Go and Flutter — powered by a headless Go IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>

@@ -76,6 +76,13 @@ void main() {
         expect(theme.headerBg, isNot(equals(theme.panelBg)));
         expect(theme.panelBg, isNot(equals(theme.canvasBg)));
       }
+
+      // Always-dark obsidian brand badge / hero banner tokens must hold >= 4.5:1 contrast.
+      for (final Color bg in <Color>[theme.brandTileBg, theme.brandTileBgEnd]) {
+        expect(_contrastRatio(theme.brandTileText, bg), greaterThanOrEqualTo(4.5));
+        expect(_contrastRatio(theme.brandTileMuted, bg), greaterThanOrEqualTo(4.5));
+        expect(_contrastRatio(theme.brandTileAccent, bg), greaterThanOrEqualTo(4.5));
+      }
     }
   });
 }

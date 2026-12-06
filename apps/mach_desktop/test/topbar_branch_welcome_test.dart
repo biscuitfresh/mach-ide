@@ -178,6 +178,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('vcs.fetch'));
   });
+
+  testWidgets('Empty editor state, Settings brand header, and quick startup splash render cleanly',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(
+      MachApp(
+        client: client,
+        initialThemeId: 'islands-light',
+        showStartupSplash: true,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Startup splash is visible immediately on launch with Mach v0.2.0 branding.
+    final Finder splashFinder = find.byKey(const Key('mach_startup_splash'));
+    expect(splashFinder, findsOneWidget);
+    expect(find.descendant(of: splashFinder, matching: find.text('Mach')), findsOneWidget);
+    expect(find.descendant(of: splashFinder, matching: find.text('v0.2.0')), findsOneWidget);
+
+    // After the brief splash minimum beat + fade-out, splash unmounts cleanly.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(splashFinder, findsNothing);
+
+    // Closing the last open tab reveals the Mach Empty Editor State and hides breadcrumbs.
+    final Finder closeTabFinder = find.byIcon(Icons.close).first;
+    await tester.tap(closeTabFinder);
+    await tester.pumpAndSettle();
+
+    final Finder emptyBrand = find.byKey(const Key('mach_empty_editor_brand'));
+    expect(emptyBrand, findsOneWidget);
+    expect(find.byKey(const Key('mach_breadcrumb_bar')), findsNothing);
+    expect(find.descendant(of: emptyBrand, matching: find.text('Mach')), findsOneWidget);
+    expect(find.descendant(of: emptyBrand, matching: find.text('v0.2.0')), findsOneWidget);
+
+    // Opening Settings displays the obsidian Mach brand header banner.
+    await tester.tap(find.byKey(const Key('mach_topbar_settings_btn')));
+    await tester.pumpAndSettle();
+    final Finder settingsBrand = find.byKey(const Key('mach_settings_brand_header'));
+    expect(settingsBrand, findsOneWidget);
+    expect(find.descendant(of: settingsBrand, matching: find.text('Mach')), findsOneWidget);
+    expect(find.descendant(of: settingsBrand, matching: find.text('v0.2.0')), findsOneWidget);
+  });
 }
 
 class _NonRepoClient extends FallbackPreviewEngineClient {

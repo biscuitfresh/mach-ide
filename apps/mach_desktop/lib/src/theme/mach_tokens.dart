@@ -37,6 +37,12 @@ class MachTokens extends ThemeExtension<MachTokens> {
     required this.syntaxComment,
     required this.syntaxNumber,
     required this.cornerRadius,
+    this.brandTileBg = const Color(0xFF0B0F17),
+    this.brandTileBgEnd = const Color(0xFF151C2A),
+    this.brandTileBorder = const Color(0xFF2B354A),
+    this.brandTileText = const Color(0xFFF3F6FC),
+    this.brandTileMuted = const Color(0xFFA0AEC8),
+    this.brandTileAccent = const Color(0xFF7CB4FF),
   });
 
   final String id;
@@ -62,6 +68,15 @@ class MachTokens extends ThemeExtension<MachTokens> {
   final Color syntaxComment;
   final Color syntaxNumber;
   final double cornerRadius;
+
+  /// Always-dark obsidian brand badge / banner tokens so Mach's glowing wing
+  /// emblem remains crisp across both dark and light themes.
+  final Color brandTileBg;
+  final Color brandTileBgEnd;
+  final Color brandTileBorder;
+  final Color brandTileText;
+  final Color brandTileMuted;
+  final Color brandTileAccent;
 
   static const MachTokens islandsDark = MachTokens(
     id: 'islands-dark',

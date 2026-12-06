@@ -40,6 +40,7 @@ class MachShell extends StatefulWidget {
     this.workspaceDir,
     this.fallbackWorkspaceDir,
     this.showWelcomeIfEmpty = false,
+    this.showStartupSplash,
     this.autoBootstrap = false,
     this.zoom = 1.0,
     this.defaultZoom = 1.0,
@@ -54,6 +55,7 @@ class MachShell extends StatefulWidget {
   final String? workspaceDir;
   final String? fallbackWorkspaceDir;
   final bool showWelcomeIfEmpty;
+  final bool? showStartupSplash;
   final bool autoBootstrap;
   final double zoom;
   final double defaultZoom;
@@ -68,6 +70,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   DockLayoutDto _layout = const DockLayoutDto();
   (bool, bool, bool)? _savedIslandsBeforeCollapseAll;
   bool _showWelcomeScreen = false;
+  bool _splashMounted = false;
+  bool _splashVisible = false;
+  bool _splashMinElapsed = false;
+  bool _bootstrapFinished = false;
+  Timer? _splashMinTimer;
+  Timer? _splashMaxTimer;
+  Timer? _splashUnmountTimer;
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
@@ -326,24 +335,65 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _snapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto>(widget.initialSnapshot);
     _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
+    final bool useSplash = widget.showStartupSplash ?? (widget.client is UnixSocketEngineClient);
+    if (useSplash) {
+      _splashMounted = true;
+      _splashVisible = true;
+      _splashMinTimer = Timer(const Duration(milliseconds: 450), () {
+        _splashMinElapsed = true;
+        _tryDismissStartupSplash();
+      });
+      _splashMaxTimer = Timer(const Duration(milliseconds: 1600), _dismissStartupSplash);
+    }
     if (widget.client is UnixSocketEngineClient || widget.autoBootstrap) {
       Future<void>.microtask(_bootstrapFromDaemon);
     } else {
       Future<void>.microtask(() async {
-        await _loadKeymapAndJobs();
-        if (widget.showWelcomeIfEmpty) {
-          final String? wsDir = await _resolveStartupWorkspaceDir();
-          if (wsDir == null || wsDir.isEmpty) {
-            if (mounted) {
-              setState(() => _showWelcomeScreen = true);
+        try {
+          await _loadKeymapAndJobs();
+          if (widget.showWelcomeIfEmpty) {
+            final String? wsDir = await _resolveStartupWorkspaceDir();
+            if (wsDir == null || wsDir.isEmpty) {
+              if (mounted) {
+                setState(() => _showWelcomeScreen = true);
+              }
+              return;
             }
-            return;
           }
+          await _refreshWorkspaceTree();
+          await _refreshGitBranchHeader();
+        } finally {
+          _bootstrapFinished = true;
+          _tryDismissStartupSplash();
         }
-        await _refreshWorkspaceTree();
-        await _refreshGitBranchHeader();
       });
     }
+  }
+
+  void _tryDismissStartupSplash() {
+    if (!_splashMounted || !_splashVisible) return;
+    if (_splashMinElapsed && _bootstrapFinished) {
+      _dismissStartupSplash();
+    }
+  }
+
+  void _dismissStartupSplash() {
+    _splashMinTimer?.cancel();
+    _splashMaxTimer?.cancel();
+    if (!_splashMounted || !_splashVisible) return;
+    if (mounted) {
+      setState(() => _splashVisible = false);
+    } else {
+      _splashVisible = false;
+    }
+    _splashUnmountTimer?.cancel();
+    _splashUnmountTimer = Timer(const Duration(milliseconds: 280), () {
+      if (mounted) {
+        setState(() => _splashMounted = false);
+      } else {
+        _splashMounted = false;
+      }
+    });
   }
 
   @override
@@ -362,6 +412,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _splashMinTimer?.cancel();
+    _splashMaxTimer?.cancel();
+    _splashUnmountTimer?.cancel();
     _autoSaveTimer?.cancel();
     _outputCopiedTimer?.cancel();
     _treeHoverExpandTimer?.cancel();
@@ -841,6 +894,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           _statusMessage = 'machd bootstrap failed: $err';
         });
       }
+    } finally {
+      _bootstrapFinished = true;
+      _tryDismissStartupSplash();
     }
   }
 
@@ -3378,44 +3434,122 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Widget _wrapWithStartupSplash(MachTokens tokens, Widget child) {
+    if (!_splashMounted) return child;
+    return Stack(
+      children: <Widget>[
+        Positioned.fill(child: child),
+        Positioned.fill(
+          child: IgnorePointer(
+            ignoring: !_splashVisible,
+            child: AnimatedOpacity(
+              opacity: _splashVisible ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOut,
+              child: ColoredBox(
+                color: tokens.brandTileBg.withValues(alpha: 0.94),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        key: const Key('mach_startup_splash'),
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const MachBrandBanner(
+                            title: 'Mach',
+                            version: kMachVersion,
+                            subtitle: 'Native Polyglot IDE for Go & Flutter',
+                            logoSize: 54,
+                            fontSize: 28,
+                            padding: EdgeInsets.symmetric(horizontal: 26, vertical: 22),
+                            expand: true,
+                          ),
+                          const SizedBox(height: 14),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween<double>(begin: 0.12, end: 0.94),
+                              duration: const Duration(milliseconds: 500),
+                              curve: Curves.easeOutCubic,
+                              builder: (BuildContext _, double value, Widget? _) {
+                                return LinearProgressIndicator(
+                                  value: value,
+                                  minHeight: 2.5,
+                                  backgroundColor: tokens.brandTileBorder,
+                                  valueColor: AlwaysStoppedAnimation<Color>(tokens.brandTileAccent),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Starting Mach Engine…',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: tokens.brandTileMuted,
+                              fontFamily: kMachCodeFontFamily,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final MachTokens tokens = MachTokens.of(context);
     if (_showWelcomeScreen) {
-      return MachWelcomeScreen(
-        recentProjects: _recentProjects,
-        zoom: widget.zoom,
-        hasOpenWorkspace: _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty,
-        onNewProject: _openNewProjectDialog,
-        onOpenFolder: _openWorkspaceFolderDialog,
-        onCloneRepository: _openCloneRepositoryDialog,
-        onOpenProject: (String path) => _switchToWorkspace(path),
-        onRemoveRecentProject: (String path) async {
-          await widget.client.dispatchCommand(
-            'workspace.recentProjects',
-            <String, dynamic>{'action': 'remove', 'path': path},
-          );
-          await _refreshRecentProjects();
-        },
-        onSelectTheme: (String themeId) async {
-          await widget.onSetTheme?.call(themeId);
-          try {
+      return _wrapWithStartupSplash(
+        tokens,
+        MachWelcomeScreen(
+          recentProjects: _recentProjects,
+          zoom: widget.zoom,
+          hasOpenWorkspace: _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty,
+          onNewProject: _openNewProjectDialog,
+          onOpenFolder: _openWorkspaceFolderDialog,
+          onCloneRepository: _openCloneRepositoryDialog,
+          onOpenProject: (String path) => _switchToWorkspace(path),
+          onRemoveRecentProject: (String path) async {
             await widget.client.dispatchCommand(
-              'prefs.set',
-              <String, dynamic>{'theme': themeId},
+              'workspace.recentProjects',
+              <String, dynamic>{'action': 'remove', 'path': path},
             );
-          } catch (_) {}
-        },
-        onAdjustZoom: _adjustZoom,
-        onResetZoom: _resetZoom,
-        onOpenSettings: _openSettingsDialog,
-        onReturnToEditor: () => setState(() => _showWelcomeScreen = false),
+            await _refreshRecentProjects();
+          },
+          onSelectTheme: (String themeId) async {
+            await widget.onSetTheme?.call(themeId);
+            try {
+              await widget.client.dispatchCommand(
+                'prefs.set',
+                <String, dynamic>{'theme': themeId},
+              );
+            } catch (_) {}
+          },
+          onAdjustZoom: _adjustZoom,
+          onResetZoom: _resetZoom,
+          onOpenSettings: _openSettingsDialog,
+          onReturnToEditor: () => setState(() => _showWelcomeScreen = false),
+        ),
       );
     }
     final bool inspectorDetached = _layout.isDetached('flutterInspector');
     final bool runDetached = _layout.isDetached('run');
 
-    return CallbackShortcuts(
+    return _wrapWithStartupSplash(
+      tokens,
+      CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): () =>
             _invokeCommand('navigate.searchEverywhere'),
@@ -3672,6 +3806,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -3886,7 +4021,141 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Widget _buildEmptyEditorCanvas(MachTokens tokens) {
+    Widget shortcutRow(String label, String keys) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 156,
+              child: Text(
+                label,
+                style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: tokens.borderSubtle),
+              ),
+              child: Text(
+                keys,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: kMachCodeFontFamily,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget actionPill({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: tokens.textPrimary,
+          backgroundColor: tokens.panelBg,
+          side: BorderSide(color: tokens.borderSubtle),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+        ),
+        onPressed: onTap,
+        icon: Icon(icon, size: 15, color: tokens.accent),
+        label: Text(label),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Container(
+        key: const Key('mach_empty_editor_brand'),
+        decoration: BoxDecoration(
+          color: tokens.canvasBg,
+          borderRadius: BorderRadius.circular(tokens.cornerRadius),
+          border: Border.all(color: tokens.borderSubtle),
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const MachBrandBanner(
+                  title: 'Mach',
+                  version: kMachVersion,
+                  subtitle: 'Native Polyglot IDE for Go & Flutter',
+                  logoSize: 52,
+                  fontSize: 26,
+                  padding: EdgeInsets.symmetric(horizontal: 26, vertical: 20),
+                ),
+                const SizedBox(height: 22),
+                Text(
+                  'No files are open. Pick a file from the Project tree or start with a command:',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: <Widget>[
+                    actionPill(
+                      icon: Icons.search,
+                      label: 'Search Everywhere',
+                      onTap: () => _invokeCommand('navigate.searchEverywhere'),
+                    ),
+                    actionPill(
+                      icon: Icons.add_box_outlined,
+                      label: 'New Project',
+                      onTap: _openNewProjectDialog,
+                    ),
+                    actionPill(
+                      icon: Icons.folder_open_outlined,
+                      label: 'Open Folder',
+                      onTap: _openWorkspaceFolderDialog,
+                    ),
+                    actionPill(
+                      icon: Icons.settings_outlined,
+                      label: 'Settings',
+                      onTap: _openSettingsDialog,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    shortcutRow('Search Everywhere', 'Ctrl+Shift+A'),
+                    shortcutRow('Find in Files', 'Ctrl+Shift+F'),
+                    shortcutRow('Open Workspace Folder', 'Ctrl+O'),
+                    shortcutRow('Settings', 'Ctrl+Alt+S'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildEditorArea(MachTokens tokens) {
+    if (_openTabs.isEmpty) {
+      return _buildEmptyEditorCanvas(tokens);
+    }
     Widget buildPane(String paneKey) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -4015,15 +4284,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 children: <Widget>[
                   Tooltip(
                     message: 'Mach v$kMachVersion',
-                    child: buildMachLogo(tokens, height: 18),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Mach',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        buildMachLogo(tokens, height: 22),
+                        const SizedBox(width: 7),
+                        Container(width: 1, height: 14, color: tokens.borderSubtle),
+                        const SizedBox(width: 7),
+                        Text(
+                          'Mach',
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -4945,6 +5222,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildBreadcrumbBar(MachTokens tokens) {
+    if (_openTabs.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final String fullPath = _activeSnapshot.path;
     final String root = _currentWorkspaceDir ?? '';
     String rel = fullPath;
@@ -5119,24 +5399,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
-                        if (_openTabs.length > 1) ...<Widget>[
-                          const SizedBox(width: 4),
-                          Tooltip(
-                            message: 'Close Tab ($label)',
-                            child: InkWell(
-                              onTap: () => _closeTab(docId),
-                              borderRadius: BorderRadius.circular(3),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.close,
-                                  size: 12,
-                                  color: tokens.textSecondary,
-                                ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: 'Close Tab ($label)',
+                          child: InkWell(
+                            key: Key('mach_close_tab_$docId'),
+                            onTap: () => _closeTab(docId),
+                            borderRadius: BorderRadius.circular(3),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.close,
+                                size: 12,
+                                color: tokens.textSecondary,
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ],
                     ),
                   ),
