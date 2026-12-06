@@ -170,3 +170,110 @@ func BenchmarkSearchEverywhere50kStubs(b *testing.B) {
 		}
 	}
 }
+
+func TestWarmReindexFastPathAndNeedsSave(t *testing.T) {
+	tmp := t.TempDir()
+	write := func(name, body string, mod time.Time) string {
+		p := filepath.Join(tmp, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	base := time.Now().Add(-time.Hour)
+	write("a.go", "package a\n\nfunc Alpha() {}\n", base)
+	bPath := write("b.go", "package a\n\nfunc Beta() {}\n", base)
+	write("c.go", "package a\n\nfunc Gamma() {}\n", base)
+
+	fsys := vfs.NewOSFS("")
+	idxPath := filepath.Join(tmp, ".mach", "index", "mach.idx")
+
+	cold := index.NewStubIndex()
+	if !cold.NeedsSave() {
+		t.Fatal("a never-persisted index must report NeedsSave")
+	}
+	if _, err := cold.IndexWorkspace(fsys, tmp, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cold.SaveFile(idxPath); err != nil {
+		t.Fatal(err)
+	}
+	if cold.NeedsSave() {
+		t.Fatal("NeedsSave must be false right after SaveFile")
+	}
+
+	warm := index.NewStubIndex()
+	if err := warm.LoadFile(idxPath); err != nil {
+		t.Fatal(err)
+	}
+	if warm.NeedsSave() {
+		t.Fatal("NeedsSave must be false right after LoadFile")
+	}
+	coldHits := warm.Search("Beta", 5)
+
+	// Unchanged workspace: identical stats to a rebuild, nothing to save, index untouched.
+	stats, err := warm.IndexWorkspace(fsys, tmp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalFiles != 3 || stats.ReusedFiles != 3 || stats.ReindexedFiles != 0 ||
+		stats.TotalSymbols != cold.Count() || stats.TrigramKeys == 0 {
+		t.Fatalf("unexpected warm stats: %+v", stats)
+	}
+	if warm.NeedsSave() {
+		t.Fatal("an unchanged reindex must not mark the index dirty")
+	}
+	if got := warm.Search("Beta", 5); len(got) != len(coldHits) || len(got) == 0 {
+		t.Fatalf("search changed after fast-path reindex: %+v vs %+v", got, coldHits)
+	}
+	if hits, err := warm.Grep(fsys, "Gamma", true, 5); err != nil || len(hits) != 1 {
+		t.Fatalf("grep after fast-path reindex: hits=%+v err=%v", hits, err)
+	}
+
+	// A modified file is reindexed and the index becomes dirty again.
+	write("b.go", "package a\n\nfunc BetaRenamed() {}\n", base.Add(time.Minute))
+	stats, err = warm.IndexWorkspace(fsys, tmp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.ReindexedFiles != 1 || stats.ReusedFiles != 2 {
+		t.Fatalf("expected 1 reindexed / 2 reused, got %+v", stats)
+	}
+	if !warm.NeedsSave() {
+		t.Fatal("a changed file must make NeedsSave true")
+	}
+	if got := warm.Search("BetaRenamed", 5); len(got) == 0 {
+		t.Fatal("renamed symbol not indexed")
+	}
+	if err := warm.SaveFile(idxPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// A deleted file (no reindexed files, fewer files) must still be noticed and saved.
+	if err := os.Remove(bPath); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = warm.IndexWorkspace(fsys, tmp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.ReindexedFiles != 0 || stats.TotalFiles != 2 {
+		t.Fatalf("expected 2 files, 0 reindexed after delete, got %+v", stats)
+	}
+	if !warm.NeedsSave() {
+		t.Fatal("a removed file must make NeedsSave true")
+	}
+	if got := warm.Search("BetaRenamed", 5); len(got) != 0 {
+		t.Fatalf("deleted file still searchable: %+v", got)
+	}
+
+	// A new file is picked up.
+	write("d.go", "package a\n\nfunc Delta() {}\n", base)
+	stats, err = warm.IndexWorkspace(fsys, tmp, nil)
+	if err != nil || stats.TotalFiles != 3 || stats.ReindexedFiles != 1 {
+		t.Fatalf("new file not indexed: %+v err=%v", stats, err)
+	}
+}

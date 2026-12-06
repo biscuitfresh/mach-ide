@@ -7,7 +7,9 @@
 package syntax
 
 import (
+	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"mach.dev/engine/doc"
@@ -48,6 +50,58 @@ type Tree struct {
 	Language  doc.LanguageID
 	KindNames []string
 	Nodes     []Node
+
+	// Lazily built, read-only acceleration tables for HighlightLine. A Tree is
+	// immutable once published, so they are built at most once per Tree and
+	// are safe for concurrent readers.
+	hlOnce  sync.Once
+	kinds   []kindInfo          // indexed by Node.KindID
+	bigKids map[NodeID][]NodeID // parent -> children, only for wide parents
+}
+
+// kindInfo is the per-grammar-kind part of token classification, computed once
+// per Tree instead of running several strings.Contains per leaf per line.
+type kindInfo struct {
+	atomic    TokenKind // valid when isAtomic: the whole subtree is one token
+	isAtomic  bool
+	leaf      TokenKind // class of a named leaf of this kind (when !identLike)
+	identLike bool      // identifier kinds whose class depends on the parent
+}
+
+// wideParentChildren is the child count above which a parent gets a child
+// index so HighlightLine can binary-search to the first overlapping child
+// instead of scanning siblings linearly.
+const wideParentChildren = 64
+
+func (t *Tree) ensureHighlightTables() {
+	t.hlOnce.Do(func() {
+		t.kinds = make([]kindInfo, len(t.KindNames))
+		for i, name := range t.KindNames {
+			var ki kindInfo
+			ki.atomic, ki.isAtomic = classifyAtomicNode(name)
+			ki.leaf, ki.identLike = classifyNamedKind(name)
+			t.kinds[i] = ki
+		}
+		counts := make(map[NodeID]int)
+		for id := NodeID(1); int(id) < len(t.Nodes); id++ {
+			if p := t.Nodes[id].Parent; p != 0 {
+				counts[p]++
+			}
+		}
+		for p, c := range counts {
+			if c <= wideParentChildren {
+				continue
+			}
+			if t.bigKids == nil {
+				t.bigKids = make(map[NodeID][]NodeID)
+			}
+			kids := make([]NodeID, 0, c)
+			for ch := t.Nodes[p].FirstChild; ch != 0; ch = t.Nodes[ch].NextSibling {
+				kids = append(kids, ch)
+			}
+			t.bigKids[p] = kids
+		}
+	})
 }
 
 // Root returns the root NodeID (1), or 0 if the tree is empty.
@@ -184,6 +238,7 @@ func (t *Tree) HighlightLine(lineStartByte, lineEndByte uint32, lineText string)
 		return nil
 	}
 
+	t.ensureHighlightTables()
 	var raw []TokenSpan
 	t.collectLineSpans(root, lineStartByte, lineEndByte, lineText, &raw)
 	if len(raw) == 0 {
@@ -198,8 +253,11 @@ func (t *Tree) collectLineSpans(id NodeID, lineStart, lineEnd uint32, lineText s
 		return
 	}
 
-	kindName := t.KindOf(id)
-	if atomicKind, ok := classifyAtomicNode(kindName); ok {
+	var ki kindInfo
+	if int(n.KindID) < len(t.kinds) {
+		ki = t.kinds[n.KindID]
+	}
+	if atomicKind, ok := ki.atomic, ki.isAtomic; ok {
 		s := int(max(n.StartByte, lineStart) - lineStart)
 		e := int(min(n.EndByte, lineEnd) - lineStart)
 		if e > len(lineText) {
@@ -218,12 +276,24 @@ func (t *Tree) collectLineSpans(id NodeID, lineStart, lineEnd uint32, lineText s
 			e = len(lineText)
 		}
 		if s < e {
-			tokKind := t.classifyLeafNode(id, kindName, lineText[s:e])
+			tokKind := t.classifyLeafNode(id, ki, lineText[s:e])
 			*out = append(*out, TokenSpan{StartCol: s, EndCol: e, Kind: tokKind})
 		}
 		return
 	}
 
+	if kids, wide := t.bigKids[id]; wide {
+		// Siblings are ordered and non-overlapping, so EndByte is
+		// non-decreasing: jump straight to the first child ending after the line starts.
+		i := sort.Search(len(kids), func(i int) bool { return t.Nodes[kids[i]].EndByte > lineStart })
+		for ; i < len(kids); i++ {
+			if t.Nodes[kids[i]].StartByte >= lineEnd {
+				break
+			}
+			t.collectLineSpans(kids[i], lineStart, lineEnd, lineText, out)
+		}
+		return
+	}
 	for ch := n.FirstChild; ch != 0; ch = t.Nodes[ch].NextSibling {
 		cn := t.Nodes[ch]
 		if cn.EndByte <= lineStart {
@@ -265,7 +335,31 @@ func classifyAtomicNode(kind string) (TokenKind, bool) {
 	}
 }
 
-func (t *Tree) classifyLeafNode(id NodeID, kindName, text string) TokenKind {
+// classifyNamedKind is the kind-name-only part of leaf classification for named
+// nodes. identLike reports kinds whose final class also depends on the parent.
+func classifyNamedKind(kindName string) (kind TokenKind, identLike bool) {
+	switch {
+	case strings.Contains(kindName, "type") ||
+		kindName == "class_name" ||
+		kindName == "atx_heading" ||
+		kindName == "heading_content":
+		return TokenType, false
+	case strings.Contains(kindName, "string") || kindName == "string_content":
+		return TokenString, false
+	case strings.Contains(kindName, "number") || strings.Contains(kindName, "int") || strings.Contains(kindName, "float"):
+		return TokenNumber, false
+	case strings.Contains(kindName, "keyword") ||
+		kindName == "true" || kindName == "false" || kindName == "nil" || kindName == "null" ||
+		kindName == "boolean_scalar" || kindName == "null_scalar" ||
+		kindName == "key" || kindName == "bare_key":
+		return TokenKeyword, false
+	case kindName == "identifier" || kindName == "field_identifier" || kindName == "property_name":
+		return TokenPlain, true
+	}
+	return TokenPlain, false
+}
+
+func (t *Tree) classifyLeafNode(id NodeID, ki kindInfo, text string) TokenKind {
 	n := t.Nodes[id]
 	if !n.Named {
 		if isWordToken(text) {
@@ -273,46 +367,32 @@ func (t *Tree) classifyLeafNode(id NodeID, kindName, text string) TokenKind {
 		}
 		return TokenPlain
 	}
+	if !ki.identLike {
+		return ki.leaf
+	}
+	parentKind := t.KindOf(n.Parent)
 	switch {
-	case strings.Contains(kindName, "type") ||
-		kindName == "class_name" ||
-		kindName == "atx_heading" ||
-		kindName == "heading_content":
-		return TokenType
-	case strings.Contains(kindName, "string") || kindName == "string_content":
-		return TokenString
-	case strings.Contains(kindName, "number") || strings.Contains(kindName, "int") || strings.Contains(kindName, "float"):
-		return TokenNumber
-	case strings.Contains(kindName, "keyword") ||
-		kindName == "true" || kindName == "false" || kindName == "nil" || kindName == "null" ||
-		kindName == "boolean_scalar" || kindName == "null_scalar" ||
-		kindName == "key" || kindName == "bare_key":
-		return TokenKeyword
-	case kindName == "identifier" || kindName == "field_identifier" || kindName == "property_name":
-		parentKind := t.KindOf(n.Parent)
-		switch {
-		case parentKind == "function_declaration" ||
-			parentKind == "method_declaration" ||
-			parentKind == "function_signature" ||
-			parentKind == "call_expression" ||
-			parentKind == "selector_expression" ||
-			parentKind == "rpc":
-			if parentKind == "selector_expression" {
-				// Only color the method/field name if this is the rightmost child in a call.
-				grandKind := t.KindOf(t.Nodes[n.Parent].Parent)
-				if grandKind == "call_expression" && n.NextSibling == 0 {
-					return TokenFunction
-				}
-				return TokenPlain
+	case parentKind == "function_declaration" ||
+		parentKind == "method_declaration" ||
+		parentKind == "function_signature" ||
+		parentKind == "call_expression" ||
+		parentKind == "selector_expression" ||
+		parentKind == "rpc":
+		if parentKind == "selector_expression" {
+			// Only color the method/field name if this is the rightmost child in a call.
+			grandKind := t.KindOf(t.Nodes[n.Parent].Parent)
+			if grandKind == "call_expression" && n.NextSibling == 0 {
+				return TokenFunction
 			}
-			return TokenFunction
-		case parentKind == "class_definition" ||
-			parentKind == "type_spec" ||
-			parentKind == "message_name" ||
-			parentKind == "service_name" ||
-			parentKind == "enum_name":
-			return TokenType
+			return TokenPlain
 		}
+		return TokenFunction
+	case parentKind == "class_definition" ||
+		parentKind == "type_spec" ||
+		parentKind == "message_name" ||
+		parentKind == "service_name" ||
+		parentKind == "enum_name":
+		return TokenType
 	}
 	return TokenPlain
 }

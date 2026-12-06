@@ -132,6 +132,7 @@ type Session struct {
 	recentProjects    []RecentProject
 	recovery          *recoveryWriter
 	lspEdits          map[doc.DocID]pendingLSPEdit // latest single edit per doc, for incremental didChange
+	viewCache         *editorview.Cache // gutter/fold memoization for editor.displaySnapshot
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -164,6 +165,7 @@ func New(fsys vfs.FS) *Session {
 		profileHints:   make(map[string]map[int]string),
 		recovery:       newRecoveryWriter(fsys, recoveryDebounce),
 		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
+		viewCache:      editorview.NewCache(),
 	}
 	return s
 }
@@ -358,7 +360,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			if idxErr != nil {
 				return nil, idxErr
 			}
-			if isOSFS {
+			// After a warm load with no changes the on-disk index is already
+			// current, so skip re-encoding and rewriting it.
+			if isOSFS && s.stubIndex.NeedsSave() {
 				_ = s.stubIndex.SaveFile(indexPath)
 			}
 
@@ -1119,6 +1123,7 @@ func NewDefaultRegistry() *CommandRegistry {
 					BreakpointLines: bpLines,
 					CoverageLines:   covLines,
 					ProfileHints:    profHints,
+					Cache:           s.viewCache,
 				},
 			), nil
 		},
