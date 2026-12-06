@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v0.2.0" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.0.0" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v0.2.0</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.0.0</code>
 </p>
 
 ---
@@ -34,8 +34,8 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 0.2.0
-sudo apt install ./dist/mach-ide_0.2.0_amd64.deb
+./scripts/build-deb.sh 1.0.0
+sudo apt install ./dist/mach-ide_1.0.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
