@@ -158,7 +158,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),

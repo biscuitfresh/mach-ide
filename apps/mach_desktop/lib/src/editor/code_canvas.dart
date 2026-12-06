@@ -183,35 +183,88 @@ class CodeCanvasRenderBox extends RenderBox {
   void _rebuildCachedStyles() {
     _clearParagraphCaches();
     _cachedCharWidth = null;
+    final bool isLight = _tokens.brightness == Brightness.light;
+    final FontWeight baseWeight = isLight ? FontWeight.w500 : FontWeight.w400;
+    final FontWeight keywordWeight = isLight ? FontWeight.w600 : FontWeight.w500;
+    final FontWeight gutterActiveWeight = isLight ? FontWeight.w600 : FontWeight.w500;
+
     _codeParagraphStyle = ui.ParagraphStyle(
-      fontFamily: 'monospace',
+      fontFamily: kMachCodeFontFamily,
       fontSize: _fontSize,
+      fontWeight: baseWeight,
       maxLines: 1,
     );
     _gutterRightStyle = ui.ParagraphStyle(
-      fontFamily: 'monospace',
+      fontFamily: kMachCodeFontFamily,
       fontSize: _fontSize - 1.0,
+      fontWeight: baseWeight,
       textAlign: ui.TextAlign.right,
       maxLines: 1,
     );
     _badgeLeftStyle = ui.ParagraphStyle(
-      fontFamily: 'monospace',
+      fontFamily: kMachCodeFontFamily,
       fontSize: _fontSize - 1.0,
+      fontWeight: baseWeight,
       textAlign: ui.TextAlign.left,
       maxLines: 1,
     );
-    _plainStyle = ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace');
-    _gutterActiveStyle = ui.TextStyle(color: _tokens.textPrimary, fontFamily: 'monospace');
-    _gutterMutedStyle = ui.TextStyle(color: _tokens.textSecondary, fontFamily: 'monospace');
+    _plainStyle = ui.TextStyle(
+      color: _tokens.textPrimary,
+      fontFamily: kMachCodeFontFamily,
+      fontFamilyFallback: kMachCodeFontFallback,
+      fontWeight: baseWeight,
+    );
+    _gutterActiveStyle = ui.TextStyle(
+      color: _tokens.textPrimary,
+      fontFamily: kMachCodeFontFamily,
+      fontFamilyFallback: kMachCodeFontFallback,
+      fontWeight: gutterActiveWeight,
+    );
+    _gutterMutedStyle = ui.TextStyle(
+      color: _tokens.textSecondary,
+      fontFamily: kMachCodeFontFamily,
+      fontFamilyFallback: kMachCodeFontFallback,
+      fontWeight: baseWeight,
+    );
     _tokenStyles = <String, ui.TextStyle>{
-      'keyword': ui.TextStyle(color: _tokens.syntaxKeyword, fontFamily: 'monospace'),
-      'type': ui.TextStyle(color: _tokens.syntaxType, fontFamily: 'monospace'),
-      'function': ui.TextStyle(color: _tokens.syntaxFunction, fontFamily: 'monospace'),
-      'string': ui.TextStyle(color: _tokens.syntaxString, fontFamily: 'monospace'),
-      'comment': ui.TextStyle(color: _tokens.syntaxComment, fontFamily: 'monospace'),
-      'number': ui.TextStyle(color: _tokens.syntaxNumber, fontFamily: 'monospace'),
+      'keyword': ui.TextStyle(
+        color: _tokens.syntaxKeyword,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: keywordWeight,
+      ),
+      'type': ui.TextStyle(
+        color: _tokens.syntaxType,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: baseWeight,
+      ),
+      'function': ui.TextStyle(
+        color: _tokens.syntaxFunction,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: baseWeight,
+      ),
+      'string': ui.TextStyle(
+        color: _tokens.syntaxString,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: baseWeight,
+      ),
+      'comment': ui.TextStyle(
+        color: _tokens.syntaxComment,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: baseWeight,
+        fontStyle: FontStyle.italic,
+      ),
+      'number': ui.TextStyle(
+        color: _tokens.syntaxNumber,
+        fontFamily: kMachCodeFontFamily,
+        fontFamilyFallback: kMachCodeFontFallback,
+        fontWeight: baseWeight,
+      ),
     };
-    final bool isLight = _tokens.brightness == Brightness.light;
     _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: isLight ? 0.85 : 0.56);
     _gitModifiedPaint = Paint()..color = _tokens.accent.withValues(alpha: isLight ? 0.85 : 0.58);
     _gitDeletedPaint = Paint()..color = _tokens.errorRed.withValues(alpha: isLight ? 0.88 : 0.65);

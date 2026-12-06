@@ -126,7 +126,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                                   'v${widget.version}',
                                   style: TextStyle(
                                     color: tokens.accent,
-                                    fontFamily: 'monospace',
+                                    fontFamily: kMachCodeFontFamily,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -316,7 +316,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                           'v${widget.version}',
                           style: TextStyle(
                             color: tokens.textSecondary,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
@@ -561,7 +561,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: tokens.textSecondary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 11,
                       ),
                     ),
@@ -698,7 +698,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
               '${(widget.zoom * 100).round()}%',
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
@@ -771,7 +771,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
                           shortcuts[i].$1,
                           style: TextStyle(
                             color: tokens.accent,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),

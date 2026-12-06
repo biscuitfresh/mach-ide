@@ -27,7 +27,7 @@ class CompletionPopup extends StatelessWidget {
     final TextStyle base = TextStyle(
       color: tokens.textPrimary,
       fontSize: 12,
-      fontFamily: 'monospace',
+      fontFamily: kMachCodeFontFamily,
       fontWeight: active ? FontWeight.w600 : FontWeight.w400,
     );
     if (prefix.isEmpty) {
@@ -158,7 +158,7 @@ class CompletionPopup extends StatelessWidget {
                                   color: tokens.accent,
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                 ),
                               ),
                             ),
@@ -199,7 +199,7 @@ class CompletionPopup extends StatelessWidget {
                                   style: TextStyle(
                                     color: tokens.accent,
                                     fontSize: 9.5,
-                                    fontFamily: 'monospace',
+                                    fontFamily: kMachCodeFontFamily,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -293,7 +293,7 @@ class HoverTooltipCard extends StatelessWidget {
                   style: TextStyle(
                     color: tokens.syntaxFunction,
                     fontSize: 11.5,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontWeight: FontWeight.w600,
                   ),
                 ),

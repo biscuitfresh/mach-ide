@@ -381,7 +381,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                               style: TextStyle(
                                 color: tokens.textSecondary,
                                 fontSize: 10.5,
-                                fontFamily: 'monospace',
+                                fontFamily: kMachCodeFontFamily,
                               ),
                             ),
                             if (_showsGoModule) ...<Widget>[
@@ -439,7 +439,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                             style: TextStyle(
                                               color: tokens.textSecondary,
                                               fontSize: 10.5,
-                                              fontFamily: 'monospace',
+                                              fontFamily: kMachCodeFontFamily,
                                             ),
                                           ),
                                         ))

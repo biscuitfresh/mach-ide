@@ -1289,7 +1289,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                                 : 'Initial branch (default: main)…',
                                             style: TextStyle(
                                               color: tokens.textSecondary,
-                                              fontFamily: 'monospace',
+                                              fontFamily: kMachCodeFontFamily,
                                               fontSize: 11.5,
                                             ),
                                           )
@@ -1300,7 +1300,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     focusNode: newBranchFocus,
                                     style: TextStyle(
                                       color: tokens.textPrimary,
-                                      fontFamily: 'monospace',
+                                      fontFamily: kMachCodeFontFamily,
                                       fontSize: 11.5,
                                     ),
                                     cursorColor: tokens.accent,
@@ -1627,7 +1627,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 11.5,
                 fontWeight: current ? FontWeight.w600 : FontWeight.w500,
               ),
@@ -1639,7 +1639,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               shortHash,
               style: TextStyle(
                 color: tokens.textSecondary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 10,
               ),
             ),
@@ -1781,7 +1781,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           autofocus: true,
                           style: TextStyle(
                             color: tokens.textPrimary,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                           ),
                           cursorColor: tokens.accent,
@@ -1807,7 +1807,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           focusNode: dirFocus,
                           style: TextStyle(
                             color: tokens.textPrimary,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                           ),
                           cursorColor: tokens.accent,
@@ -2009,7 +2009,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                                 style: TextStyle(
                                                   color: tokens.textSecondary,
                                                   fontSize: 10,
-                                                  fontFamily: 'monospace',
+                                                  fontFamily: kMachCodeFontFamily,
                                                 ),
                                               ),
                                             ],
@@ -5022,7 +5022,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           enclosing.name,
                           style: TextStyle(
                             color: tokens.accent,
-                            fontFamily: 'monospace',
+                            fontFamily: kMachCodeFontFamily,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
@@ -6012,7 +6012,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                         rName,
                                         style: TextStyle(
                                           color: tokens.accent,
-                                          fontFamily: 'monospace',
+                                          fontFamily: kMachCodeFontFamily,
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -6026,7 +6026,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: tokens.textPrimary,
-                                          fontFamily: 'monospace',
+                                          fontFamily: kMachCodeFontFamily,
                                           fontSize: 11,
                                         ),
                                       ),
@@ -6091,7 +6091,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 focusNode: nameFocus,
                                 style: TextStyle(
                                   color: tokens.textPrimary,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                   fontSize: 12,
                                 ),
                                 cursorColor: tokens.accent,
@@ -6121,7 +6121,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               color: tokens.textSecondary,
-                                              fontFamily: 'monospace',
+                                              fontFamily: kMachCodeFontFamily,
                                               fontSize: 11.5,
                                             ),
                                           )
@@ -6134,7 +6134,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     autofocus: !hasOrigin,
                                     style: TextStyle(
                                       color: tokens.textPrimary,
-                                      fontFamily: 'monospace',
+                                      fontFamily: kMachCodeFontFamily,
                                       fontSize: 12,
                                     ),
                                     cursorColor: tokens.accent,
@@ -6340,7 +6340,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: tokens.textPrimary,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -6368,7 +6368,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     color: selectedRemote == r['name']
                                         ? tokens.canvasBg
                                         : tokens.textPrimary,
-                                    fontFamily: 'monospace',
+                                    fontFamily: kMachCodeFontFamily,
                                     fontSize: 11,
                                   ),
                                 ),
@@ -6428,7 +6428,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             errorMsg!,
                             style: TextStyle(
                               color: tokens.errorRed,
-                              fontFamily: 'monospace',
+                              fontFamily: kMachCodeFontFamily,
                               fontSize: 11,
                             ),
                           ),
@@ -6670,7 +6670,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       autofocus: true,
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 12,
                       ),
                       cursorColor: tokens.accent,
@@ -7551,7 +7551,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: tokens.textPrimary,
-                                  fontFamily: 'monospace',
+                                  fontFamily: kMachCodeFontFamily,
                                   fontSize: 11,
                                 ),
                               ),
@@ -7574,7 +7574,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: jank ? tokens.errorRed : tokens.textPrimary,
-                              fontFamily: 'monospace',
+                              fontFamily: kMachCodeFontFamily,
                               fontSize: 11,
                             ),
                           );
@@ -7596,7 +7596,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _toolsSummary,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: tokens.textPrimary, fontFamily: 'monospace', fontSize: 11.5),
+            style: TextStyle(color: tokens.textPrimary, fontFamily: kMachCodeFontFamily, fontSize: 11.5),
           ),
           const SizedBox(height: 4),
           Expanded(
@@ -7622,7 +7622,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: tokens.textPrimary,
-                          fontFamily: 'monospace',
+                          fontFamily: kMachCodeFontFamily,
                           fontSize: 11,
                         ),
                       );
@@ -7702,7 +7702,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 _polyglotSummary,
                 style: TextStyle(
                   color: tokens.textPrimary,
-                  fontFamily: 'monospace',
+                  fontFamily: kMachCodeFontFamily,
                   fontSize: 12,
                 ),
               ),
@@ -7741,7 +7741,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: tokens.textPrimary,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 11.5,
                   ),
                 ),
@@ -7761,7 +7761,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 _problemsSummary,
                 style: TextStyle(
                   color: tokens.textPrimary,
-                  fontFamily: 'monospace',
+                  fontFamily: kMachCodeFontFamily,
                   fontSize: 12,
                 ),
               ),
@@ -7809,7 +7809,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: tokens.textPrimary,
-                                fontFamily: 'monospace',
+                                fontFamily: kMachCodeFontFamily,
                                 fontSize: 11.5,
                               ),
                             ),
@@ -7837,7 +7837,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             bodyText,
             style: TextStyle(
               color: tokens.textPrimary,
-              fontFamily: 'monospace',
+              fontFamily: kMachCodeFontFamily,
               fontSize: 12,
             ),
           ),
@@ -8013,7 +8013,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: tokens.textPrimary,
-                  fontFamily: 'monospace',
+                  fontFamily: kMachCodeFontFamily,
                   fontSize: 11.5,
                 ),
               ),
@@ -8030,7 +8030,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       '             └─ ParagraphBuilder @ 120Hz',
       style: TextStyle(
         color: tokens.textPrimary,
-        fontFamily: 'monospace',
+        fontFamily: kMachCodeFontFamily,
         fontSize: 11.5,
       ),
     );

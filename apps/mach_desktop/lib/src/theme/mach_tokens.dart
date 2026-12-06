@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
 
+/// Bundled monospace typeface used across Mach's code canvas, diff viewer,
+/// terminal, and output panels (JetBrains Mono, Apache-2.0).
+const String kMachCodeFontFamily = 'JetBrainsMono';
+const List<String> kMachCodeFontFallback = <String>['JetBrains Mono', 'monospace'];
+
 /// Tokenized design system for Mach Desktop (`docs/ui-design.md`).
 ///
 /// Rule (AGENTS.md #12): Widgets MUST read colors, radii, and font metrics from

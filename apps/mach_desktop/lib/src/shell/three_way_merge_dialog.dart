@@ -454,7 +454,7 @@ class _ThreeWayMergeDialogState extends State<ThreeWayMergeDialog> {
                                             text: '${pl.lineNumber.toString().padLeft(3)}  ',
                                             style: TextStyle(
                                               color: tokens.textSecondary,
-                                              fontFamily: 'monospace',
+                                              fontFamily: kMachCodeFontFamily,
                                               fontSize: 11,
                                             ),
                                           ),
@@ -464,7 +464,7 @@ class _ThreeWayMergeDialogState extends State<ThreeWayMergeDialog> {
                                               color: pl.fromConflict
                                                   ? tokens.textPrimary
                                                   : tokens.textSecondary,
-                                              fontFamily: 'monospace',
+                                              fontFamily: kMachCodeFontFamily,
                                               fontSize: 11.5,
                                             ),
                                           ),
@@ -688,7 +688,7 @@ class _ThreeWayMergeDialogState extends State<ThreeWayMergeDialog> {
                     maxLines: null,
                     style: TextStyle(
                       color: tokens.textPrimary,
-                      fontFamily: 'monospace',
+                      fontFamily: kMachCodeFontFamily,
                       fontSize: 11.5,
                     ),
                     cursorColor: tokens.accent,
@@ -859,7 +859,7 @@ class _ThreeWayMergeDialogState extends State<ThreeWayMergeDialog> {
               body,
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontFamily: 'monospace',
+                fontFamily: kMachCodeFontFamily,
                 fontSize: 11.5,
               ),
             ),

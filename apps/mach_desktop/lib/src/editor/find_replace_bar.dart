@@ -76,7 +76,7 @@ class FindReplaceBar extends StatelessWidget {
             style: TextStyle(
               color: active ? tokens.textPrimary : tokens.textSecondary,
               fontSize: 11,
-              fontFamily: 'monospace',
+              fontFamily: kMachCodeFontFamily,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -195,7 +195,7 @@ class FindReplaceBar extends StatelessWidget {
                     style: TextStyle(
                       color: errorText.isNotEmpty ? tokens.errorRed : tokens.textSecondary,
                       fontSize: 11,
-                      fontFamily: 'monospace',
+                      fontFamily: kMachCodeFontFamily,
                     ),
                   ),
                 ],

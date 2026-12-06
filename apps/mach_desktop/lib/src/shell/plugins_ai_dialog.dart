@@ -209,7 +209,7 @@ class _PluginsAndAIDialogState extends State<PluginsAndAIDialog> {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: tokens.textPrimary,
-                                    fontFamily: 'monospace',
+                                    fontFamily: kMachCodeFontFamily,
                                     fontSize: 11.5,
                                   ),
                                 ),
@@ -237,7 +237,7 @@ class _PluginsAndAIDialogState extends State<PluginsAndAIDialog> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: tokens.runGreen,
-                    fontFamily: 'monospace',
+                    fontFamily: kMachCodeFontFamily,
                     fontSize: 11,
                   ),
                 ),
@@ -300,7 +300,7 @@ class _PluginsAndAIDialogState extends State<PluginsAndAIDialog> {
                       _mcpConfigJson,
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontFamily: 'monospace',
+                        fontFamily: kMachCodeFontFamily,
                         fontSize: 11.5,
                       ),
                     ),
