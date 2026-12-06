@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -160,5 +161,49 @@ func TestRecentProjectsPersistenceAndBrowseDirsBadges(t *testing.T) {
 	}
 	if badges["alpha_go"] != "Go" || badges["beta_flutter"] != "Flutter" {
 		t.Fatalf("expected Go & Flutter badges from workspace.browseDirs, got %+v", badges)
+	}
+}
+
+func TestFlutterProjectWizardSelectedPlatforms(t *testing.T) {
+	parent := t.TempDir()
+	s := session.New(vfs.NewOSFS(filepath.Join(parent, ".mach", "history")))
+	defer s.Close()
+
+	// Reject unsupported Flutter platform names cleanly.
+	if _, err := s.Dispatch("workspace.createProject", mustJSON(t, map[string]any{
+		"parentDir": parent,
+		"name":      "bad_plat_app",
+		"template":  "flutter-app",
+		"platforms": []string{"atari"},
+	})); err == nil {
+		t.Fatalf("expected error for unsupported Flutter platform")
+	}
+
+	// Create Flutter app with explicit platforms: linux + web.
+	raw, err := s.Dispatch("workspace.createProject", mustJSON(t, map[string]any{
+		"parentDir": parent,
+		"name":      "web_linux_app",
+		"template":  "flutter-app",
+		"platforms": []string{"web", "linux"},
+	}))
+	if err != nil {
+		t.Fatalf("workspace.createProject flutter platforms: %v", err)
+	}
+	res := raw.(map[string]any)
+	plats := res["flutterPlatforms"].([]string)
+	if len(plats) != 2 || plats[0] != "linux" || plats[1] != "web" {
+		t.Fatalf("expected canonical [linux web] platforms, got %v", plats)
+	}
+	rootDir := res["rootDir"].(string)
+	if res["flutterCreateRan"].(bool) {
+		if _, err := os.Stat(filepath.Join(rootDir, "linux", "CMakeLists.txt")); err != nil {
+			t.Fatalf("expected linux/CMakeLists.txt after flutter create: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(rootDir, "web", "index.html")); err != nil {
+			t.Fatalf("expected web/index.html after flutter create: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(rootDir, "android")); err == nil {
+			t.Fatalf("did not expect android/ runner when only [linux web] selected")
+		}
 	}
 }

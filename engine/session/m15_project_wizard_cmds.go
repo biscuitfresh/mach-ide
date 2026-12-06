@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -425,15 +426,17 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "workspace.createProject",
 		Summary:     "Scaffold a new Go, Flutter, Polyglot, or Empty project and optionally open it as the active workspace",
-		ParamSchema: `{"parentDir": "string", "name": "string", "template": "string", "modulePath": "optional string", "openAfterCreate": "optional bool", "initGit": "optional bool"}`,
+		ParamSchema: `{"parentDir": "string", "name": "string", "template": "string", "modulePath": "optional string", "platforms": "optional []string (android|ios|linux|macos|windows|web)", "org": "optional string", "openAfterCreate": "optional bool", "initGit": "optional bool"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
-				ParentDir       string `json:"parentDir"`
-				Name            string `json:"name"`
-				Template        string `json:"template"`
-				ModulePath      string `json:"modulePath"`
-				OpenAfterCreate *bool  `json:"openAfterCreate"`
-				InitGit         *bool  `json:"initGit"`
+				ParentDir       string   `json:"parentDir"`
+				Name            string   `json:"name"`
+				Template        string   `json:"template"`
+				ModulePath      string   `json:"modulePath"`
+				Platforms       []string `json:"platforms"`
+				Org             string   `json:"org"`
+				OpenAfterCreate *bool    `json:"openAfterCreate"`
+				InitGit         *bool    `json:"initGit"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
@@ -448,6 +451,14 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 			if tmplID == "" {
 				tmplID = "go-cli"
 			}
+			platforms, err := normalizeFlutterPlatforms(p.Platforms)
+			if err != nil {
+				return nil, err
+			}
+			org, err := sanitizeFlutterOrg(p.Org)
+			if err != nil {
+				return nil, err
+			}
 			files, entryRel, err := renderTemplateFiles(tmplID, strings.TrimSpace(p.Name), p.ModulePath)
 			if err != nil {
 				return nil, err
@@ -460,6 +471,52 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 
 			if err := s.fsys.MkdirAll(targetRoot); err != nil {
 				return nil, err
+			}
+
+			flutterCreateRan := false
+			flutterCreateNotice := ""
+			if len(platforms) > 0 && (tmplID == "flutter-app" || tmplID == "polyglot-fullstack") {
+				flutterDir := targetRoot
+				flutterPkg := dartPackageSlug(strings.TrimSpace(p.Name))
+				if tmplID == "polyglot-fullstack" {
+					flutterDir = filepath.Join(targetRoot, "frontend")
+					flutterPkg = flutterPkg + "_app"
+				}
+				if err := s.fsys.MkdirAll(flutterDir); err != nil {
+					return nil, err
+				}
+				if _, isOSFS := s.fsys.(*vfs.OSFS); isOSFS {
+					if flutterBin := resolveFlutterSDKBinary(); flutterBin != "" {
+						fctx, fcancel := context.WithTimeout(context.Background(), 60*time.Second)
+						cmd := exec.CommandContext(
+							fctx,
+							flutterBin,
+							"create",
+							"--no-pub",
+							"--project-name", flutterPkg,
+							"--org", org,
+							"--platforms="+strings.Join(platforms, ","),
+							".",
+						)
+						cmd.Dir = flutterDir
+						out, runErr := cmd.CombinedOutput()
+						fcancel()
+						if runErr == nil {
+							flutterCreateRan = true
+						} else {
+							msg := strings.TrimSpace(string(out))
+							if len(msg) > 240 {
+								msg = msg[:240] + "…"
+							}
+							flutterCreateNotice = fmt.Sprintf("flutter create failed: %v (%s)", runErr, msg)
+						}
+					} else {
+						flutterCreateNotice = fmt.Sprintf(
+							"flutter SDK not found on PATH; run 'flutter create --platforms=%s .' to generate native runners",
+							strings.Join(platforms, ","),
+						)
+					}
+				}
 			}
 
 			createdRel := make([]string, 0, len(files))
@@ -505,17 +562,23 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 				_, _ = s.Dispatch("doc.open", docRaw)
 			}
 
-			return map[string]any{
-				"rootDir":        targetRoot,
-				"name":           strings.TrimSpace(p.Name),
-				"template":       tmplID,
-				"entryFile":      entryAbs,
-				"entryRel":       entryRel,
-				"files":          createdRel,
-				"opened":         openAfter,
-				"gitInitialized": gitInitialized,
-				"workspace":      openResult,
-			}, nil
+			resp := map[string]any{
+				"rootDir":          targetRoot,
+				"name":             strings.TrimSpace(p.Name),
+				"template":         tmplID,
+				"entryFile":        entryAbs,
+				"entryRel":         entryRel,
+				"files":            createdRel,
+				"opened":           openAfter,
+				"gitInitialized":   gitInitialized,
+				"flutterPlatforms": platforms,
+				"flutterCreateRan": flutterCreateRan,
+				"workspace":        openResult,
+			}
+			if flutterCreateNotice != "" {
+				resp["flutterCreateNotice"] = flutterCreateNotice
+			}
+			return resp, nil
 		},
 	})
 
@@ -835,4 +898,80 @@ func (s *Session) clearRecentProjects() {
 	s.recentProjects = nil
 	s.mu.Unlock()
 	s.saveRecentProjectsToDisk(nil)
+}
+
+var allowedFlutterPlatforms = []string{"android", "ios", "linux", "macos", "windows", "web"}
+
+func normalizeFlutterPlatforms(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		p := strings.ToLower(strings.TrimSpace(item))
+		if p == "" {
+			continue
+		}
+		valid := false
+		for _, a := range allowedFlutterPlatforms {
+			if p == a {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, fmt.Errorf("%w: unsupported Flutter platform %q (allowed: %s)", ErrInvalidParams, item, strings.Join(allowedFlutterPlatforms, ", "))
+		}
+		seen[p] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, a := range allowedFlutterPlatforms {
+		if seen[a] {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func sanitizeFlutterOrg(raw string) (string, error) {
+	org := strings.TrimSpace(raw)
+	if org == "" {
+		return "com.example", nil
+	}
+	if strings.HasPrefix(org, "-") || strings.HasPrefix(org, ".") || strings.HasSuffix(org, ".") || strings.Contains(org, "..") {
+		return "", fmt.Errorf("%w: invalid Flutter organization %q", ErrInvalidParams, raw)
+	}
+	for _, r := range org {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return "", fmt.Errorf("%w: invalid character in Flutter organization %q", ErrInvalidParams, raw)
+		}
+	}
+	return org, nil
+}
+
+func resolveFlutterSDKBinary() string {
+	if bin := strings.TrimSpace(os.Getenv("FLUTTER_BIN")); bin != "" {
+		if info, err := os.Stat(bin); err == nil && !info.IsDir() {
+			return bin
+		}
+	}
+	if p, err := exec.LookPath("flutter"); err == nil {
+		return p
+	}
+	candidates := []string{}
+	if root := strings.TrimSpace(os.Getenv("FLUTTER_ROOT")); root != "" {
+		candidates = append(candidates, filepath.Join(root, "bin", "flutter"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "dev", "tools", "flutter", "bin", "flutter"),
+			filepath.Join(home, "flutter", "bin", "flutter"),
+		)
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return ""
 }

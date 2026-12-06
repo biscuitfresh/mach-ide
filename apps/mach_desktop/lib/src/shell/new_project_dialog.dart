@@ -27,10 +27,27 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   late final TextEditingController _parentDirController;
   late final TextEditingController _moduleController;
 
+  static const List<(String, String)> _flutterPlatformOptions = <(String, String)>[
+    ('linux', 'Linux'),
+    ('macos', 'macOS'),
+    ('windows', 'Windows'),
+    ('android', 'Android'),
+    ('ios', 'iOS'),
+    ('web', 'Web'),
+  ];
+
   List<Map<String, dynamic>> _templates = const <Map<String, dynamic>>[];
   String _selectedTemplateId = 'go-cli';
   bool _moduleCustomized = false;
   bool _initGit = true;
+  final Set<String> _selectedPlatforms = <String>{
+    'linux',
+    'macos',
+    'windows',
+    'android',
+    'ios',
+    'web',
+  };
   bool _creating = false;
   String _error = '';
 
@@ -104,6 +121,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       _selectedTemplateId == 'go-service' ||
       _selectedTemplateId == 'polyglot-fullstack';
 
+  bool get _showsFlutterPlatforms =>
+      _selectedTemplateId == 'flutter-app' ||
+      _selectedTemplateId == 'polyglot-fullstack';
+
+  List<String> get _orderedSelectedPlatforms => _flutterPlatformOptions
+      .map(((String, String) opt) => opt.$1)
+      .where(_selectedPlatforms.contains)
+      .toList(growable: false);
+
   Future<void> _createProject() async {
     final String name = _nameController.text.trim();
     final String parentDir = _parentDirController.text.trim();
@@ -128,6 +154,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           'template': _selectedTemplateId,
           if (_showsGoModule && _moduleController.text.trim().isNotEmpty)
             'modulePath': _moduleController.text.trim(),
+          if (_showsFlutterPlatforms && _selectedPlatforms.isNotEmpty)
+            'platforms': _orderedSelectedPlatforms,
           'openAfterCreate': true,
           'initGit': _initGit,
         },
@@ -412,6 +440,126 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                 ),
                               ),
                             ],
+                            if (_showsFlutterPlatforms) ...<Widget>[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      'Flutter Target Platforms',
+                                      style: TextStyle(
+                                        color: tokens.textPrimary,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: () => setState(() {
+                                      _selectedPlatforms
+                                        ..clear()
+                                        ..addAll(const <String>[
+                                          'linux',
+                                          'macos',
+                                          'windows',
+                                          'android',
+                                          'ios',
+                                          'web',
+                                        ]);
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      child: Text(
+                                        'All',
+                                        style: TextStyle(color: tokens.accent, fontSize: 10.5),
+                                      ),
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: () => setState(() {
+                                      _selectedPlatforms
+                                        ..clear()
+                                        ..addAll(const <String>['linux', 'macos', 'windows']);
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      child: Text(
+                                        'Desktop',
+                                        style: TextStyle(color: tokens.accent, fontSize: 10.5),
+                                      ),
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: () => setState(() {
+                                      _selectedPlatforms
+                                        ..clear()
+                                        ..addAll(const <String>['android', 'ios']);
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      child: Text(
+                                        'Mobile',
+                                        style: TextStyle(color: tokens.accent, fontSize: 10.5),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                children: _flutterPlatformOptions.map(((String, String) opt) {
+                                  final String id = opt.$1;
+                                  final String label = opt.$2;
+                                  final bool checked = _selectedPlatforms.contains(id);
+                                  return InkWell(
+                                    key: Key('mach_flutter_platform_$id'),
+                                    borderRadius: BorderRadius.circular(4),
+                                    onTap: () => setState(() {
+                                      if (checked) {
+                                        _selectedPlatforms.remove(id);
+                                      } else {
+                                        _selectedPlatforms.add(id);
+                                      }
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: Checkbox(
+                                              value: checked,
+                                              activeColor: tokens.accent,
+                                              checkColor: tokens.canvasBg,
+                                              side: BorderSide(color: tokens.borderSubtle),
+                                              onChanged: (bool? v) => setState(() {
+                                                if (v == true) {
+                                                  _selectedPlatforms.add(id);
+                                                } else {
+                                                  _selectedPlatforms.remove(id);
+                                                }
+                                              }),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            label,
+                                            style: TextStyle(
+                                              color: tokens.textPrimary,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }).toList(growable: false),
+                              ),
+                            ],
                             if (previewFiles.isNotEmpty) ...<Widget>[
                               const SizedBox(height: 10),
                               Text(
@@ -426,7 +574,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                               Wrap(
                                 spacing: 5,
                                 runSpacing: 4,
-                                children: previewFiles
+                                children: <String>[
+                                  ...previewFiles,
+                                  if (_showsFlutterPlatforms)
+                                    ..._orderedSelectedPlatforms.map(
+                                      (String p) => _selectedTemplateId == 'polyglot-fullstack'
+                                          ? 'frontend/$p/'
+                                          : '$p/',
+                                    ),
+                                ]
                                     .map((String f) => Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(

@@ -2417,6 +2417,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         final String parentDir = ((params['parentDir'] as String?) ?? '/projects').trim();
         final String name = ((params['name'] as String?) ?? '').trim();
         final String template = ((params['template'] as String?) ?? 'go-cli').trim();
+        final List<String> platforms = (params['platforms'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<String>()
+            .toList(growable: false);
         if (name.isEmpty) {
           throw Exception('project name is required');
         }
@@ -2433,6 +2436,11 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               ? "import 'package:flutter/material.dart';\n\nvoid main() => runApp(const App());\n"
               : 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from $name!")\n}\n';
         _previewDirs.clear();
+        for (final String plat in platforms) {
+          _previewDirs.add(
+            template == 'polyglot-fullstack' ? '$rootDir/frontend/$plat' : '$rootDir/$plat',
+          );
+        }
         _previewOpenDocs
           ..clear()
           ..add(entryAbs);
@@ -2447,6 +2455,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'entryFile': entryAbs,
           'entryRel': entryRel,
           'files': <String>[entryRel],
+          'flutterPlatforms': platforms,
+          'flutterCreateRan': platforms.isNotEmpty,
           'opened': true,
           'workspace': <String, dynamic>{
             'indexedSymbols': 2,
