@@ -131,6 +131,7 @@ type Session struct {
 	reloadCount       int
 	recentProjects    []RecentProject
 	recovery          *recoveryWriter
+	fallbackDiags     *diagDebouncer
 	lspEdits          map[doc.DocID]pendingLSPEdit // latest single edit per doc, for incremental didChange
 	viewCache         *editorview.Cache // gutter/fold memoization for editor.displaySnapshot
 }
@@ -167,6 +168,7 @@ func New(fsys vfs.FS) *Session {
 		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
 		viewCache:      editorview.NewCache(),
 	}
+	s.fallbackDiags = newDiagDebouncer(fallbackDiagDebounce, s.applyFallbackDiagnostics)
 	return s
 }
 
@@ -178,7 +180,9 @@ func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 
 // Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
 func (s *Session) Close() {
-	// Persist any debounced crash-recovery snapshots before tearing down.
+	// Persist any debounced crash-recovery snapshots and stop background timers before tearing down.
+	s.fallbackDiags.close()
+	s.viewCache.Close()
 	s.recovery.close()
 	if s.jobPool != nil {
 		s.jobPool.Close()
@@ -235,7 +239,7 @@ func (s *Session) rebuildSyntaxTreeLocked(snap doc.BufferSnapshot) {
 	if snap.Rope.ByteLen() == 0 || snap.Rope.ByteLen() > maxCSTBytes {
 		return
 	}
-	if inc, err := syntax.NewIncremental(snap.Language, []byte(snap.Rope.String())); err == nil {
+	if inc, err := syntax.NewIncrementalWith(snap.Language, snap.Rope.AppendBytes); err == nil {
 		s.syntaxTrees[snap.ID] = inc
 	}
 }
@@ -272,7 +276,7 @@ func (s *Session) applySyntaxEditLocked(before, after doc.BufferSnapshot, editSt
 		NewEndRow:  uint32(newEndLC.Line),
 		NewEndCol:  uint32(newEndLC.Col),
 	}
-	if _, err := inc.ApplyEdit([]byte(after.Rope.String()), edit); err != nil {
+	if _, err := inc.ApplyEditWith(after.Rope.AppendBytes, edit); err != nil {
 		s.rebuildSyntaxTreeLocked(after)
 	}
 }
@@ -571,7 +575,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.docs[snap.ID] = snap
 			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
-			s.syncDocToLSP(snap)
+			s.syncDocToLSPImmediate(snap)
 			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
 		},
 	})
@@ -707,11 +711,12 @@ func NewDefaultRegistry() *CommandRegistry {
 						}
 						s.mu.Unlock()
 						if formatted {
-							s.syncDocToLSP(snap)
+							s.syncDocToLSPImmediate(snap)
 						}
 					}
 				}
 			}
+			s.fallbackDiags.flushAll()
 
 			label := strings.TrimSpace(p.Reason)
 			if label == "" || len(label) > 48 || strings.ContainsRune(label, '\x00') {
@@ -1092,40 +1097,71 @@ func NewDefaultRegistry() *CommandRegistry {
 			if p.StartLine < 0 || p.MaxLines < 0 {
 				return nil, fmt.Errorf("%w: startLine and maxLines must be non-negative", ErrInvalidParams)
 			}
-			s.mu.RLock()
-			snap, ok := s.docs[doc.DocID(p.DocID)]
-			inc := s.syntaxTrees[doc.DocID(p.DocID)]
-			defaultMax := s.prefs.ViewportMaxLines
-			softWrap := s.prefs.SoftWrapColumn
-			var bpLines map[int]string
-			var covLines map[int]string
-			var profHints map[int]string
-			if ok {
-				bpLines = s.breakpointLinesForDocLocked(snap.Path)
-				covLines = s.coverageForDocLocked(snap.Path)
-				profHints = s.profileHintsForDocLocked(snap.Path)
+			return s.buildDisplaySnapshot(doc.DocID(p.DocID), p.StartLine, p.MaxLines, 0, false, false)
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "editor.applyAndSnapshot",
+		Summary:     "Execute an editor/document command and return its result plus the updated EditorDisplaySnapshot in a single RPC round trip",
+		ParamSchema: `{"command": "string", "params": "optional object", "docId": "optional string", "startLine": "optional int", "maxLines": "optional int", "visibleLines": "optional int", "ensureCaretVisible": "optional bool", "allowStaleGutter": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Command            string          `json:"command"`
+				Params             json.RawMessage `json:"params"`
+				DocID              string          `json:"docId"`
+				StartLine          int             `json:"startLine"`
+				MaxLines           int             `json:"maxLines"`
+				VisibleLines       int             `json:"visibleLines"`
+				EnsureCaretVisible bool            `json:"ensureCaretVisible"`
+				AllowStaleGutter   bool            `json:"allowStaleGutter"`
 			}
-			s.mu.RUnlock()
-			if !ok {
-				return nil, ErrUnknownDoc
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
 			}
-			maxLines := p.MaxLines
-			if maxLines == 0 {
-				maxLines = defaultMax
+			cmdID := strings.TrimSpace(p.Command)
+			if cmdID == "" || cmdID == "editor.applyAndSnapshot" {
+				return nil, fmt.Errorf("%w: valid non-recursive command is required", ErrInvalidParams)
 			}
-			return editorview.BuildSnapshotWithOptions(
-				snap,
-				inc.Snapshot(),
+			if p.StartLine < 0 || p.MaxLines < 0 || p.VisibleLines < 0 {
+				return nil, fmt.Errorf("%w: startLine, maxLines, and visibleLines must be non-negative", ErrInvalidParams)
+			}
+			innerParams := p.Params
+			if len(innerParams) == 0 {
+				innerParams = json.RawMessage(`{}`)
+			}
+			res, err := s.Dispatch(cmdID, innerParams)
+			if err != nil {
+				return nil, err
+			}
+			targetDocID := doc.DocID(p.DocID)
+			if targetDocID == "" {
+				if m, ok := res.(map[string]any); ok {
+					if idStr, ok := m["docId"].(string); ok && idStr != "" {
+						targetDocID = doc.DocID(idStr)
+					} else if idVal, ok := m["docId"].(doc.DocID); ok && idVal != "" {
+						targetDocID = idVal
+					}
+				}
+			}
+			if targetDocID == "" {
+				return map[string]any{"result": res}, nil
+			}
+			snap, snapErr := s.buildDisplaySnapshot(
+				targetDocID,
 				p.StartLine,
-				maxLines,
-				editorview.Options{
-					SoftWrapColumn:  softWrap,
-					BreakpointLines: bpLines,
-					CoverageLines:   covLines,
-					ProfileHints:    profHints,
-					Cache:           s.viewCache,
-				},
-			), nil
+				p.MaxLines,
+				p.VisibleLines,
+				p.EnsureCaretVisible,
+				p.AllowStaleGutter,
+			)
+			if snapErr != nil {
+				return map[string]any{"result": res}, nil
+			}
+			return map[string]any{
+				"result":   res,
+				"snapshot": snap,
+			}, nil
 		},
 	})
 
@@ -1371,4 +1407,70 @@ func recoverySummaries(w *recoveryWriter) []recoverySummary {
 		})
 	}
 	return out
+}
+
+func (s *Session) buildDisplaySnapshot(
+	id doc.DocID,
+	startLine, maxLines, visibleLines int,
+	ensureCaretVisible, allowStaleGutter bool,
+) (editorview.EditorDisplaySnapshot, error) {
+	s.mu.RLock()
+	snap, ok := s.docs[id]
+	inc := s.syntaxTrees[id]
+	defaultMax := s.prefs.ViewportMaxLines
+	softWrap := s.prefs.SoftWrapColumn
+	var bpLines map[int]string
+	var covLines map[int]string
+	var profHints map[int]string
+	if ok {
+		bpLines = s.breakpointLinesForDocLocked(snap.Path)
+		covLines = s.coverageForDocLocked(snap.Path)
+		profHints = s.profileHintsForDocLocked(snap.Path)
+	}
+	s.mu.RUnlock()
+	if !ok {
+		return editorview.EditorDisplaySnapshot{}, ErrUnknownDoc
+	}
+	if maxLines <= 0 {
+		maxLines = defaultMax
+	}
+	if ensureCaretVisible && len(snap.Selections) > 0 {
+		head := snap.Selections[0].HeadOffset
+		if head < 0 {
+			head = 0
+		}
+		if bl := snap.Rope.ByteLen(); head > bl {
+			head = bl
+		}
+		if lc, err := snap.Rope.ByteToLineCol(head); err == nil {
+			vis := visibleLines
+			if vis <= 0 {
+				vis = maxLines
+			}
+			active := lc.Line
+			if active < startLine {
+				startLine = max(0, active-2)
+			} else if active >= startLine+max(1, vis-2) {
+				startLine = max(0, active-vis+4)
+			}
+			total := snap.Rope.LineCount()
+			if total > 0 && startLine >= total {
+				startLine = total - 1
+			}
+		}
+	}
+	return editorview.BuildSnapshotWithOptions(
+		snap,
+		inc.Snapshot(),
+		startLine,
+		maxLines,
+		editorview.Options{
+			SoftWrapColumn:   softWrap,
+			BreakpointLines:  bpLines,
+			CoverageLines:    covLines,
+			ProfileHints:     profHints,
+			Cache:            s.viewCache,
+			AllowStaleGutter: allowStaleGutter,
+		},
+	), nil
 }

@@ -117,7 +117,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
   bool _outputCopied = false;
   Timer? _outputCopiedTimer;
-  late EditorDisplaySnapshotDto _activeSnapshot;
+  late final ValueNotifier<EditorDisplaySnapshotDto> _snapshotNotifier;
+  EditorDisplaySnapshotDto get _activeSnapshot => _snapshotNotifier.value;
+  set _activeSnapshot(EditorDisplaySnapshotDto value) => _snapshotNotifier.value = value;
   bool _softWrapEnabled = false;
   bool _autoSaveEnabled = true;
   Timer? _autoSaveTimer;
@@ -321,7 +323,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _activeSnapshot = widget.initialSnapshot;
+    _snapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto>(widget.initialSnapshot);
     _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
     if (widget.client is UnixSocketEngineClient || widget.autoBootstrap) {
@@ -370,7 +372,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _findController.dispose();
     _replaceController.dispose();
     _findFocusNode.dispose();
+    _snapshotNotifier.dispose();
     super.dispose();
+  }
+
+  /// Updates the active editor snapshot on the fast path via [_snapshotNotifier]
+  /// so typing, cursor movement, and scrolling only rebuild the editor viewport,
+  /// breadcrumbs, and status-bar cursor indicator instead of the entire shell.
+  void _applySnapshotFast(EditorDisplaySnapshotDto next) {
+    final EditorDisplaySnapshotDto prev = _snapshotNotifier.value;
+    final bool chromeChanged = prev.docId != next.docId ||
+        prev.path != next.path ||
+        prev.dirty != next.dirty ||
+        !_openTabs.any((Map<String, dynamic> t) => t['docId'] == next.docId);
+    _snapshotNotifier.value = next;
+    if (chromeChanged && mounted) {
+      setState(() => _ensureTabForSnapshot(next));
+    }
   }
 
   void _scheduleIdleAutoSave() {
@@ -2569,8 +2587,21 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       }
     }
     try {
-      await widget.client.dispatchCommand('doc.open', <String, dynamic>{'path': path});
-      final dynamic snapRaw = await widget.client.dispatchCommand(
+      final dynamic combined = await widget.client.dispatchCommand(
+        'editor.applyAndSnapshot',
+        <String, dynamic>{
+          'command': 'doc.open',
+          'params': <String, dynamic>{'path': path},
+          'docId': path,
+          'startLine': 0,
+          'maxLines': 120,
+          'ensureCaretVisible': false,
+          'allowStaleGutter': false,
+        },
+      );
+      dynamic snapRaw =
+          combined is Map<String, dynamic> ? combined['snapshot'] : null;
+      snapRaw ??= await widget.client.dispatchCommand(
         'editor.displaySnapshot',
         <String, dynamic>{'docId': path, 'startLine': 0, 'maxLines': 120},
       );
@@ -2582,9 +2613,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           _statusMessage = 'Opened $path';
         });
         if (persistTabs) {
-          await _persistWorkspaceTabs();
+          unawaited(_persistWorkspaceTabs());
         }
-        await _refreshGitGutterForActiveDoc();
+        unawaited(_refreshGitGutterForActiveDoc());
       }
     } catch (err) {
       if (mounted) {
@@ -3526,7 +3557,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                               child: Column(
                                 children: <Widget>[
                                   _buildEditorTabs(tokens),
-                                  _buildBreadcrumbBar(tokens),
+                                  ValueListenableBuilder<EditorDisplaySnapshotDto>(
+                                    valueListenable: _snapshotNotifier,
+                                    builder: (_, _, _) => _buildBreadcrumbBar(tokens),
+                                  ),
                                   if (_showFindBar)
                                     FindReplaceBar(
                                       findController: _findController,
@@ -3858,37 +3892,40 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(tokens.cornerRadius),
-          child: InteractiveCodeEditor(
-            key: ValueKey<String>(paneKey),
-            client: widget.client,
-            snapshot: _activeSnapshot,
-            onSnapshotUpdated: (EditorDisplaySnapshotDto next) {
-              setState(() => _activeSnapshot = next);
+          child: ValueListenableBuilder<EditorDisplaySnapshotDto>(
+            valueListenable: _snapshotNotifier,
+            builder: (BuildContext _, EditorDisplaySnapshotDto snap, Widget? _) {
+              return InteractiveCodeEditor(
+                key: ValueKey<String>(paneKey),
+                client: widget.client,
+                snapshot: snap,
+                onSnapshotUpdated: _applySnapshotFast,
+                onStatusMessage: (String msg) {
+                  setState(() => _statusMessage = msg);
+                },
+                onRunGutterTarget: _runGutterTarget,
+                onContextActions: _openContextActionsDialog,
+                onZoomDelta: _adjustZoom,
+                onZoomReset: _resetZoom,
+                onTriggerCompletion: _triggerCompletion,
+                onAutoCompletionRefresh: (Offset anchor) => _triggerCompletion(anchor, auto: true),
+                onTriggerHover: _triggerHover,
+                onEditBreakpointCondition: _editBreakpointCondition,
+                onBufferEdited: _scheduleIdleAutoSave,
+                onRenameSymbol: _openRenameSymbolDialog,
+                onGoToLine: _openGoToLineDialog,
+                onFileStructure: _openFileStructureDialog,
+                onContextMenu: _showEditorContextMenu,
+                completionOpen: _completionOpen,
+                onCompletionMove: _moveCompletionSelection,
+                onCompletionAccept: _acceptCompletion,
+                onDismissOverlays: _dismissEditorOverlays,
+                keymapPreset: _keymapProfile?.preset ?? 'intellij',
+                fontSize: _editorFontSize,
+                tabSize: _tabSize,
+                gitLineChanges: _gitLineChanges,
+              );
             },
-            onStatusMessage: (String msg) {
-              setState(() => _statusMessage = msg);
-            },
-            onRunGutterTarget: _runGutterTarget,
-            onContextActions: _openContextActionsDialog,
-            onZoomDelta: _adjustZoom,
-            onZoomReset: _resetZoom,
-            onTriggerCompletion: _triggerCompletion,
-            onAutoCompletionRefresh: (Offset anchor) => _triggerCompletion(anchor, auto: true),
-            onTriggerHover: _triggerHover,
-            onEditBreakpointCondition: _editBreakpointCondition,
-            onBufferEdited: _scheduleIdleAutoSave,
-            onRenameSymbol: _openRenameSymbolDialog,
-            onGoToLine: _openGoToLineDialog,
-            onFileStructure: _openFileStructureDialog,
-            onContextMenu: _showEditorContextMenu,
-            completionOpen: _completionOpen,
-            onCompletionMove: _moveCompletionSelection,
-            onCompletionAccept: _acceptCompletion,
-            onDismissOverlays: _dismissEditorOverlays,
-            keymapPreset: _keymapProfile?.preset ?? 'intellij',
-            fontSize: _editorFontSize,
-            tabSize: _tabSize,
-            gitLineChanges: _gitLineChanges,
           ),
         ),
       );
@@ -8003,13 +8040,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     final String connLabel = widget.client.isConnectedToDaemon
         ? 'machd: connected (unix-rpc)'
         : 'machd: standalone preview';
-    final int carets =
-        _activeSnapshot.selections.isEmpty ? 1 : _activeSnapshot.selections.length;
-    final int activeCol = _activeSnapshot.selections.isNotEmpty
-        ? _activeSnapshot.selections.first.headCol + 1
-        : 1;
-    final String caretLabel =
-        carets > 1 ? '$carets carets' : 'Ln ${_activeSnapshot.activeLine + 1}, Col $activeCol';
     final int activeJobs = _jobs.where((JobInfoDto j) => j.isActive).length;
     final String jobsLabel = activeJobs > 0 ? 'Jobs: $activeJobs running (Cancel)' : 'Jobs: Idle (Reindex)';
 
@@ -8099,12 +8129,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           const SizedBox(width: 8),
           Expanded(
             flex: 2,
-            child: Text(
-              'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+            child: ValueListenableBuilder<EditorDisplaySnapshotDto>(
+              valueListenable: _snapshotNotifier,
+              builder: (BuildContext _, EditorDisplaySnapshotDto snap, Widget? _) {
+                final int carets = snap.selections.isEmpty ? 1 : snap.selections.length;
+                final int activeCol = snap.selections.isNotEmpty
+                    ? snap.selections.first.headCol + 1
+                    : 1;
+                final String caretLabel =
+                    carets > 1 ? '$carets carets' : 'Ln ${snap.activeLine + 1}, Col $activeCol';
+                return Text(
+                  'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                );
+              },
             ),
           ),
         ],

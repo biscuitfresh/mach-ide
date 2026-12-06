@@ -92,6 +92,7 @@ func Items() []Item {
 
 		// View
 		{ID: "editor.displaySnapshot", Menu: "View", MenuPath: []string{"View", "Refresh Editor Viewport"}, Label: "Refresh Editor Viewport", ExpectedReach: ReachEngine},
+		{ID: "editor.applyAndSnapshot", Menu: "View", MenuPath: []string{"View", "Apply Command and Refresh Viewport"}, Label: "Apply Command and Refresh Viewport", ExpectedReach: ReachEngine},
 		{ID: "workspace.getDockLayout", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Inspect Dock Layout"}, Label: "Inspect Dock Layout", ExpectedReach: ReachEngine},
 		{ID: "workspace.setDockLayout", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Save Dock Layout"}, Label: "Save Dock Layout", ExpectedReach: ReachEngine},
 		{ID: "window.splitEditorVertical", Menu: "View", MenuPath: []string{"View", "Editor Tabs", "Split Right"}, Label: "Split Editor Vertically", DefaultShortcut: "Ctrl+Shift+\\", ExpectedReach: ReachWindow},

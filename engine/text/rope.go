@@ -503,6 +503,31 @@ func writeNodeText(b *strings.Builder, n *ropeNode) {
 	}
 }
 
+// AppendBytes appends the full UTF-8 contents of the Rope onto dst, growing dst
+// at most once. Callers that reuse a scratch slice avoid per-edit heap allocations.
+func (r Rope) AppendBytes(dst []byte) []byte {
+	if r.root == nil || r.root.sum.Bytes == 0 {
+		return dst
+	}
+	need := len(dst) + r.root.sum.Bytes
+	if cap(dst) < need {
+		grown := make([]byte, len(dst), need)
+		copy(grown, dst)
+		dst = grown
+	}
+	return appendNodeBytes(dst, r.root)
+}
+
+func appendNodeBytes(dst []byte, n *ropeNode) []byte {
+	if n.height == 0 {
+		return append(dst, n.text...)
+	}
+	for _, c := range n.children {
+		dst = appendNodeBytes(dst, c)
+	}
+	return dst
+}
+
 func (r Rope) validateOffset(offset int) error {
 	if offset < 0 || offset > r.ByteLen() {
 		return fmt.Errorf("%w: %d (len %d)", ErrOutOfBounds, offset, r.ByteLen())

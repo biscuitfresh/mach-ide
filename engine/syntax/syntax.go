@@ -51,16 +51,18 @@ type Tree struct {
 	KindNames []string
 	Nodes     []Node
 
-	// Lazily built, read-only acceleration tables for HighlightLine. A Tree is
-	// immutable once published, so they are built at most once per Tree and
-	// are safe for concurrent readers.
-	hlOnce  sync.Once
-	kinds   []kindInfo          // indexed by Node.KindID
-	bigKids map[NodeID][]NodeID // parent -> children, only for wide parents
+	// Lazily built (or precomputed during flattenTree), read-only acceleration
+	// tables for HighlightLine. A Tree is immutable once published, so they are
+	// safe for concurrent readers.
+	tablesReady bool
+	hlOnce      sync.Once
+	kinds       []kindInfo          // indexed by Node.KindID
+	bigKids     map[NodeID][]NodeID // parent -> children, only for wide parents
 }
 
 // kindInfo is the per-grammar-kind part of token classification, computed once
-// per Tree instead of running several strings.Contains per leaf per line.
+// per grammar (or per manually-built Tree) instead of running strings.Contains
+// per leaf per line.
 type kindInfo struct {
 	atomic    TokenKind // valid when isAtomic: the whole subtree is one token
 	isAtomic  bool
@@ -73,22 +75,31 @@ type kindInfo struct {
 // instead of scanning siblings linearly.
 const wideParentChildren = 64
 
+func buildKindInfos(kindNames []string) []kindInfo {
+	out := make([]kindInfo, len(kindNames))
+	for i, name := range kindNames {
+		var ki kindInfo
+		ki.atomic, ki.isAtomic = classifyAtomicNode(name)
+		ki.leaf, ki.identLike = classifyNamedKind(name)
+		out[i] = ki
+	}
+	return out
+}
+
 func (t *Tree) ensureHighlightTables() {
+	if t.tablesReady {
+		return
+	}
 	t.hlOnce.Do(func() {
-		t.kinds = make([]kindInfo, len(t.KindNames))
-		for i, name := range t.KindNames {
-			var ki kindInfo
-			ki.atomic, ki.isAtomic = classifyAtomicNode(name)
-			ki.leaf, ki.identLike = classifyNamedKind(name)
-			t.kinds[i] = ki
-		}
-		counts := make(map[NodeID]int)
+		t.kinds = buildKindInfos(t.KindNames)
+		counts := make([]uint32, len(t.Nodes))
 		for id := NodeID(1); int(id) < len(t.Nodes); id++ {
-			if p := t.Nodes[id].Parent; p != 0 {
+			if p := t.Nodes[id].Parent; p != 0 && int(p) < len(counts) {
 				counts[p]++
 			}
 		}
-		for p, c := range counts {
+		for p := NodeID(1); int(p) < len(counts); p++ {
+			c := int(counts[p])
 			if c <= wideParentChildren {
 				continue
 			}
