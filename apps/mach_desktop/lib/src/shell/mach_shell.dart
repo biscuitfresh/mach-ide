@@ -84,6 +84,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _gitFiles = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _gitCommits = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _gitBranches = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _gitRemotes = const <Map<String, dynamic>>[];
   String? _gitSelectedFilePath;
   bool _gitSelectedFileStaged = false;
   List<Map<String, dynamic>> _gitSelectedDiffHunks = const <Map<String, dynamic>>[];
@@ -1177,6 +1178,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       try {
         branchesRaw = await widget.client.dispatchCommand('vcs.branches', const <String, dynamic>{});
       } catch (_) {}
+      dynamic remotesRaw;
+      try {
+        remotesRaw = await widget.client.dispatchCommand(
+          'vcs.remotes',
+          const <String, dynamic>{'action': 'list'},
+        );
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         if (stRaw is Map<String, dynamic>) {
@@ -1190,6 +1198,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           _gitMerging = (branchesRaw['merging'] as bool?) ?? false;
           final List<dynamic> blist = branchesRaw['branches'] as List<dynamic>? ?? const <dynamic>[];
           _gitBranches = blist.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
+        if (remotesRaw is Map<String, dynamic>) {
+          final List<dynamic> rlist = remotesRaw['remotes'] as List<dynamic>? ?? const <dynamic>[];
+          _gitRemotes = rlist.whereType<Map<String, dynamic>>().toList(growable: false);
+        } else if (!_gitIsRepo) {
+          _gitRemotes = const <Map<String, dynamic>>[];
         }
       });
     } catch (_) {}
@@ -1405,6 +1419,94 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         ),
                       ),
                     Divider(color: tokens.borderSubtle, height: 1),
+                    if (_gitIsRepo)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: TextButton.icon(
+                                key: const Key('mach_git_menu_push_btn'),
+                                onPressed: () {
+                                  Navigator.of(dialogCtx).pop();
+                                  _openPushDialog();
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: _gitAhead > 0 ? tokens.runGreen : tokens.accent,
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.north, size: 13),
+                                label: Text(
+                                  _gitAhead > 0 ? 'Push ↑$_gitAhead' : 'Push…',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: TextButton.icon(
+                                key: const Key('mach_git_menu_pull_btn'),
+                                onPressed: () {
+                                  Navigator.of(dialogCtx).pop();
+                                  _pullGitChanges();
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: tokens.textPrimary,
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.south, size: 13),
+                                label: Text(
+                                  _gitBehind > 0 ? 'Pull ↓$_gitBehind' : 'Pull',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: TextButton.icon(
+                                key: const Key('mach_git_menu_fetch_btn'),
+                                onPressed: () {
+                                  Navigator.of(dialogCtx).pop();
+                                  _fetchGitRemotes();
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: tokens.textSecondary,
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.cloud_sync_outlined, size: 13),
+                                label: const Text('Fetch', style: TextStyle(fontSize: 11)),
+                              ),
+                            ),
+                            Expanded(
+                              child: TextButton.icon(
+                                key: const Key('mach_git_menu_remotes_btn'),
+                                onPressed: () {
+                                  Navigator.of(dialogCtx).pop();
+                                  _openRemotesDialog();
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: _gitRemotes.isEmpty
+                                      ? tokens.accent
+                                      : tokens.textSecondary,
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.link, size: 13),
+                                label: Text(
+                                  _gitRemotes.isEmpty ? 'Add Remote' : 'Remotes',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.all(6),
                       child: Row(
@@ -3037,6 +3139,30 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       case 'vcs.commit':
         if (params == null) {
           await _openCommitDialog();
+          return;
+        }
+        break;
+      case 'vcs.remotes':
+        if (params == null) {
+          await _openRemotesDialog();
+          return;
+        }
+        break;
+      case 'vcs.push':
+        if (params == null) {
+          await _openPushDialog();
+          return;
+        }
+        break;
+      case 'vcs.pull':
+        if (params == null) {
+          await _pullGitChanges();
+          return;
+        }
+        break;
+      case 'vcs.fetch':
+        if (params == null) {
+          await _fetchGitRemotes();
           return;
         }
         break;
@@ -5392,6 +5518,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       try {
         branchesRaw = await widget.client.dispatchCommand('vcs.branches', const <String, dynamic>{});
       } catch (_) {}
+      dynamic remotesRaw;
+      try {
+        remotesRaw = await widget.client.dispatchCommand(
+          'vcs.remotes',
+          const <String, dynamic>{'action': 'list'},
+        );
+      } catch (_) {}
       if (!mounted) return;
       String? nextSelectedPath = _gitSelectedFilePath;
       bool nextSelectedStaged = _gitSelectedFileStaged;
@@ -5416,6 +5549,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           _gitMerging = (branchesRaw['merging'] as bool?) ?? false;
           final List<dynamic> blist = branchesRaw['branches'] as List<dynamic>? ?? const <dynamic>[];
           _gitBranches = blist.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
+        if (remotesRaw is Map<String, dynamic>) {
+          final List<dynamic> rlist = remotesRaw['remotes'] as List<dynamic>? ?? const <dynamic>[];
+          _gitRemotes = rlist.whereType<Map<String, dynamic>>().toList(growable: false);
+        } else if (!_gitIsRepo) {
+          _gitRemotes = const <Map<String, dynamic>>[];
         }
         final bool stillPresent = nextSelectedPath != null &&
             _gitFiles.any(
@@ -5626,6 +5765,730 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         setState(() => _outputCopied = false);
       }
     });
+  }
+
+  Future<void> _openRemotesDialog({String? hintMessage}) async {
+    await _refreshGitBranchHeader();
+    if (!mounted) return;
+    final MachTokens tokens = MachTokens.of(context);
+    final bool hasOrigin = _gitRemotes.any((Map<String, dynamic> r) => r['name'] == 'origin');
+    final TextEditingController nameCtrl =
+        TextEditingController(text: hasOrigin ? '' : 'origin');
+    final TextEditingController urlCtrl = TextEditingController();
+    final FocusNode nameFocus = FocusNode();
+    final FocusNode urlFocus = FocusNode();
+    List<Map<String, dynamic>> remotes = List<Map<String, dynamic>>.from(_gitRemotes);
+    String? editingName;
+    String? errorMsg;
+    bool busy = false;
+    bool pushAfterClose = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setDlgState) {
+            Future<bool> saveRemote({bool andPush = false}) async {
+              final String name = nameCtrl.text.trim();
+              final String url = urlCtrl.text.trim();
+              if (name.isEmpty || url.isEmpty) {
+                setDlgState(() => errorMsg = 'Remote name and URL are required.');
+                return false;
+              }
+              setDlgState(() {
+                busy = true;
+                errorMsg = null;
+              });
+              try {
+                final bool exists = remotes.any((Map<String, dynamic> r) => r['name'] == name);
+                final String action = (editingName == name || exists) ? 'set-url' : 'add';
+                final dynamic raw = await widget.client.dispatchCommand(
+                  'vcs.remotes',
+                  <String, dynamic>{'action': action, 'name': name, 'url': url},
+                );
+                if (!dialogCtx.mounted) return false;
+                final List<dynamic> next =
+                    raw is Map<String, dynamic> ? (raw['remotes'] as List<dynamic>? ?? const <dynamic>[]) : const <dynamic>[];
+                final List<Map<String, dynamic>> parsed =
+                    next.whereType<Map<String, dynamic>>().toList(growable: false);
+                if (mounted) {
+                  setState(() {
+                    _gitRemotes = parsed;
+                    _statusMessage = action == 'add'
+                        ? 'Added Git remote $name ($url)'
+                        : 'Updated Git remote $name ($url)';
+                  });
+                }
+                if (andPush) {
+                  pushAfterClose = true;
+                  Navigator.of(dialogCtx).pop();
+                  return true;
+                }
+                setDlgState(() {
+                  remotes = List<Map<String, dynamic>>.from(parsed);
+                  editingName = null;
+                  nameCtrl.clear();
+                  urlCtrl.clear();
+                  busy = false;
+                });
+                return true;
+              } catch (err) {
+                if (dialogCtx.mounted) {
+                  setDlgState(() {
+                    busy = false;
+                    errorMsg = '$err';
+                  });
+                }
+                return false;
+              }
+            }
+
+            Future<void> removeRemote(String name) async {
+              setDlgState(() {
+                busy = true;
+                errorMsg = null;
+              });
+              try {
+                final dynamic raw = await widget.client.dispatchCommand(
+                  'vcs.remotes',
+                  <String, dynamic>{'action': 'remove', 'name': name},
+                );
+                if (!dialogCtx.mounted) return;
+                final List<dynamic> next =
+                    raw is Map<String, dynamic> ? (raw['remotes'] as List<dynamic>? ?? const <dynamic>[]) : const <dynamic>[];
+                final List<Map<String, dynamic>> parsed =
+                    next.whereType<Map<String, dynamic>>().toList(growable: false);
+                if (mounted) {
+                  setState(() {
+                    _gitRemotes = parsed;
+                    _statusMessage = 'Removed Git remote $name';
+                  });
+                }
+                setDlgState(() {
+                  remotes = List<Map<String, dynamic>>.from(parsed);
+                  if (editingName == name) {
+                    editingName = null;
+                    nameCtrl.text = remotes.any((Map<String, dynamic> r) => r['name'] == 'origin')
+                        ? ''
+                        : 'origin';
+                    urlCtrl.clear();
+                  }
+                  busy = false;
+                });
+              } catch (err) {
+                if (dialogCtx.mounted) {
+                  setDlgState(() {
+                    busy = false;
+                    errorMsg = '$err';
+                  });
+                }
+              }
+            }
+
+            return Dialog(
+              backgroundColor: tokens.panelBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                side: BorderSide(color: tokens.borderSubtle),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.link, size: 17, color: tokens.accent),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Manage Git Remotes',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: busy ? null : () => Navigator.of(dialogCtx).pop(),
+                            icon: Icon(Icons.close, size: 16, color: tokens.textSecondary),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                          ),
+                        ],
+                      ),
+                      if (hintMessage != null && hintMessage.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          hintMessage,
+                          style: TextStyle(color: tokens.accent, fontSize: 11.5),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      if (remotes.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: tokens.canvasBg,
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                            border: Border.all(color: tokens.borderSubtle),
+                          ),
+                          child: Text(
+                            'No remotes configured yet. Add one below (for example: origin → git@github.com:user/repo.git).',
+                            style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                          ),
+                        )
+                      else
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 160),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: remotes.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 4),
+                            itemBuilder: (_, int idx) {
+                              final Map<String, dynamic> r = remotes[idx];
+                              final String rName = (r['name'] as String?) ?? '';
+                              final String rUrl = (r['pushUrl'] as String?) ??
+                                  (r['fetchUrl'] as String?) ??
+                                  '';
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: tokens.canvasBg,
+                                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                  border: Border.all(color: tokens.borderSubtle),
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: tokens.accent.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        rName,
+                                        style: TextStyle(
+                                          color: tokens.accent,
+                                          fontFamily: 'monospace',
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        rUrl,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: tokens.textPrimary,
+                                          fontFamily: 'monospace',
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Edit $rName URL',
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints(minWidth: 24, minHeight: 24),
+                                      icon: Icon(Icons.edit_outlined,
+                                          size: 14, color: tokens.textSecondary),
+                                      onPressed: busy
+                                          ? null
+                                          : () => setDlgState(() {
+                                                editingName = rName;
+                                                nameCtrl.text = rName;
+                                                urlCtrl.text = rUrl;
+                                                urlFocus.requestFocus();
+                                              }),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Remove $rName',
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints(minWidth: 24, minHeight: 24),
+                                      icon: Icon(Icons.delete_outline,
+                                          size: 14, color: tokens.errorRed),
+                                      onPressed: busy ? null : () => removeRemote(rName),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      const SizedBox(height: 12),
+                      Text(
+                        editingName != null
+                            ? 'Update Remote URL ($editingName)'
+                            : 'Add Remote',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: <Widget>[
+                          SizedBox(
+                            width: 110,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: tokens.canvasBg,
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                border: Border.all(color: tokens.borderSubtle),
+                              ),
+                              child: EditableText(
+                                key: const Key('mach_remote_name_input'),
+                                controller: nameCtrl,
+                                focusNode: nameFocus,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                                cursorColor: tokens.accent,
+                                backgroundCursorColor: tokens.selectionBg,
+                                onSubmitted: (_) => urlFocus.requestFocus(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: tokens.canvasBg,
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                border: Border.all(color: tokens.borderSubtle),
+                              ),
+                              child: Stack(
+                                alignment: Alignment.centerLeft,
+                                children: <Widget>[
+                                  ValueListenableBuilder<TextEditingValue>(
+                                    valueListenable: urlCtrl,
+                                    builder: (_, TextEditingValue v, _) => v.text.isEmpty
+                                        ? Text(
+                                            'git@github.com:user/repo.git or https://…',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: tokens.textSecondary,
+                                              fontFamily: 'monospace',
+                                              fontSize: 11.5,
+                                            ),
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
+                                  EditableText(
+                                    key: const Key('mach_remote_url_input'),
+                                    controller: urlCtrl,
+                                    focusNode: urlFocus,
+                                    autofocus: !hasOrigin,
+                                    style: TextStyle(
+                                      color: tokens.textPrimary,
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                    ),
+                                    cursorColor: tokens.accent,
+                                    backgroundCursorColor: tokens.selectionBg,
+                                    onSubmitted: (_) => saveRemote(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (errorMsg != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(errorMsg!, style: TextStyle(color: tokens.errorRed, fontSize: 11.5)),
+                      ],
+                      const SizedBox(height: 14),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: busy ? null : () => Navigator.of(dialogCtx).pop(),
+                            child: Text('Close', style: TextStyle(color: tokens.textSecondary)),
+                          ),
+                          OutlinedButton(
+                            key: const Key('mach_remote_save_btn'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: tokens.textPrimary,
+                              side: BorderSide(color: tokens.borderSubtle),
+                            ),
+                            onPressed: busy ? null : () => saveRemote(),
+                            child: Text(editingName != null ? 'Update URL' : 'Add Remote'),
+                          ),
+                          ElevatedButton.icon(
+                            key: const Key('mach_remote_save_and_push_btn'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: tokens.accent,
+                              foregroundColor: tokens.canvasBg,
+                            ),
+                            onPressed: busy ? null : () => saveRemote(andPush: true),
+                            icon: const Icon(Icons.north, size: 14),
+                            label: Text(busy ? 'Saving…' : 'Save & Push…'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    nameCtrl.dispose();
+    urlCtrl.dispose();
+    nameFocus.dispose();
+    urlFocus.dispose();
+
+    if (pushAfterClose && mounted) {
+      await _openPushDialog();
+    }
+  }
+
+  Future<void> _openPushDialog() async {
+    await _refreshGitBranchHeader();
+    if (!mounted) return;
+    if (!_gitIsRepo) {
+      setState(() => _statusMessage = 'Initialize a Git repository first before pushing.');
+      return;
+    }
+    if (_gitRemotes.isEmpty) {
+      await _openRemotesDialog(hintMessage: 'Add a Git remote (such as origin) before pushing.');
+      return;
+    }
+
+    final MachTokens tokens = MachTokens.of(context);
+    final String activeBranch = _gitBranch.isEmpty ? 'main' : _gitBranch;
+    String selectedRemote = (_gitRemotes.first['name'] as String?) ?? 'origin';
+    bool hasUpstream = false;
+    for (final Map<String, dynamic> b in _gitBranches) {
+      if (b['current'] == true && ((b['upstream'] as String?) ?? '').isNotEmpty) {
+        hasUpstream = true;
+        break;
+      }
+    }
+    bool setUpstream = !hasUpstream;
+    bool pushing = false;
+    String? errorMsg;
+
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setDlgState) {
+            Future<void> runPush() async {
+              setDlgState(() {
+                pushing = true;
+                errorMsg = null;
+              });
+              try {
+                final dynamic raw = await widget.client.dispatchCommand(
+                  'vcs.push',
+                  <String, dynamic>{
+                    'remote': selectedRemote,
+                    'branch': activeBranch,
+                    'setUpstream': setUpstream,
+                  },
+                );
+                if (!dialogCtx.mounted) return;
+                final Map<String, dynamic>? res = raw is Map<String, dynamic>
+                    ? raw['result'] as Map<String, dynamic>?
+                    : null;
+                final String summary = (res?['summary'] as String?) ??
+                    'Pushed $activeBranch → $selectedRemote/$activeBranch';
+                final String output = (res?['output'] as String?) ?? '';
+                if (mounted) {
+                  setState(() {
+                    _statusMessage =
+                        output.isNotEmpty ? '$summary\n$output' : summary;
+                  });
+                }
+                Navigator.of(dialogCtx).pop();
+                await _refreshGitBranchHeader();
+                if (_bottomTab == 'git') {
+                  await _refreshGit();
+                }
+              } catch (err) {
+                if (dialogCtx.mounted) {
+                  setDlgState(() {
+                    pushing = false;
+                    errorMsg = '$err';
+                  });
+                }
+              }
+            }
+
+            return Dialog(
+              backgroundColor: tokens.panelBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                side: BorderSide(color: tokens.borderSubtle),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.north, size: 17, color: tokens.runGreen),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Push Commits',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: pushing
+                                ? null
+                                : () {
+                                    Navigator.of(dialogCtx).pop();
+                                    _openRemotesDialog();
+                                  },
+                            style: TextButton.styleFrom(
+                              foregroundColor: tokens.accent,
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: const Icon(Icons.link, size: 13),
+                            label: const Text('Remotes…', style: TextStyle(fontSize: 11)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: tokens.canvasBg,
+                          borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                          border: Border.all(color: tokens.borderSubtle),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(Icons.account_tree_outlined, size: 14, color: tokens.accent),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '$activeBranch  →  $selectedRemote/$activeBranch',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_gitRemotes.length > 1) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Text(
+                          'Target Remote',
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            for (final Map<String, dynamic> r in _gitRemotes)
+                              ChoiceChip(
+                                label: Text(
+                                  (r['name'] as String?) ?? '',
+                                  style: TextStyle(
+                                    color: selectedRemote == r['name']
+                                        ? tokens.canvasBg
+                                        : tokens.textPrimary,
+                                    fontFamily: 'monospace',
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                selected: selectedRemote == r['name'],
+                                selectedColor: tokens.accent,
+                                backgroundColor: tokens.canvasBg,
+                                side: BorderSide(color: tokens.borderSubtle),
+                                onSelected: pushing
+                                    ? null
+                                    : (_) => setDlgState(
+                                          () => selectedRemote = (r['name'] as String?) ?? 'origin',
+                                        ),
+                              ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: pushing
+                            ? null
+                            : () => setDlgState(() => setUpstream = !setUpstream),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: Checkbox(
+                                  value: setUpstream,
+                                  activeColor: tokens.accent,
+                                  checkColor: tokens.canvasBg,
+                                  side: BorderSide(color: tokens.borderSubtle),
+                                  onChanged: pushing
+                                      ? null
+                                      : (bool? v) =>
+                                          setDlgState(() => setUpstream = v ?? false),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Set upstream tracking (-u $selectedRemote/$activeBranch)',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: tokens.textPrimary, fontSize: 11.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (errorMsg != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        SelectionArea(
+                          child: Text(
+                            errorMsg!,
+                            style: TextStyle(
+                              color: tokens.errorRed,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: pushing ? null : () => Navigator.of(dialogCtx).pop(),
+                            child: Text('Cancel', style: TextStyle(color: tokens.textSecondary)),
+                          ),
+                          ElevatedButton.icon(
+                            key: const Key('mach_push_confirm_btn'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: tokens.runGreen,
+                              foregroundColor: tokens.canvasBg,
+                            ),
+                            onPressed: pushing ? null : runPush,
+                            icon: const Icon(Icons.north, size: 14),
+                            label: Text(pushing ? 'Pushing…' : 'Push'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _pullGitChanges() async {
+    await _refreshGitBranchHeader();
+    if (!mounted) return;
+    if (_gitRemotes.isEmpty) {
+      await _openRemotesDialog(hintMessage: 'Add a Git remote before pulling.');
+      return;
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.pull',
+        const <String, dynamic>{},
+      );
+      final Map<String, dynamic>? res =
+          raw is Map<String, dynamic> ? raw['result'] as Map<String, dynamic>? : null;
+      final String summary = (res?['summary'] as String?) ?? 'Pulled from remote';
+      final String output = (res?['output'] as String?) ?? '';
+      if (mounted) {
+        setState(() => _statusMessage = output.isNotEmpty ? '$summary\n$output' : summary);
+      }
+      await _refreshActiveSnapshot();
+      await _refreshGitBranchHeader();
+      if (_bottomTab == 'git') {
+        await _refreshGit();
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.pull failed: $err');
+      }
+    }
+  }
+
+  Future<void> _fetchGitRemotes() async {
+    await _refreshGitBranchHeader();
+    if (!mounted) return;
+    if (_gitRemotes.isEmpty) {
+      await _openRemotesDialog(hintMessage: 'Add a Git remote before fetching.');
+      return;
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.fetch',
+        const <String, dynamic>{'prune': true},
+      );
+      final Map<String, dynamic>? res =
+          raw is Map<String, dynamic> ? raw['result'] as Map<String, dynamic>? : null;
+      final String summary = (res?['summary'] as String?) ?? 'Fetched from remotes';
+      final String output = (res?['output'] as String?) ?? '';
+      if (mounted) {
+        setState(() => _statusMessage = output.isNotEmpty ? '$summary\n$output' : summary);
+      }
+      await _refreshGitBranchHeader();
+      if (_bottomTab == 'git') {
+        await _refreshGit();
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.fetch failed: $err');
+      }
+    }
   }
 
   Future<void> _checkoutGitBranch(String branch, {required bool create}) async {
@@ -6768,6 +7631,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         onMergeBranch: _mergeGitBranch,
         onAbortMerge: _abortGitMerge,
         onInitRepo: () => _initGitRepository(initialBranch: 'main'),
+        remotes: _gitRemotes,
+        onManageRemotes: _openRemotesDialog,
+        onPush: _openPushDialog,
+        onPull: _pullGitChanges,
+        onFetch: _fetchGitRemotes,
       );
     }
     if (_bottomTab == 'terminal') {

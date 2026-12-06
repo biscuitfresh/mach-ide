@@ -828,6 +828,13 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _previewFileStaged = false;
   bool _previewHunkRolledBack = false;
   String _previewBranch = 'main';
+  final List<Map<String, dynamic>> _previewRemotes = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'name': 'origin',
+      'fetchUrl': 'git@github.com:mach-dev/mach.git',
+      'pushUrl': 'git@github.com:mach-dev/mach.git',
+    },
+  ];
   final List<Map<String, dynamic>> _previewBranches = <Map<String, dynamic>>[
     <String, dynamic>{
       'name': 'main',
@@ -1529,6 +1536,85 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'conflicts': conflictsMap is Map<String, dynamic>
               ? (conflictsMap['conflicts'] ?? const <dynamic>[])
               : const <dynamic>[],
+        };
+      case 'vcs.remotes':
+        final String action = ((params['action'] as String?) ?? 'list').trim().toLowerCase();
+        final String name = ((params['name'] as String?) ?? '').trim();
+        final String url = ((params['url'] as String?) ?? '').trim();
+        if (action == 'add') {
+          if (name.isEmpty || url.isEmpty) {
+            throw StateError('vcs: remote name and url are required');
+          }
+          if (_previewRemotes.any((Map<String, dynamic> r) => r['name'] == name)) {
+            throw StateError('git remote add failed: remote $name already exists');
+          }
+          _previewRemotes.add(<String, dynamic>{'name': name, 'fetchUrl': url, 'pushUrl': url});
+        } else if (action == 'set-url' || action == 'update') {
+          final int idx = _previewRemotes.indexWhere((Map<String, dynamic> r) => r['name'] == name);
+          if (idx < 0) {
+            throw StateError('git remote set-url failed: no such remote $name');
+          }
+          _previewRemotes[idx] = <String, dynamic>{'name': name, 'fetchUrl': url, 'pushUrl': url};
+        } else if (action == 'remove' || action == 'delete') {
+          _previewRemotes.removeWhere((Map<String, dynamic> r) => r['name'] == name);
+        }
+        return <String, dynamic>{
+          'remotes': _previewRemotes
+              .map((Map<String, dynamic> r) => Map<String, dynamic>.from(r))
+              .toList(growable: false),
+        };
+      case 'vcs.push':
+        if (_previewRemotes.isEmpty) {
+          throw StateError('vcs: no Git remote configured (add one with vcs.remotes)');
+        }
+        final String pushRemote = ((params['remote'] as String?) ?? '').trim().isNotEmpty
+            ? (params['remote'] as String).trim()
+            : (_previewRemotes.first['name'] as String);
+        final String pushBranch = ((params['branch'] as String?) ?? '').trim().isNotEmpty
+            ? (params['branch'] as String).trim()
+            : _previewBranch;
+        final bool setUpstream = (params['setUpstream'] as bool?) ?? false;
+        return <String, dynamic>{
+          'result': <String, dynamic>{
+            'action': 'push',
+            'remote': pushRemote,
+            'branch': pushBranch,
+            'setUpstream': setUpstream,
+            'summary': 'Pushed $pushBranch → $pushRemote/$pushBranch',
+            'output': 'To $pushRemote\n   7581ddc..HEAD  $pushBranch -> $pushBranch',
+          },
+          'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
+        };
+      case 'vcs.pull':
+        if (_previewRemotes.isEmpty) {
+          throw StateError('vcs: no Git remote configured (add one with vcs.remotes)');
+        }
+        final String pullRemote = ((params['remote'] as String?) ?? '').trim().isNotEmpty
+            ? (params['remote'] as String).trim()
+            : (_previewRemotes.first['name'] as String);
+        return <String, dynamic>{
+          'result': <String, dynamic>{
+            'action': 'pull',
+            'remote': pullRemote,
+            'branch': _previewBranch,
+            'summary': 'Already up to date ($pullRemote)',
+            'output': 'Already up to date.',
+          },
+          'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
+        };
+      case 'vcs.fetch':
+        if (_previewRemotes.isEmpty) {
+          throw StateError('vcs: no Git remote configured (add one with vcs.remotes)');
+        }
+        final String fetchRemote = ((params['remote'] as String?) ?? '').trim();
+        return <String, dynamic>{
+          'result': <String, dynamic>{
+            'action': 'fetch',
+            'remote': fetchRemote,
+            'summary': 'Fetched from ${fetchRemote.isEmpty ? 'all remotes' : fetchRemote}',
+            'output': '',
+          },
+          'status': await dispatchCommand('vcs.status', const <String, dynamic>{}),
         };
       case 'vcs.clone':
         return <String, dynamic>{

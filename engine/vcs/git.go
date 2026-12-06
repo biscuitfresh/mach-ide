@@ -51,12 +51,19 @@ type CommitEntry struct {
 }
 
 func runGit(ctx context.Context, rootDir string, stdin []byte, args ...string) (string, string, error) {
+	return runGitEnv(ctx, rootDir, nil, stdin, args...)
+}
+
+func runGitEnv(ctx context.Context, rootDir string, extraEnv []string, stdin []byte, args ...string) (string, string, error) {
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		return "", "", fmt.Errorf("git binary not found: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, gitBin, args...)
 	cmd.Dir = rootDir
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

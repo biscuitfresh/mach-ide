@@ -548,6 +548,126 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 	})
 
 	reg.Register(CommandSpec{
+		ID:          "vcs.remotes",
+		Summary:     "List, add, update (set-url), or remove Git remotes for the active workspace",
+		ParamSchema: `{"action": "optional list|add|set-url|remove", "name": "optional string", "url": "optional string"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Action string `json:"action"`
+				Name   string `json:"name"`
+				URL    string `json:"url"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			res, err := vcs.ManageRemote(ctx, root, p.Action, p.Name, p.URL)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			return res, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.push",
+		Summary:     "Push the current or specified Git branch to a configured remote",
+		ParamSchema: `{"remote": "optional string", "branch": "optional string", "setUpstream": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Remote      string `json:"remote"`
+				Branch      string `json:"branch"`
+				SetUpstream bool   `json:"setUpstream"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			res, err := vcs.Push(ctx, root, p.Remote, p.Branch, p.SetUpstream)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			st := vcs.Status(ctx, root)
+			return map[string]any{
+				"result": res,
+				"status": st,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.pull",
+		Summary:     "Pull changes from a configured Git remote into the current branch",
+		ParamSchema: `{"remote": "optional string", "branch": "optional string", "rebase": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Remote string `json:"remote"`
+				Branch string `json:"branch"`
+				Rebase bool   `json:"rebase"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			res, err := vcs.Pull(ctx, root, p.Remote, p.Branch, p.Rebase)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			s.reloadCleanOpenBuffersFromDisk()
+			st := vcs.Status(ctx, root)
+			return map[string]any{
+				"result": res,
+				"status": st,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "vcs.fetch",
+		Summary:     "Fetch refs and objects from one or all configured Git remotes",
+		ParamSchema: `{"remote": "optional string", "prune": "optional bool"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				Remote string `json:"remote"`
+				Prune  bool   `json:"prune"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			root, err := s.requireWorkspaceRoot()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			res, err := vcs.Fetch(ctx, root, p.Remote, p.Prune)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
+			}
+			st := vcs.Status(ctx, root)
+			return map[string]any{
+				"result": res,
+				"status": st,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
 		ID:          "vcs.clone",
 		Summary:     "Clone a Git repository URL into a local target directory",
 		ParamSchema: `{"url": "string", "targetDir": "string"}`,

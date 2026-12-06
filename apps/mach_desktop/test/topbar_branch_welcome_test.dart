@@ -126,6 +126,58 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('Git branch dropdown supports Manage Remotes, Push, Pull, and Fetch',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(MachApp(client: client));
+    await tester.pumpAndSettle();
+
+    // Open Git dropdown -> Manage Remotes -> add a second remote `upstream`.
+    await tester.tap(find.byKey(const Key('mach_git_branch_dropdown')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_git_menu_remotes_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('mach_git_menu_remotes_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manage Git Remotes'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('mach_remote_name_input')), 'upstream');
+    await tester.enterText(
+      find.byKey(const Key('mach_remote_url_input')),
+      'git@github.com:mach-dev/upstream.git',
+    );
+    await tester.tap(find.byKey(const Key('mach_remote_save_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.remotes'));
+    expect(find.text('upstream'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Open Git dropdown -> Push -> confirm push.
+    await tester.tap(find.byKey(const Key('mach_git_branch_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_git_menu_push_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Push Commits'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('mach_push_confirm_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.push'));
+
+    // Pull & Fetch from top-bar Git dropdown.
+    await tester.tap(find.byKey(const Key('mach_git_branch_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_git_menu_pull_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.pull'));
+
+    await tester.tap(find.byKey(const Key('mach_git_branch_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_git_menu_fetch_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('vcs.fetch'));
+  });
 }
 
 class _NonRepoClient extends FallbackPreviewEngineClient {

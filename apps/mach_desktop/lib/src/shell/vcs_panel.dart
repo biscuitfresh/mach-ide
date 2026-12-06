@@ -40,6 +40,11 @@ class MachVcsPanel extends StatefulWidget {
     required this.onMergeBranch,
     required this.onAbortMerge,
     this.onInitRepo,
+    this.remotes = const <Map<String, dynamic>>[],
+    this.onManageRemotes,
+    this.onPush,
+    this.onPull,
+    this.onFetch,
   });
 
   final String branch;
@@ -70,6 +75,11 @@ class MachVcsPanel extends StatefulWidget {
   final Future<void> Function(String sourceBranch) onMergeBranch;
   final Future<void> Function() onAbortMerge;
   final Future<void> Function()? onInitRepo;
+  final List<Map<String, dynamic>> remotes;
+  final VoidCallback? onManageRemotes;
+  final VoidCallback? onPush;
+  final VoidCallback? onPull;
+  final VoidCallback? onFetch;
 
   @override
   State<MachVcsPanel> createState() => _MachVcsPanelState();
@@ -474,6 +484,133 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                 ),
               ],
               const Spacer(),
+              // Remote sync controls (Remotes / Fetch / Pull / Push)
+              if (widget.isRepo) ...<Widget>[
+                if (widget.onManageRemotes != null)
+                  Tooltip(
+                    message: widget.remotes.isEmpty
+                        ? 'Add Git Remote (origin…)'
+                        : 'Manage Git Remotes (${widget.remotes.length})',
+                    child: InkWell(
+                      key: const Key('mach_vcs_remotes_btn'),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      onTap: widget.onManageRemotes,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: widget.remotes.isEmpty
+                            ? BoxDecoration(
+                                color: tokens.accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                border: Border.all(
+                                  color: tokens.accent.withValues(alpha: 0.45),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.link,
+                              size: 13,
+                              color: widget.remotes.isEmpty ? tokens.accent : tokens.textSecondary,
+                            ),
+                            if (widget.remotes.isEmpty) ...<Widget>[
+                              const SizedBox(width: 3),
+                              Text(
+                                'Add Remote',
+                                style: TextStyle(
+                                  color: tokens.accent,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (widget.onFetch != null) ...<Widget>[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: 'Fetch from Remotes',
+                    child: InkWell(
+                      key: const Key('mach_vcs_fetch_btn'),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      onTap: widget.onFetch,
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.cloud_sync_outlined,
+                          size: 13.5,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.onPull != null) ...<Widget>[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: 'Pull from Remote (Ctrl+T)',
+                    child: InkWell(
+                      key: const Key('mach_vcs_pull_btn'),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      onTap: widget.onPull,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(Icons.south, size: 13, color: tokens.textSecondary),
+                            if (widget.behind > 0) ...<Widget>[
+                              const SizedBox(width: 2),
+                              Text(
+                                '${widget.behind}',
+                                style: TextStyle(color: tokens.accent, fontSize: 10),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.onPush != null) ...<Widget>[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: 'Push Commits (Ctrl+Shift+K)',
+                    child: InkWell(
+                      key: const Key('mach_vcs_push_btn'),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      onTap: widget.onPush,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.north,
+                              size: 13,
+                              color: widget.ahead > 0 ? tokens.runGreen : tokens.accent,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              widget.ahead > 0 ? 'Push ↑${widget.ahead}' : 'Push',
+                              style: TextStyle(
+                                color: widget.ahead > 0 ? tokens.runGreen : tokens.textPrimary,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
+              ],
               // View switcher: Changes | Log Graph
               _viewTabButton(
                 tokens,
