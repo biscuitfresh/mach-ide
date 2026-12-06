@@ -46,6 +46,7 @@ func Items() []Item {
 		{ID: "workspace.listTree", Menu: "File", MenuPath: []string{"File", "Project Tree", "List Workspace Tree"}, Label: "List Workspace Tree", ExpectedReach: ReachEngine},
 		{ID: "workspace.createFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "New File or Directory…"}, Label: "New File or Directory…", ExpectedReach: ReachEngine},
 		{ID: "workspace.renameFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "Rename File or Directory…"}, Label: "Rename File or Directory…", ExpectedReach: ReachEngine},
+		{ID: "workspace.copyFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "Copy / Paste File or Class…"}, Label: "Copy / Paste File or Class…", ExpectedReach: ReachEngine},
 		{ID: "workspace.deleteFile", Menu: "File", MenuPath: []string{"File", "Project Tree", "Delete File or Directory…"}, Label: "Delete File or Directory…", ExpectedReach: ReachEngine},
 		{ID: "workspace.recoverUnsaved", Menu: "File", MenuPath: []string{"File", "Recover Unsaved Buffers…"}, Label: "Recover Unsaved Buffers…", ExpectedReach: ReachEngine},
 		{ID: "prefs.get", Menu: "File", MenuPath: []string{"File", "Inspect Settings"}, Label: "Inspect Settings", ExpectedReach: ReachEngine},

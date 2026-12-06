@@ -586,6 +586,152 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 	})
 
 	reg.Register(CommandSpec{
+		ID:          "workspace.copyFile",
+		Summary:     "Copy a file or directory safely within the active workspace root, updating copied Java package and class names",
+		ParamSchema: `{"sourcePath": "string", "destPath": "string", "adaptJava": "optional bool (default true)"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				SourcePath string `json:"sourcePath"`
+				DestPath   string `json:"destPath"`
+				AdaptJava  *bool  `json:"adaptJava"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			adaptJava := true
+			if p.AdaptJava != nil {
+				adaptJava = *p.AdaptJava
+			}
+			s.mu.RLock()
+			rootDir := s.workspace.RootDir
+			openDocs := make(map[string]string, len(s.docs))
+			for _, snap := range s.docs {
+				openDocs[filepath.Clean(snap.Path)] = snap.Rope.String()
+			}
+			s.mu.RUnlock()
+
+			srcAbs, srcRel, err := resolveWorkspacePath(rootDir, p.SourcePath, false)
+			if err != nil {
+				return nil, err
+			}
+			dstAbs, dstRel, err := resolveWorkspacePath(rootDir, p.DestPath, false)
+			if err != nil {
+				return nil, err
+			}
+			if srcAbs == dstAbs {
+				return nil, fmt.Errorf("%w: destination %q must differ from source", ErrInvalidParams, dstRel)
+			}
+			srcInfo, err := s.fsys.Stat(srcAbs)
+			if err != nil {
+				return nil, fmt.Errorf("%w: source %q not found", ErrInvalidParams, srcRel)
+			}
+			srcPrefix := srcAbs + string(filepath.Separator)
+			if srcInfo.IsDir() && strings.HasPrefix(dstAbs, srcPrefix) {
+				return nil, fmt.Errorf("%w: cannot copy directory %q into itself (%q)", ErrInvalidParams, srcRel, dstRel)
+			}
+			if _, statErr := s.fsys.Stat(dstAbs); statErr == nil {
+				return nil, fmt.Errorf("%w: destination %q already exists", ErrInvalidParams, dstRel)
+			}
+
+			// Collect sibling Java class names in source directory for package-crossing copies.
+			siblingJavaClasses := func(dirAbs string) []string {
+				var out []string
+				if entries, lErr := s.fsys.ListTree(dirAbs, 2000); lErr == nil {
+					for _, e := range entries {
+						if !e.IsDir && e.Depth == 0 && strings.ToLower(filepath.Ext(e.Name)) == ".java" {
+							out = append(out, strings.TrimSuffix(e.Name, filepath.Ext(e.Name)))
+						}
+					}
+				}
+				return out
+			}
+
+			copyOneFile := func(fromAbs, toAbs string, siblings []string) (bool, error) {
+				var data []byte
+				if content, ok := openDocs[filepath.Clean(fromAbs)]; ok {
+					data = []byte(content)
+				} else {
+					var rErr error
+					data, rErr = s.fsys.ReadFile(fromAbs, 16<<20)
+					if rErr != nil {
+						return false, rErr
+					}
+				}
+				adapted := false
+				if adaptJava && strings.ToLower(filepath.Ext(toAbs)) == ".java" {
+					next, edits := refactor.AdaptCopiedJavaFile(rootDir, fromAbs, toAbs, string(data), siblings)
+					if edits > 0 {
+						data = []byte(next)
+						adapted = true
+					}
+				}
+				if _, wErr := s.fsys.WriteFileAtomic(toAbs, data, "workspace.copyFile"); wErr != nil {
+					return false, wErr
+				}
+				return adapted, nil
+			}
+
+			var copiedFiles []string
+			adaptedCount := 0
+			if srcInfo.IsDir() {
+				if err := s.fsys.MkdirAll(dstAbs); err != nil {
+					return nil, err
+				}
+				tree, err := s.fsys.ListTree(srcAbs, 20000)
+				if err != nil {
+					return nil, err
+				}
+				for _, e := range tree {
+					relSub := filepath.FromSlash(e.RelPath)
+					target := filepath.Join(dstAbs, relSub)
+					if e.IsDir {
+						if err := s.fsys.MkdirAll(target); err != nil {
+							return nil, err
+						}
+						continue
+					}
+					adapted, cErr := copyOneFile(e.Path, target, siblingJavaClasses(filepath.Dir(e.Path)))
+					if cErr != nil {
+						return nil, cErr
+					}
+					if adapted {
+						adaptedCount++
+					}
+					if relOut, rErr := filepath.Rel(rootDir, target); rErr == nil {
+						copiedFiles = append(copiedFiles, filepath.ToSlash(relOut))
+					}
+				}
+			} else {
+				adapted, cErr := copyOneFile(srcAbs, dstAbs, siblingJavaClasses(filepath.Dir(srcAbs)))
+				if cErr != nil {
+					return nil, cErr
+				}
+				if adapted {
+					adaptedCount++
+				}
+				copiedFiles = append(copiedFiles, dstRel)
+			}
+
+			if copiedFiles == nil {
+				copiedFiles = []string{}
+			}
+			if rootDir != "" && s.stubIndex != nil {
+				_, _ = s.stubIndex.IndexWorkspace(s.fsys, rootDir, nil)
+			}
+
+			return map[string]any{
+				"sourcePath":       srcAbs,
+				"destPath":         dstAbs,
+				"sourceRelPath":    srcRel,
+				"destRelPath":      dstRel,
+				"isDir":            srcInfo.IsDir(),
+				"copiedFiles":      copiedFiles,
+				"adaptedJavaFiles": adaptedCount,
+			}, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
 		ID:          "workspace.deleteFile",
 		Summary:     "Delete a file or directory safely within the active workspace root",
 		ParamSchema: `{"path": "string"}`,

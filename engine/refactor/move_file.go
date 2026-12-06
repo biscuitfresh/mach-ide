@@ -661,3 +661,56 @@ func applyGoPackageDirMoves(rootDir string, working map[string]string, editCount
 		}
 	}
 }
+
+// AdaptCopiedJavaFile updates a copied `.java` file's own `package` declaration,
+// primary class/interface/record/enum name (and constructors), and sibling
+// imports to match dstPath without modifying any other files in the workspace.
+func AdaptCopiedJavaFile(rootDir, srcPath, dstPath, content string, siblingClassesInOldPkg []string) (string, int) {
+	if strings.ToLower(filepath.Ext(dstPath)) != ".java" {
+		return content, 0
+	}
+	oldPkg := langjava.ExtractPackage([]byte(content))
+	if oldPkg == "" {
+		oldPkg = inferJavaPackageFromPath(rootDir, srcPath)
+	}
+	newPkg := inferJavaPackageFromPath(rootDir, dstPath)
+	if newPkg == "" && oldPkg != "" && filepath.Dir(filepath.Clean(srcPath)) == filepath.Dir(filepath.Clean(dstPath)) {
+		newPkg = oldPkg
+	}
+	oldClass := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+	newClass := strings.TrimSuffix(filepath.Base(dstPath), filepath.Ext(dstPath))
+
+	next := content
+	edits := 0
+	if oldPkg != newPkg {
+		if updated, changed := rewriteJavaPackageDecl(next, newPkg); changed {
+			next = updated
+			edits++
+		}
+		if newPkg != "" {
+			cleaned := removeSamePackageImports(next, newPkg)
+			if cleaned != next {
+				next = cleaned
+				edits++
+			}
+		}
+		if oldPkg != "" {
+			for _, sib := range siblingClassesInOldPkg {
+				if sib != "" && sib != oldClass && sib != newClass && codeContainsIdentifier(next, sib) {
+					if withImp, added := langjava.AddImport(next, oldPkg+"."+sib); added {
+						next = withImp
+						edits++
+					}
+				}
+			}
+		}
+	}
+
+	if oldClass != newClass && oldClass != "" && newClass != "" {
+		if updated, n := replaceCodeIdentifierOutsideImports(next, oldClass, newClass); n > 0 {
+			next = updated
+			edits += n
+		}
+	}
+	return next, edits
+}

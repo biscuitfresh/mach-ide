@@ -2659,6 +2659,56 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'newRelPath': newPath,
           'updatedDocs': updatedDocs,
         };
+      case 'workspace.copyFile':
+        final String srcPath = ((params['sourcePath'] as String?) ?? '').trim();
+        final String dstPath = ((params['destPath'] as String?) ?? '').trim();
+        if (srcPath.isEmpty || dstPath.isEmpty || srcPath == dstPath) {
+          throw StateError('invalid copy paths: $srcPath -> $dstPath');
+        }
+        if (dstPath.startsWith('$srcPath/')) {
+          throw StateError('cannot copy $srcPath into itself ($dstPath)');
+        }
+        if (_previewFiles.containsKey(dstPath) || _previewDirs.contains(dstPath)) {
+          throw StateError('destination $dstPath already exists');
+        }
+        final List<String> copied = <String>[];
+        bool isDir = false;
+        if (_previewFiles.containsKey(srcPath)) {
+          _previewFiles[dstPath] = _previewFiles[srcPath]!;
+          copied.add(dstPath);
+        } else {
+          final String srcPrefix = '$srcPath/';
+          final bool hadDir = _previewDirs.contains(srcPath) ||
+              _previewFiles.keys.any((String k) => k.startsWith(srcPrefix));
+          if (!hadDir) {
+            throw StateError('source $srcPath not found');
+          }
+          isDir = true;
+          _previewDirs.add(dstPath);
+          final List<String> subDirs = _previewDirs
+              .where((String d) => d.startsWith(srcPrefix))
+              .toList(growable: false);
+          for (final String d in subDirs) {
+            _previewDirs.add('$dstPath/${d.substring(srcPrefix.length)}');
+          }
+          final List<String> subFiles = _previewFiles.keys
+              .where((String k) => k.startsWith(srcPrefix))
+              .toList(growable: false);
+          for (final String k in subFiles) {
+            final String target = '$dstPath/${k.substring(srcPrefix.length)}';
+            _previewFiles[target] = _previewFiles[k]!;
+            copied.add(target);
+          }
+        }
+        return <String, dynamic>{
+          'sourcePath': srcPath,
+          'destPath': dstPath,
+          'sourceRelPath': srcPath,
+          'destRelPath': dstPath,
+          'isDir': isDir,
+          'copiedFiles': copied,
+          'adaptedJavaFiles': dstPath.endsWith('.java') ? 1 : 0,
+        };
       case 'workspace.deleteFile':
         final String path = ((params['path'] as String?) ?? '').trim();
         _previewFiles.remove(path);
