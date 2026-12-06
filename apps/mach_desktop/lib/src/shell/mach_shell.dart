@@ -3446,55 +3446,58 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               opacity: _splashVisible ? 1.0 : 0.0,
               duration: const Duration(milliseconds: 260),
               curve: Curves.easeOut,
-              child: ColoredBox(
-                color: tokens.brandTileBg.withValues(alpha: 0.94),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 460),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        key: const Key('mach_startup_splash'),
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          const MachBrandBanner(
-                            title: 'Mach',
-                            version: kMachVersion,
-                            subtitle: 'Native Polyglot IDE for Go & Flutter',
-                            logoSize: 54,
-                            fontSize: 28,
-                            padding: EdgeInsets.symmetric(horizontal: 26, vertical: 22),
-                            expand: true,
-                          ),
-                          const SizedBox(height: 14),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(2),
-                            child: TweenAnimationBuilder<double>(
-                              tween: Tween<double>(begin: 0.12, end: 0.94),
-                              duration: const Duration(milliseconds: 500),
-                              curve: Curves.easeOutCubic,
-                              builder: (BuildContext _, double value, Widget? _) {
-                                return LinearProgressIndicator(
-                                  value: value,
-                                  minHeight: 2.5,
-                                  backgroundColor: tokens.brandTileBorder,
-                                  valueColor: AlwaysStoppedAnimation<Color>(tokens.brandTileAccent),
-                                );
-                              },
+              child: Material(
+                type: MaterialType.transparency,
+                child: ColoredBox(
+                  color: tokens.brandTileBg.withValues(alpha: 0.94),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          key: const Key('mach_startup_splash'),
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            const MachBrandBanner(
+                              title: 'Mach',
+                              version: kMachVersion,
+                              subtitle: 'Native Polyglot IDE for Go & Flutter',
+                              logoSize: 54,
+                              fontSize: 28,
+                              padding: EdgeInsets.symmetric(horizontal: 26, vertical: 22),
+                              expand: true,
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Starting Mach Engine…',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: tokens.brandTileMuted,
-                              fontFamily: kMachCodeFontFamily,
-                              fontSize: 11,
+                            const SizedBox(height: 14),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: TweenAnimationBuilder<double>(
+                                tween: Tween<double>(begin: 0.12, end: 0.94),
+                                duration: const Duration(milliseconds: 500),
+                                curve: Curves.easeOutCubic,
+                                builder: (BuildContext _, double value, Widget? _) {
+                                  return LinearProgressIndicator(
+                                    value: value,
+                                    minHeight: 2.5,
+                                    backgroundColor: tokens.brandTileBorder,
+                                    valueColor: AlwaysStoppedAnimation<Color>(tokens.brandTileAccent),
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 8),
+                            Text(
+                              'Starting Mach Engine…',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: tokens.brandTileMuted,
+                                fontFamily: kMachCodeFontFamily,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
