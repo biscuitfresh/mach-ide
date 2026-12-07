@@ -6,6 +6,89 @@ import 'package:xterm/xterm.dart';
 
 import '../theme/mach_tokens.dart';
 
+final RegExp _sgrSequenceRe = RegExp(r'\x1b\[([0-9;:]*)m');
+final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
+
+/// Normalizes modern ECMA-48 / Kitty SGR escape sequences that `xterm` 4.0.0's
+/// CSI parser mishandles (which otherwise causes stuck underlines across the
+/// entire terminal in TUIs like Claude Code and Neovim):
+/// - `CSI 4:0 m` (underline off) -> `CSI 24 m`
+/// - `CSI 4:1..5 m` (styled underline) -> `CSI 4 m`
+/// - `CSI 58;2;r;g;b m` / `CSI 58;5;n m` / `CSI 58:... m` / `CSI 59 m` -> stripped
+/// - `CSI 38:2:... m` / `CSI 48:2:... m` / `38:5:n` -> standard semicolon form
+/// - Leading/empty `;` SGR params (e.g. `CSI ;32 m`) -> explicit `0` reset
+///
+/// Returns `(normalizedChunk, carry)` where `carry` holds any incomplete
+/// trailing `ESC`/`CSI` fragment to prepend to the next PTY chunk.
+(String, String) normalizePtyEscapeSequences(String input, {String carry = ''}) {
+  final String data = carry.isEmpty ? input : '$carry$input';
+  if (data.isEmpty) return ('', '');
+
+  String body = data;
+  String nextCarry = '';
+  final RegExpMatch? trailing = _trailingIncompleteCsiRe.firstMatch(data);
+  if (trailing != null && data.length - trailing.start <= 64) {
+    body = data.substring(0, trailing.start);
+    nextCarry = data.substring(trailing.start);
+  }
+  if (body.isEmpty || !body.contains('\x1b[')) {
+    return (body, nextCarry);
+  }
+
+  final String normalized = body.replaceAllMapped(_sgrSequenceRe, (Match m) {
+    final String raw = m.group(1) ?? '';
+    if (raw.isEmpty) return '\x1b[0m';
+    final List<String> parts = raw.split(';');
+    final List<String> out = <String>[];
+
+    for (int i = 0; i < parts.length; i++) {
+      final String part = parts[i];
+      if (part.isEmpty) {
+        out.add('0');
+        continue;
+      }
+      if (part.contains(':')) {
+        final List<String> sub = part.split(':');
+        final String head = sub[0];
+        if (head == '4') {
+          final String style = sub.length > 1 ? sub[1] : '';
+          out.add(style == '0' ? '24' : '4');
+        } else if (head == '38' || head == '48') {
+          if (sub.length >= 3 && sub[1] == '5') {
+            out.addAll(<String>[head, '5', sub[2]]);
+          } else if (sub.length >= 6 && sub[1] == '2') {
+            out.addAll(<String>[head, '2', sub[3], sub[4], sub[5]]);
+          } else if (sub.length >= 5 && sub[1] == '2') {
+            out.addAll(<String>[head, '2', sub[2], sub[3], sub[4]]);
+          }
+        } else if (head == '58') {
+          // Strip underline color sub-parameters cleanly.
+        }
+        continue;
+      }
+      if (part == '58') {
+        if (i + 1 < parts.length && parts[i + 1] == '5') {
+          i += 2;
+        } else if (i + 1 < parts.length && parts[i + 1] == '2') {
+          i += 4;
+        }
+        continue;
+      }
+      if (part == '59') {
+        continue;
+      }
+      out.add(part);
+    }
+
+    if (out.isEmpty) {
+      return '';
+    }
+    return '\x1b[${out.join(';')}m';
+  });
+
+  return (normalized, nextCarry);
+}
+
 /// State for one independent integrated terminal tab/session (its own live OS
 /// PTY, xterm screen buffer, scrollback, focus node, and working directory).
 class TerminalTabSession {
@@ -34,6 +117,7 @@ class TerminalTabSession {
   bool isPty;
   int clearSince;
   int rawOffset;
+  String sgrCarry = '';
   bool pollInFlight;
   int lastCols;
   int lastRows;
@@ -511,7 +595,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   textStyle: const TerminalStyle(
                     fontFamily: kMachCodeFontFamily,
                     fontFamilyFallback: kMachCodeFontFallback,
-                    fontSize: 12.5,
+                    fontSize: 12.0,
                     height: 1.25,
                   ),
                   keyboardAppearance: tokens.brightness,

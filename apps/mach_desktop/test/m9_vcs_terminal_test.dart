@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mach_desktop/main.dart';
 import 'package:mach_desktop/src/rpc/daemon_client.dart';
+import 'package:mach_desktop/src/shell/terminal_panel.dart';
+import 'package:xterm/xterm.dart';
 
 void main() {
   testWidgets(
@@ -134,6 +136,39 @@ void main() {
     expect(client.dispatchedCommands, contains('terminal.close'));
     expect(find.byKey(const Key('mach_terminal_tab_1')), findsNothing);
     expect(find.byKey(const Key('mach_terminal_tab_0')), findsOneWidget);
+  });
+
+  test('normalizePtyEscapeSequences fixes SGR 4:0, 58 underline color, colon RGB, and split chunks so xterm never gets stuck underlines',
+      () {
+    // 1. SGR 4:0 turns underline OFF (24) instead of xterm 4.0 leaving it stuck on.
+    final (String s1, String c1) = normalizePtyEscapeSequences('\x1b[4mhi\x1b[4:0m ok');
+    expect(c1, isEmpty);
+    expect(s1, '\x1b[4mhi\x1b[24m ok');
+
+    // 2. SGR 58 underline color containing '4' or '2' is stripped cleanly without turning underline ON.
+    final (String s2, String c2) =
+        normalizePtyEscapeSequences('\x1b[58;2;255;4;0m\x1b[38:2::10:20:30mtext\x1b[59m');
+    expect(c2, isEmpty);
+    expect(s2, '\x1b[38;2;10;20;30mtext');
+
+    // 3. Split CSI sequence across two chunks carries cleanly.
+    final (String part1, String carry) = normalizePtyEscapeSequences('\x1b[4mA\x1b[4');
+    expect(part1, '\x1b[4mA');
+    expect(carry, '\x1b[4');
+    final (String part2, String carry2) = normalizePtyEscapeSequences(':0mB', carry: carry);
+    expect(part2, '\x1b[24mB');
+    expect(carry2, isEmpty);
+
+    // 4. Verify directly against xterm Terminal buffer: 'A' is underlined, 'B' is NOT!
+    final Terminal term = Terminal();
+    term.write(part1);
+    term.write(part2);
+    final CellData cellA = CellData.empty();
+    final CellData cellB = CellData.empty();
+    term.buffer.lines[0].getCellData(0, cellA);
+    term.buffer.lines[0].getCellData(1, cellB);
+    expect(cellA.flags & CellFlags.underline, isNonZero);
+    expect(cellB.flags & CellFlags.underline, 0);
   });
 }
 

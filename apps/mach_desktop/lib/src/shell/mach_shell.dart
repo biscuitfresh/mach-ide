@@ -7724,6 +7724,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         tab.isPty = isPty;
         tab.clearSince = 0;
         tab.rawOffset = 0;
+        tab.sgrCarry = '';
         tab.lines = const <Map<String, dynamic>>[];
         tab.ptyTerminal = isPty ? _createPtyTerminal(tab) : null;
       });
@@ -7806,7 +7807,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           final List<int> bytes = base64Decode(rawB64);
           final String decoded = utf8.decode(bytes, allowMalformed: true);
           if (decoded.isNotEmpty) {
-            tab.ptyTerminal!.write(decoded);
+            final (String cleaned, String carry) =
+                normalizePtyEscapeSequences(decoded, carry: tab.sgrCarry);
+            tab.sgrCarry = carry;
+            if (cleaned.isNotEmpty) {
+              tab.ptyTerminal!.write(cleaned);
+            }
           }
         } catch (_) {}
       }
