@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:xterm/xterm.dart';
 
 import '../editor/completion_popup.dart';
 import '../editor/find_replace_bar.dart';
@@ -105,7 +107,14 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _terminalShell = 'sh';
   String _terminalWorkingDir = '';
   bool _terminalRunning = true;
+  bool _terminalIsPty = false;
   int _terminalClearSince = 0;
+  int _terminalRawOffset = 0;
+  bool _terminalPollInFlight = false;
+  int _lastPtyCols = 120;
+  int _lastPtyRows = 24;
+  Terminal? _ptyTerminal;
+  final TerminalController _ptyController = TerminalController();
   final List<String> _terminalHistory = <String>[];
   List<Map<String, dynamic>> _terminalLines = const <Map<String, dynamic>>[];
   Timer? _terminalPollTimer;
@@ -442,6 +451,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _terminalPollTimer?.cancel();
     _terminalInputController.dispose();
     _terminalInputFocus.dispose();
+    _ptyController.dispose();
     _findController.dispose();
     _replaceController.dispose();
     _findFocusNode.dispose();
@@ -1110,6 +1120,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _rightDockTab = null;
       _terminalPollTimer?.cancel();
       _terminalSessionId = '';
+      _terminalIsPty = false;
+      _terminalRawOffset = 0;
+      _ptyTerminal = null;
       _terminalLines = const <Map<String, dynamic>>[];
       _terminalClearSince = 0;
       _terminalWorkingDir = rootDir;
@@ -7501,6 +7514,52 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Terminal _createPtyTerminal() {
+    return Terminal(
+      maxLines: 5000,
+      onOutput: (String data) {
+        unawaited(_writeTerminalRaw(data));
+      },
+      onResize: (int width, int height, int pixelWidth, int pixelHeight) {
+        unawaited(_resizeTerminalPty(width, height));
+      },
+    );
+  }
+
+  Future<void> _writeTerminalRaw(String data) async {
+    if (data.isEmpty) return;
+    if (_terminalSessionId.isEmpty || !_terminalRunning) {
+      await _restartTerminalSession();
+    }
+    if (_terminalSessionId.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'terminal.write',
+        <String, dynamic>{'sessionId': _terminalSessionId, 'input': data},
+      );
+      unawaited(_pollTerminalOutput());
+    } catch (_) {}
+  }
+
+  Future<void> _resizeTerminalPty(int cols, int rows) async {
+    final int clampedCols = cols.clamp(10, 500);
+    final int clampedRows = rows.clamp(4, 200);
+    if (clampedCols == _lastPtyCols && clampedRows == _lastPtyRows) return;
+    _lastPtyCols = clampedCols;
+    _lastPtyRows = clampedRows;
+    if (_terminalSessionId.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'terminal.resize',
+        <String, dynamic>{
+          'sessionId': _terminalSessionId,
+          'cols': clampedCols,
+          'rows': clampedRows,
+        },
+      );
+    } catch (_) {}
+  }
+
   Future<void> _openOrRefreshTerminal() async {
     setState(() => _bottomTab = 'terminal');
     try {
@@ -7510,19 +7569,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           <String, dynamic>{
             if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
               'workingDir': _currentWorkspaceDir,
-            'cols': 120,
-            'rows': 24,
+            'cols': _lastPtyCols,
+            'rows': _lastPtyRows,
           },
         );
         if (!mounted) return;
         if (opened is Map<String, dynamic>) {
+          final bool isPty = opened['pty'] == true;
           setState(() {
             _terminalSessionId = (opened['sessionId'] as String?) ?? '';
             _terminalShell = (opened['shell'] as String?) ?? 'sh';
             _terminalWorkingDir =
                 (opened['workingDir'] as String?) ?? (_currentWorkspaceDir ?? '');
             _terminalRunning = (opened['running'] as bool?) ?? true;
+            _terminalIsPty = isPty;
             _terminalClearSince = 0;
+            _terminalRawOffset = 0;
+            _ptyTerminal = isPty ? _createPtyTerminal() : null;
           });
         }
       }
@@ -7530,8 +7593,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _terminalPollTimer?.cancel();
       if (_terminalSessionId.isNotEmpty && widget.client.isConnectedToDaemon) {
         _terminalPollTimer = Timer.periodic(
-          const Duration(milliseconds: 250),
-          (_) => _pollTerminalOutput(),
+          Duration(milliseconds: _terminalIsPty ? 25 : 250),
+          (_) {
+            if (_bottomTab == 'terminal' && _layout.showBottom) {
+              unawaited(_pollTerminalOutput());
+            }
+          },
         );
       }
       if (mounted) {
@@ -7549,6 +7616,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _terminalPollTimer?.cancel();
     setState(() {
       _terminalSessionId = '';
+      _terminalIsPty = false;
+      _terminalRawOffset = 0;
+      _ptyTerminal = null;
       _terminalLines = const <Map<String, dynamic>>[];
       _terminalClearSince = 0;
     });
@@ -7571,6 +7641,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         nextSince = idx + 1;
       }
     }
+    if (_terminalIsPty && _ptyTerminal != null) {
+      _ptyTerminal!.eraseDisplay();
+      _ptyTerminal!.setCursor(0, 0);
+      unawaited(_writeTerminalRaw('\x0c'));
+    }
     setState(() {
       _terminalClearSince = nextSince;
       _terminalLines = const <Map<String, dynamic>>[];
@@ -7590,28 +7665,58 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Future<void> _pollTerminalOutput() async {
-    if (_terminalSessionId.isEmpty) return;
+    if (_terminalSessionId.isEmpty || _terminalPollInFlight) return;
+    _terminalPollInFlight = true;
     try {
       final dynamic raw = await widget.client.dispatchCommand(
         'terminal.read',
         <String, dynamic>{
           'sessionId': _terminalSessionId,
           'since': _terminalClearSince,
+          if (_terminalIsPty) 'rawSince': _terminalRawOffset,
         },
       );
       if (!mounted || raw is! Map<String, dynamic>) return;
       final Map<String, dynamic>? info = raw['info'] as Map<String, dynamic>?;
       final List<dynamic> lines = raw['lines'] as List<dynamic>? ?? const <dynamic>[];
-      setState(() {
-        if (info != null) {
-          _terminalShell = (info['shell'] as String?) ?? _terminalShell;
-          final String wd = (info['workingDir'] as String?) ?? '';
-          if (wd.isNotEmpty) _terminalWorkingDir = wd;
-          _terminalRunning = (info['running'] as bool?) ?? _terminalRunning;
-        }
-        _terminalLines = lines.whereType<Map<String, dynamic>>().toList(growable: false);
-      });
-    } catch (_) {}
+      final String rawB64 = (raw['rawBase64'] as String?) ?? '';
+      final int? nextRawOffset = (raw['rawOffset'] as num?)?.toInt();
+
+      if (_terminalIsPty && _ptyTerminal != null && rawB64.isNotEmpty) {
+        try {
+          final List<int> bytes = base64Decode(rawB64);
+          final String decoded = utf8.decode(bytes, allowMalformed: true);
+          if (decoded.isNotEmpty) {
+            _ptyTerminal!.write(decoded);
+          }
+        } catch (_) {}
+      }
+      if (nextRawOffset != null && nextRawOffset > _terminalRawOffset) {
+        _terminalRawOffset = nextRawOffset;
+      }
+
+      final List<Map<String, dynamic>> nextLines =
+          lines.whereType<Map<String, dynamic>>().toList(growable: false);
+      final String nextShell = (info?['shell'] as String?) ?? _terminalShell;
+      final String nextWd = (info?['workingDir'] as String?) ?? '';
+      final bool nextRunning = (info?['running'] as bool?) ?? _terminalRunning;
+
+      final bool metaChanged = nextShell != _terminalShell ||
+          (nextWd.isNotEmpty && nextWd != _terminalWorkingDir) ||
+          nextRunning != _terminalRunning ||
+          nextLines.length != _terminalLines.length;
+      if (!_terminalIsPty || metaChanged) {
+        setState(() {
+          _terminalShell = nextShell;
+          if (nextWd.isNotEmpty) _terminalWorkingDir = nextWd;
+          _terminalRunning = nextRunning;
+          _terminalLines = nextLines;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _terminalPollInFlight = false;
+    }
   }
 
   Future<void> _submitTerminalCommand() async {
@@ -8180,21 +8285,22 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 ),
               ],
               if (_bottomTab == 'terminal') ...<Widget>[
-                InkWell(
-                  onTap: _submitTerminalCommand,
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Text(
-                      'Run',
-                      style: TextStyle(
-                        color: tokens.accent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                if (!_terminalIsPty)
+                  InkWell(
+                    onTap: _submitTerminalCommand,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      child: Text(
+                        'Run',
+                        style: TextStyle(
+                          color: tokens.accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
-                ),
                 IconButton(
                   tooltip: 'Clear Terminal (Ctrl+L)',
                   padding: EdgeInsets.zero,
@@ -8501,6 +8607,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         onOpenStackLink: _openTerminalStackLink,
         onClear: _clearTerminalScreen,
         onInterrupt: _interruptTerminal,
+        ptyAttached: _terminalIsPty,
+        ptyTerminal: _ptyTerminal,
+        ptyController: _ptyController,
+        onRestart: _restartTerminalSession,
       );
     }
     if (_bottomTab == 'polyglot') {

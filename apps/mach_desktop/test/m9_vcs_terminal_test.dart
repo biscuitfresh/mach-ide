@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mach_desktop/main.dart';
@@ -61,4 +64,88 @@ void main() {
     expect(client.dispatchedCommands, contains('terminal.write'));
     expect(find.text('\$ go test ./...'), findsOneWidget);
   });
+
+  testWidgets(
+      'Interactive PTY terminal renders xterm TerminalView, streams rawBase64 ANSI output, and sends raw keystrokes',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final _PtyPreviewClient client = _PtyPreviewClient();
+    await tester.pumpWidget(MachApp(client: client, showStartupSplash: false));
+    await tester.pumpAndSettle();
+
+    // Open TERMINAL tab -> receives pty: true and mounts xterm TerminalView!
+    await tester.tap(find.text('TERMINAL'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('mach_xterm_view')), findsOneWidget);
+    expect(find.text('Run'), findsNothing);
+    expect(client.dispatchedCommands, contains('terminal.open'));
+    expect(client.dispatchedCommands, contains('terminal.read'));
+
+    // Clickable Go stack link bar still works alongside xterm!
+    expect(find.text('↗ engine/session/session.go:278'), findsOneWidget);
+
+    // Send a raw keystroke (Enter) into TerminalView -> dispatches terminal.write.
+    await tester.tap(find.byKey(const Key('mach_xterm_view')));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('terminal.write'));
+  });
+}
+
+class _PtyPreviewClient extends FallbackPreviewEngineClient {
+  @override
+  Future<dynamic> dispatchCommand(String commandId, Map<String, dynamic> params) async {
+    if (commandId == 'terminal.open') {
+      dispatchedCommands.add(commandId);
+      lastCommandParams[commandId] = params;
+      return <String, dynamic>{
+        'sessionId': 'term-pty-1',
+        'shell': 'bash',
+        'workingDir': '/projects/ide',
+        'cols': params['cols'] ?? 120,
+        'rows': params['rows'] ?? 24,
+        'pty': true,
+        'running': true,
+        'rawOffset': 0,
+      };
+    }
+    if (commandId == 'terminal.read') {
+      dispatchedCommands.add(commandId);
+      lastCommandParams[commandId] = params;
+      final String ansi = '\x1b[32muser@mach\x1b[0m:\x1b[34m~\x1b[0m\$ claude\r\n';
+      return <String, dynamic>{
+        'info': <String, dynamic>{
+          'sessionId': 'term-pty-1',
+          'shell': 'bash',
+          'workingDir': '/projects/ide',
+          'cols': 120,
+          'rows': 24,
+          'pty': true,
+          'running': true,
+          'rawOffset': ansi.length,
+        },
+        'rawBase64': base64Encode(utf8.encode(ansi)),
+        'rawOffset': ansi.length,
+        'lines': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'stream': 'stdout',
+            'text': 'FAIL engine/session/session.go:278',
+            'stackLinks': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'path': 'engine/session/session.go',
+                'line': 278,
+                'col': 1,
+              },
+            ],
+          },
+        ],
+      };
+    }
+    return super.dispatchCommand(commandId, params);
+  }
 }
