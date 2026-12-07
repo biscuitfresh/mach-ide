@@ -13,8 +13,8 @@ void main() {
     await tester.pumpWidget(MachApp(client: client));
     await tester.pumpAndSettle();
 
-    // 1. Open POLYGLOT bottom dock tab -> dispatches `polyglot.graph`.
-    await tester.tap(find.text('POLYGLOT'));
+    // 1. Open BRIDGE bottom dock tab -> dispatches `polyglot.graph`.
+    await tester.tap(find.text('BRIDGE'));
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('polyglot.graph'));
     expect(find.textContaining('[jsonrpc.method] session.ping'), findsOneWidget);

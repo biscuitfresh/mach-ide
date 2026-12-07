@@ -25,14 +25,14 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as in RFC 211
 
 ## This Repository
 
-Mach is a native polyglot IDE emphasizing Go and Flutter projects.
+Mach is a native IDE emphasizing Go, Flutter, and Java projects.
 - **Engine & CLI (`L0–L7`):** Go (`mach.dev`), `CGO_ENABLED=0`
 - **Desktop Frontend (`L6/L7`):** Flutter Desktop (`apps/mach_desktop`), talking to `machd` (`mach-cli serve`) over local Unix-socket JSON-RPC 2.0.
 
 ### Layer Map (`go run ./cmd/xtask layers`)
 
 - **L0 (`engine/text`, `engine/vfs`, `engine/protocol`):** Zero internal dependencies. Chunked `Rope`, `Anchor` rebasing, atomic VFS + Local History, JSON-RPC 2.0 framing, `CancelToken`.
-- **L1 (`engine/doc`, `engine/project`):** Immutable `BufferSnapshot`, polyglot `Workspace`/`Module`/`Facet` discovery (`go.work`, `go.mod`, `pubspec.yaml`, `.proto`).
+- **L1 (`engine/doc`, `engine/project`):** Immutable `BufferSnapshot`, multi-language `Workspace`/`Module`/`Facet` discovery (`go.work`, `go.mod`, `pubspec.yaml`, `build.gradle(.kts)`, `pom.xml`, `.proto`).
 - **L2 (`engine/ops`, `engine/syntax`, `engine/index`, `engine/vcs`, `engine/terminal`):** Multi-buffer `Transaction` undo/redo, flat CST arena + lexical spans, CamelHump `StubIndex`, Git/3-way merge models, terminal stack-link parser.
 - **L3 (`engine/lsp`, `engine/dap`, `engine/langgo`, `engine/langflutter`, `engine/polyglot`):** Supervised `gopls` & Dart servers, Delve/Dart DAP models, in-process `go/ast` test/subtest discovery, Flutter Hot Reload & Widget Inspector models, cross-language Go ↔ Dart symbol links.
 - **L4 (`engine/editorview`, `engine/refactor`, `engine/runengine`, `engine/plugins`):** Virtualized `EditorDisplaySnapshot` planner, refactoring plans, typed Go/Flutter/Compound `RunConfiguration` synthesizer, WebAssembly plug-in manifest validator.

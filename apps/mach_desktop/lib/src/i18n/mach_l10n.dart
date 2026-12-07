@@ -11,7 +11,7 @@ class MachL10n {
   static const List<String> cycleOrder = <String>['en', 'es', 'de', 'ja', 'zh-Hans'];
 
   static const Map<String, String> _defaultEnglish = <String, String>{
-    'dock.project': 'PROJECT — POLYGLOT MODULES',
+    'dock.project': 'PROJECT',
     'status.ready': 'Ready',
   };
 

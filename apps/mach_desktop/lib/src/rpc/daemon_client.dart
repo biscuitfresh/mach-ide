@@ -840,7 +840,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       'name': 'main',
       'current': true,
       'shortHash': '7581ddc',
-      'subject': 'M8: Polyglot Go <-> Flutter symbol bridge',
+      'subject': 'M8: Go <-> Flutter API symbol bridge',
       'remote': false,
     },
     <String, dynamic>{
@@ -865,7 +865,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       'parents': <String>['a4c910e00001', '3d91b2200002'],
       'author': 'Mach Contributor',
       'date': '2026-12-02',
-      'subject': 'M8: Polyglot Go <-> Flutter symbol bridge and Compound process multiplexer',
+      'subject': 'M8: Go <-> Flutter API symbol bridge and Compound process multiplexer',
       'refs': 'HEAD -> main',
       'lane': 0,
     },
@@ -2051,9 +2051,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         final String effective = reqLoc.isNotEmpty ? reqLoc : _previewLocale;
         const Map<String, Map<String, String>> bundles = <String, Map<String, String>>{
-          'en': <String, String>{'dock.project': 'PROJECT — POLYGLOT MODULES', 'status.ready': 'Ready'},
+          'en': <String, String>{'dock.project': 'PROJECT', 'status.ready': 'Ready'},
           'es': <String, String>{'dock.project': 'PROYECTO — MÓDULOS POLÍGLOTAS', 'status.ready': 'Listo'},
-          'de': <String, String>{'dock.project': 'PROJEKT — POLYGLOTT-MODULE', 'status.ready': 'Bereit'},
+          'de': <String, String>{'dock.project': 'PROJEKT', 'status.ready': 'Bereit'},
           'ja': <String, String>{'dock.project': 'プロジェクト — マルチ言語モジュール', 'status.ready': '準備完了'},
           'zh-Hans': <String, String>{'dock.project': '项目 — 多语言模块', 'status.ready': '就绪'},
         };
@@ -2546,8 +2546,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             },
             <String, dynamic>{
               'id': 'polyglot-fullstack',
-              'name': 'Polyglot Go + Flutter Stack',
-              'category': 'Polyglot',
+              'name': 'Full-Stack Go + Flutter',
+              'category': 'Full-Stack',
               'description': 'Connected Go JSON API backend + Flutter frontend with go.work and Compound Run config',
               'entryFile': 'backend/main.go',
               'files': <String>['go.work', 'backend/go.mod', 'backend/main.go', 'frontend/pubspec.yaml', 'frontend/lib/main.dart'],

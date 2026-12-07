@@ -22,7 +22,7 @@ void main() {
     expect(find.text('Go Application'), findsOneWidget);
     expect(find.text('Go HTTP Service'), findsOneWidget);
     expect(find.text('Flutter App'), findsOneWidget);
-    expect(find.text('Polyglot Go + Flutter Stack'), findsOneWidget);
+    expect(find.text('Full-Stack Go + Flutter'), findsOneWidget);
 
     // 2. Select Go HTTP Service, set name + location, and create.
     await tester.tap(find.text('Go HTTP Service'));

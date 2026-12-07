@@ -38,7 +38,7 @@ type BrowseDirEntry struct {
 type ProjectTemplate struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
-	Category    string   `json:"category"` // "Go" | "Flutter" | "Polyglot" | "General"
+	Category    string   `json:"category"` // "Go" | "Flutter" | "Java" | "Full-Stack" | "General"
 	Description string   `json:"description"`
 	EntryFile   string   `json:"entryFile"`
 	Files       []string `json:"files"`
@@ -72,8 +72,8 @@ func builtinProjectTemplates() []ProjectTemplate {
 		},
 		{
 			ID:          "polyglot-fullstack",
-			Name:        "Polyglot Go + Flutter Stack",
-			Category:    "Polyglot",
+			Name:        "Full-Stack Go + Flutter",
+			Category:    "Full-Stack",
 			Description: "Connected Go JSON API backend + Flutter frontend with go.work and Compound Run config",
 			EntryFile:   "backend/main.go",
 			Files: []string{
@@ -430,10 +430,10 @@ flutter:
 
 const String kBackendHealthEndpoint = '/api/health';
 
-void main() => runApp(const PolyglotApp());
+void main() => runApp(const FullStackApp());
 
-class PolyglotApp extends StatelessWidget {
-  const PolyglotApp({super.key});
+class FullStackApp extends StatelessWidget {
+  const FullStackApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -613,7 +613,7 @@ class MainTest {
 func registerProjectWizardCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "workspace.listTemplates",
-		Summary:     "List built-in starter project templates (Go, Flutter, Polyglot Full-Stack, Empty)",
+		Summary:     "List built-in starter project templates (Go, Flutter, Java, Full-Stack, Empty)",
 		ParamSchema: `{}`,
 		Run: func(_ *Session, raw json.RawMessage) (any, error) {
 			var empty struct{}
@@ -630,7 +630,7 @@ func registerProjectWizardCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "workspace.createProject",
-		Summary:     "Scaffold a new Go, Flutter, Polyglot, or Empty project and optionally open it as the active workspace",
+		Summary:     "Scaffold a new Go, Flutter, Java, Full-Stack, or Empty project and optionally open it as the active workspace",
 		ParamSchema: `{"parentDir": "string", "name": "string", "template": "string", "modulePath": "optional string", "platforms": "optional []string (android|ios|linux|macos|windows|web)", "org": "optional string", "openAfterCreate": "optional bool", "initGit": "optional bool"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {

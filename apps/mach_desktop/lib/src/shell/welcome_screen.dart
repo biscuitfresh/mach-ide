@@ -536,7 +536,7 @@ class _MachWelcomeScreenState extends State<MachWelcomeScreen> {
               icon: Icons.add_box_outlined,
               iconColor: tokens.accent,
               title: 'New Project',
-              subtitle: 'Go CLI, HTTP API, Flutter app, or polyglot workspace',
+              subtitle: 'Go, Flutter, Java, or full-stack workspace',
               onTap: widget.onNewProject,
             ),
             _actionCard(

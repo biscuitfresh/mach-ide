@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Mach IDE
-GenericName=Polyglot Go and Flutter IDE
-Comment=Native polyglot IDE for Go and Flutter/Dart workspaces
+GenericName=Go, Flutter, and Java IDE
+Comment=Native IDE for Go, Flutter, and Java workspaces
 TryExec=/usr/bin/mach-desktop
 Exec=/usr/bin/mach-desktop %F
 Icon=dev.mach.IDE

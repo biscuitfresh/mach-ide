@@ -110,7 +110,7 @@ func Items() []Item {
 		{ID: "navigate.findInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Find in Files…"}, Label: "Find in Files…", DefaultShortcut: "Ctrl+Shift+F", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngine},
-		{ID: "polyglot.graph", Menu: "Navigate", MenuPath: []string{"Navigate", "Polyglot Go <-> Flutter Graph"}, Label: "Polyglot Go <-> Flutter Graph", ExpectedReach: ReachEngine},
+		{ID: "polyglot.graph", Menu: "Navigate", MenuPath: []string{"Navigate", "Go <-> Flutter API Graph"}, Label: "Go <-> Flutter API Graph", ExpectedReach: ReachEngine},
 		{ID: "polyglot.navigate", Menu: "Navigate", MenuPath: []string{"Navigate", "Jump Across Go <-> Flutter Bridge"}, Label: "Jump Across Go <-> Flutter Bridge", ExpectedReach: ReachEngine},
 
 		// Code & Refactor
@@ -205,7 +205,7 @@ func Items() []Item {
 		{ID: "jobs.list", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "List Background Jobs"}, Label: "List Background Jobs", ExpectedReach: ReachEngine},
 		{ID: "jobs.startIndex", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Reindex Workspace"}, Label: "Reindex Workspace", ExpectedReach: ReachEngine},
 		{ID: "jobs.cancel", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Cancel Background Job"}, Label: "Cancel Background Job", ExpectedReach: ReachEngine},
-		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Polyglot Workspace"}, Label: "Inspect Polyglot Workspace", ExpectedReach: ReachEngine},
+		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Workspace"}, Label: "Inspect Workspace", ExpectedReach: ReachEngine},
 		{ID: "session.ping", Menu: "Help", MenuPath: []string{"Help", "Engine Health Ping"}, Label: "Engine Health Ping", ExpectedReach: ReachEngine},
 	}
 }

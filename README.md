@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>An IntelliJ-class polyglot IDE built for Go, Flutter, and Java — powered by a pure-Go headless IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>
+  <strong>An IntelliJ-class IDE built for Go, Flutter, and Java — powered by a pure-Go headless IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 | Pillar | How Mach Works |
 |---|---|
-| **Project Semantic Engine** | Polyglot `Workspace -> Module -> Facet` discovery (`go.work`/`go.mod`, `pubspec.yaml`, `build.gradle(.kts)`, `pom.xml`, `.proto`), immutable chunked `Rope` buffers, edit-rebasing `Anchor`s, content-addressed Local History, and a CamelHump `StubIndex`. |
+| **Project Semantic Engine** | Multi-language `Workspace -> Module -> Facet` discovery (`go.work`/`go.mod`, `pubspec.yaml`, `build.gradle(.kts)`, `pom.xml`, `.proto`), immutable chunked `Rope` buffers, edit-rebasing `Anchor`s, content-addressed Local History, and a CamelHump `StubIndex`. |
 | **Go, Flutter & Java First** | In-process Go `go/ast` test/subtest/benchmark discovery (`t.Run`) + supervised `gopls` & Delve; `flutter daemon` Stateful Hot Reload + Dart VM Service Widget Inspector; full Java CST parsing, supervised `jdtls`, Gradle & Maven projects, Organize Imports (`Ctrl+Alt+O`), Java formatter, `Alt+Enter` quick fixes, and Java refactorings (multi-file Rename, Extract Method/Variable, Generate Getters/Setters/Constructor/`toString()`). |
 | **Cross-Workspace Refactoring & File Ops** | Moving, renaming, or copying files/classes/folders automatically updates Java `package` declarations, class/constructor names, imports, sibling imports, `pom.xml`, `build.gradle(.kts)`, Dart imports, and Go package imports across both open buffers and closed files on disk. |
 | **Context-Aware Right Dock** | Automatically adapts to the code you're editing — **Gradle / Maven** tasks & dependencies for Java, **Structure & Go Tools** for Go, **Flutter Widget Inspector** (shown only for Dart/Flutter), and a live cursor-synced **Structure** outline across Go, Java, Dart, and Markdown. |
@@ -63,7 +63,7 @@ sudo apt install ./dist/mach-ide_1.1.0_amd64.deb
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
 
-# 4. Inspect a polyglot Go + Flutter + Java workspace from the headless CLI
+# 4. Inspect a Go, Flutter, or Java workspace from the headless CLI
 go run ./cmd/mach-cli inspect --workspace .
 
 # 5. List all registered Engine commands

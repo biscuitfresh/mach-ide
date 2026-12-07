@@ -27,7 +27,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Search Everywhere'), findsOneWidget);
 
-    await tester.tap(find.text('Inspect Polyglot Workspace'));
+    await tester.tap(find.text('Inspect Workspace'));
     await tester.pumpAndSettle();
     expect(fakeClient.dispatchedCommands, contains('workspace.inspect'));
   });

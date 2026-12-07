@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>dev.mach.IDE</id>
   <name>Mach IDE</name>
-  <summary>Native polyglot IDE for Go and Flutter/Dart development</summary>
+  <summary>Native IDE for Go, Flutter, and Java development</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <description>

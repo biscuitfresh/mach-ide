@@ -86,7 +86,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
-  String _polyglotSummary = 'Polyglot Bridge: click POLYGLOT to inspect Go <-> Flutter links';
+  String _polyglotSummary = 'API Bridge: click BRIDGE to inspect Go <-> Flutter links';
   List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
   String _gitBranch = '';
   int _gitAhead = 0;
@@ -140,7 +140,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   WidgetInspectorNodeDto? _liveWidgetRoot;
   List<FlutterDeviceDto> _flutterDevices = const <FlutterDeviceDto>[];
   String _selectedRunConfig = 'Full Stack: Go Engine + Flutter Desktop';
-  String _statusMessage = 'Ready · Polyglot Go 1.26 + Flutter 3.44 Workspace';
+  String _statusMessage = 'Ready';
   bool _outputCopied = false;
   Timer? _outputCopiedTimer;
   late final ValueNotifier<EditorDisplaySnapshotDto> _snapshotNotifier;
@@ -3750,10 +3750,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   Future<void> _openSearchEverywhereDialog() async {
     final MachTokens tokens = MachTokens.of(context);
     final List<(String, String, String)> catalogActions = <(String, String, String)>[
-      ('workspace.createProject', 'New Project… (Go · Flutter · Polyglot)', 'Ctrl+Shift+N'),
+      ('workspace.createProject', 'New Project… (Go · Flutter · Java)', 'Ctrl+Shift+N'),
       ('workspace.open', 'Open Workspace Folder…', 'Ctrl+O'),
-      ('workspace.inspect', 'Inspect Polyglot Workspace', 'Engine'),
-      ('polyglot.graph', 'Polyglot Go <-> Flutter Symbol Graph', 'Polyglot'),
+      ('workspace.inspect', 'Inspect Workspace', 'Engine'),
+      ('polyglot.graph', 'Go <-> Flutter API Graph', 'Bridge'),
       ('run.startCompound', 'Run Compound Stack (Go + Flutter)', 'Shift+F10'),
       ('go.discoverTargets', 'Discover Go Tests & Subtests', 'Go'),
       ('flutter.hotReload', 'Flutter Stateful Hot Reload', 'Flutter'),
@@ -5242,7 +5242,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   tabPill('run', 'RUN'),
                   tabPill('problems', 'PROBLEMS'),
                   tabPill('debug', 'DEBUG'),
-                  tabPill('polyglot', 'POLYGLOT'),
+                  tabPill('polyglot', 'BRIDGE'),
                   tabPill(
                     'git',
                     'GIT',
@@ -5325,7 +5325,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  _l10n.t('dock.project', 'PROJECT — POLYGLOT MODULES'),
+                  _l10n.t('dock.project', 'PROJECT'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -6330,8 +6330,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         setState(() {
           _polyglotEdges = edges;
           _polyglotSummary = edges.isEmpty
-              ? 'Polyglot Bridge: 0 Go <-> Flutter edges found in workspace'
-              : 'Polyglot Bridge: ${edges.length} Go <-> Flutter edges';
+              ? 'API Bridge: 0 Go <-> Flutter edges found in workspace'
+              : 'API Bridge: ${edges.length} Go <-> Flutter edges';
         });
       }
     } catch (err) {
@@ -8253,7 +8253,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       InkWell(
                         onTap: _refreshPolyglotGraph,
                         child: Text(
-                          'POLYGLOT',
+                          'BRIDGE',
                           style: TextStyle(
                             color: _bottomTab == 'polyglot' ? tokens.accent : tokens.textSecondary,
                             fontSize: 11,
@@ -8785,7 +8785,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 if (goPath.isNotEmpty && File(goPath).existsSync()) {
                   _openWorkspaceFile(goPath);
                 } else {
-                  setState(() => _statusMessage = 'Polyglot edge [$kind] $contract -> $goPath:$goLine');
+                  setState(() => _statusMessage = 'Bridge edge [$kind] $contract -> $goPath:$goLine');
                 }
               },
               child: Padding(
