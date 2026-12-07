@@ -69,7 +69,7 @@ void main() {
     // All three islands start visible.
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsOneWidget);
     expect(find.byTooltip('Collapse Bottom Island (Alt+4)'), findsOneWidget);
-    expect(find.byTooltip('Collapse Flutter Inspector Island'), findsOneWidget);
+    expect(find.byTooltip('Collapse Inspector Island'), findsOneWidget);
 
     // 1. Collapse Project island from its header, then restore from left stripe.
     await tester.tap(find.byTooltip('Collapse Project Island (Alt+1)'));
@@ -82,14 +82,14 @@ void main() {
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsOneWidget);
 
     // 2. Collapse Flutter Inspector island -> right edge rail appears -> click to expand.
-    await tester.tap(find.byTooltip('Collapse Flutter Inspector Island'));
+    await tester.tap(find.byTooltip('Collapse Inspector Island'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Collapse Flutter Inspector Island'), findsNothing);
-    expect(find.byTooltip('Expand Flutter Inspector Island'), findsOneWidget);
+    expect(find.byTooltip('Collapse Inspector Island'), findsNothing);
+    expect(find.byTooltip('Expand Inspector Island'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Expand Flutter Inspector Island'));
+    await tester.tap(find.byTooltip('Expand Inspector Island'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Collapse Flutter Inspector Island'), findsOneWidget);
+    expect(find.byTooltip('Collapse Inspector Island'), findsOneWidget);
 
     // 3. Collapse Bottom island -> compact bottom pill bar appears -> click GIT to expand directly to GIT.
     await tester.tap(find.byTooltip('Collapse Bottom Island (Alt+4)'));
@@ -107,13 +107,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsNothing);
     expect(find.byTooltip('Collapse Bottom Island (Alt+4)'), findsNothing);
-    expect(find.byTooltip('Collapse Flutter Inspector Island'), findsNothing);
+    expect(find.byTooltip('Collapse Inspector Island'), findsNothing);
     expect(find.byTooltip('Restore Islands (Ctrl+Shift+F12)'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Restore Islands (Ctrl+Shift+F12)'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsOneWidget);
     expect(find.byTooltip('Collapse Bottom Island (Alt+4)'), findsOneWidget);
-    expect(find.byTooltip('Collapse Flutter Inspector Island'), findsOneWidget);
+    expect(find.byTooltip('Collapse Inspector Island'), findsOneWidget);
   });
 }

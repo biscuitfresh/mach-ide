@@ -76,12 +76,12 @@ void main() {
     expect(find.byType(CodeCanvas), findsNWidgets(2));
     expect(client.dispatchedCommands, contains('workspace.setDockLayout'));
 
-    // 8. Detach Flutter Widget Inspector into FloatingToolWindow, then Re-dock.
-    await tester.tap(find.byTooltip('Detach Flutter Inspector'));
+    // 8. Detach Right Inspector into FloatingToolWindow, then Re-dock.
+    await tester.tap(find.byTooltip('Detach Inspector'));
     await tester.pumpAndSettle();
     expect(find.byType(FloatingToolWindow), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Re-dock Flutter Widget Inspector'));
+    await tester.tap(find.byTooltip('Re-dock Structure'));
     await tester.pumpAndSettle();
     expect(find.byType(FloatingToolWindow), findsNothing);
 

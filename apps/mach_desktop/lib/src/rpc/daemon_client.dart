@@ -2162,6 +2162,81 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'goplsFound': false,
           'delveFound': false,
         };
+      case 'java.toolchains':
+        return <String, dynamic>{
+          'active': <String, dynamic>{
+            'javaBinary': '/usr/lib/jvm/java-21/bin/java',
+            'version': '21',
+            'gradlePath': _previewGradlePath,
+            'mavenPath': _previewMavenPath,
+          },
+          'jdkFound': true,
+          'javacFound': true,
+          'mavenFound': _previewMavenPath.isNotEmpty,
+          'gradleFound': _previewGradlePath.isNotEmpty,
+          'jdtlsFound': false,
+        };
+      case 'java.discoverTargets':
+        return <String, dynamic>{
+          'targets': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'com.example.Main',
+              'kind': 'main',
+              'path': _activePreviewDoc,
+              'line': 3,
+            },
+          ],
+          'count': 1,
+        };
+      case 'java.gradleTasks':
+        return <String, dynamic>{
+          'project': <String, dynamic>{
+            'rootDir': '/projects/java_app',
+            'rootName': 'java_app',
+            'javaVersion': '21',
+            'wrapperFound': true,
+            'plugins': <String>['java', 'application'],
+            'subprojects': const <String>[],
+            'dependencies': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'configuration': 'testImplementation',
+                'notation': 'org.junit.jupiter:junit-jupiter:5.11.3',
+              },
+            ],
+            'tasks': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'name': 'run',
+                'group': 'application',
+                'description': 'Runs this project as a JVM application',
+              },
+              <String, dynamic>{
+                'name': 'build',
+                'group': 'build',
+                'description': 'Assembles and tests this project',
+              },
+              <String, dynamic>{
+                'name': 'test',
+                'group': 'verification',
+                'description': 'Runs the unit tests',
+              },
+              <String, dynamic>{
+                'name': 'clean',
+                'group': 'build',
+                'description': 'Deletes the build directory',
+              },
+            ],
+          },
+          'count': 4,
+        };
+      case 'java.runGradleTask':
+        final String task = ((params['task'] as String?) ?? 'build').trim();
+        return <String, dynamic>{
+          'task': task,
+          'result': <String, dynamic>{
+            'passed': true,
+            'output': '> Task :$task\nBUILD SUCCESSFUL in 1s',
+          },
+        };
       case 'go.lspStatus':
         return <String, dynamic>{
           'name': 'gopls',
