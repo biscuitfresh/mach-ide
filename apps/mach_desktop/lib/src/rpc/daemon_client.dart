@@ -890,8 +890,10 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       'lane': 0,
     },
   ];
+  int _previewTermSeq = 0;
   String _previewTermSessionId = '';
-  final List<Map<String, dynamic>> _previewTermLines = <Map<String, dynamic>>[];
+  final Map<String, List<Map<String, dynamic>>> _previewTermSessions =
+      <String, List<Map<String, dynamic>>>{};
   final Map<int, String> _previewCoverage = <int, String>{};
   final Map<int, String> _previewProfileHints = <int, String>{};
   bool _previewVimEnabled = false;
@@ -1702,15 +1704,17 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         return <String, dynamic>{'document': doc, 'applied': false};
       case 'terminal.open':
-        _previewTermSessionId = 'term-1';
-        if (_previewTermLines.isEmpty) {
-          _previewTermLines.addAll(<Map<String, dynamic>>[
-            <String, dynamic>{
-              'index': 0,
-              'stream': 'stdout',
-              'text': 'Mach integrated terminal ready (standalone preview)',
-              'stackLinks': const <dynamic>[],
-            },
+        _previewTermSeq++;
+        final String sid = 'term-$_previewTermSeq';
+        _previewTermSessionId = sid;
+        final List<Map<String, dynamic>> initialLines = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'stream': 'stdout',
+            'text': 'Mach integrated terminal #$sid ready (standalone preview)',
+            'stackLinks': const <dynamic>[],
+          },
+          if (_previewTermSeq == 1)
             <String, dynamic>{
               'index': 1,
               'stream': 'stderr',
@@ -1725,39 +1729,45 @@ class FallbackPreviewEngineClient implements MachEngineClient {
                 },
               ],
             },
-          ]);
-        }
+        ];
+        _previewTermSessions[sid] = initialLines;
         return <String, dynamic>{
-          'sessionId': _previewTermSessionId,
+          'sessionId': sid,
           'shell': 'sh',
           'cols': params['cols'] ?? 120,
           'rows': params['rows'] ?? 30,
           'running': true,
-          'lineCount': _previewTermLines.length,
+          'lineCount': initialLines.length,
         };
       case 'terminal.write':
+        final String sid = (params['sessionId'] as String?) ?? _previewTermSessionId;
         final String input = ((params['input'] as String?) ?? '').trimRight();
-        _previewTermLines.add(<String, dynamic>{
-          'index': _previewTermLines.length,
+        final List<Map<String, dynamic>> lines =
+            _previewTermSessions.putIfAbsent(sid, () => <Map<String, dynamic>>[]);
+        lines.add(<String, dynamic>{
+          'index': lines.length,
           'stream': 'stdout',
           'text': '\$ $input',
           'stackLinks': const <dynamic>[],
         });
         return <String, dynamic>{
-          'sessionId': params['sessionId'] ?? _previewTermSessionId,
+          'sessionId': sid,
           'writtenBytes': input.length,
         };
       case 'terminal.read':
+        final String sid = (params['sessionId'] as String?) ?? _previewTermSessionId;
         final int since = (params['since'] as num?)?.toInt() ?? 0;
-        final List<Map<String, dynamic>> outLines = _previewTermLines
+        final List<Map<String, dynamic>> lines =
+            _previewTermSessions[sid] ?? const <Map<String, dynamic>>[];
+        final List<Map<String, dynamic>> outLines = lines
             .where((Map<String, dynamic> e) => ((e['index'] as num?)?.toInt() ?? 0) >= since)
             .toList(growable: false);
         return <String, dynamic>{
           'info': <String, dynamic>{
-            'sessionId': params['sessionId'] ?? _previewTermSessionId,
+            'sessionId': sid,
             'shell': 'sh',
             'running': true,
-            'lineCount': _previewTermLines.length,
+            'lineCount': lines.length,
           },
           'lines': outLines,
         };
@@ -1769,7 +1779,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'running': true,
         };
       case 'terminal.close':
-        return <String, dynamic>{'sessionId': params['sessionId'] ?? _previewTermSessionId, 'closed': true};
+        final String sid = (params['sessionId'] as String?) ?? _previewTermSessionId;
+        _previewTermSessions.remove(sid);
+        return <String, dynamic>{'sessionId': sid, 'closed': true};
       case 'terminal.resolveLink':
         return <String, dynamic>{
           'resolvedPath': params['path'] ?? '',

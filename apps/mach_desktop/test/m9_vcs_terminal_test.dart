@@ -94,6 +94,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('terminal.write'));
   });
+
+  testWidgets('Multiple terminal tabs open independent sessions, switch cleanly, and close individually',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    await tester.pumpWidget(MachApp(client: client, showStartupSplash: false));
+    await tester.pumpAndSettle();
+
+    // Open TERMINAL tab -> creates first terminal tab ("sh").
+    await tester.tap(find.text('TERMINAL'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_terminal_tab_0')), findsOneWidget);
+    expect(find.text('sh'), findsOneWidget);
+
+    // Click '+' to open a second independent terminal tab ("sh (2)").
+    await tester.tap(find.byKey(const Key('mach_terminal_new_tab_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_terminal_tab_1')), findsOneWidget);
+    expect(find.text('sh (2)'), findsOneWidget);
+
+    // Run a command in tab 2 and verify it stays isolated to tab 2.
+    await tester.enterText(find.byType(EditableText), 'echo tab-two');
+    await tester.tap(find.text('Run'));
+    await tester.pumpAndSettle();
+    expect(find.text('\$ echo tab-two'), findsOneWidget);
+
+    // Switch back to tab 1 -> tab 1 has its own independent scrollback!
+    await tester.tap(find.byKey(const Key('mach_terminal_tab_0')));
+    await tester.pumpAndSettle();
+    expect(find.text('\$ echo tab-two'), findsNothing);
+    expect(find.text('↗ engine/session/session.go:278'), findsOneWidget);
+
+    // Close tab 2 -> dispatches terminal.close while tab 1 stays open.
+    await tester.tap(find.byKey(const Key('mach_terminal_tab_close_1')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('terminal.close'));
+    expect(find.byKey(const Key('mach_terminal_tab_1')), findsNothing);
+    expect(find.byKey(const Key('mach_terminal_tab_0')), findsOneWidget);
+  });
 }
 
 class _PtyPreviewClient extends FallbackPreviewEngineClient {
