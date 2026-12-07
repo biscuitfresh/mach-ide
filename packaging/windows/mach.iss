@@ -1,9 +1,9 @@
 ; Inno Setup script for Mach IDE Windows x64 Installer (.exe)
 ; Compiled in CI with:
-;   iscc /DAppVersion=1.0.0 /DStageDir=... /DOutputDir=... packaging\windows\mach.iss
+;   iscc /DAppVersion=1.1.0 /DStageDir=... /DOutputDir=... packaging\windows\mach.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\dist\win-stage"
