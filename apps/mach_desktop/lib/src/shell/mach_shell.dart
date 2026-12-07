@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:xterm/xterm.dart';
 
 import '../editor/completion_popup.dart';
 import '../editor/find_replace_bar.dart';
@@ -20,6 +22,7 @@ import 'keymap_dialog.dart';
 import 'local_history_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
+import 'right_inspector_dock.dart';
 import 'run_configs_dialog.dart';
 import 'settings_dialog.dart';
 import 'terminal_panel.dart';
@@ -100,16 +103,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _gitSelectedDiffHunks = const <Map<String, dynamic>>[];
   bool _gitDiffLoading = false;
   String _gitSummary = 'Git: click GIT to inspect branch, changed files, and 3-way conflicts';
-  String _terminalSessionId = '';
-  String _terminalShell = 'sh';
-  String _terminalWorkingDir = '';
-  bool _terminalRunning = true;
-  int _terminalClearSince = 0;
-  final List<String> _terminalHistory = <String>[];
-  List<Map<String, dynamic>> _terminalLines = const <Map<String, dynamic>>[];
+  final List<TerminalTabSession> _terminalTabs = <TerminalTabSession>[];
+  int _activeTerminalIndex = 0;
+  int _terminalTabSeq = 0;
   Timer? _terminalPollTimer;
-  final TextEditingController _terminalInputController = TextEditingController();
-  final FocusNode _terminalInputFocus = FocusNode();
+
+  TerminalTabSession? get _activeTerminalTab {
+    if (_terminalTabs.isEmpty) return null;
+    final int idx = _activeTerminalIndex.clamp(0, _terminalTabs.length - 1);
+    return _terminalTabs[idx];
+  }
   String _profilerSummary = 'Profiler: run Go pprof flamegraph, Go/Flutter coverage gutters, or Dart frame timeline';
   List<Map<String, dynamic>> _flameFrames = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _timelineFrames = const <Map<String, dynamic>>[];
@@ -120,6 +123,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   MachL10n _l10n = const MachL10n();
   bool _compoundRunning = false;
   Timer? _logPollTimer;
+  // Context-aware Right Inspector Dock (Gradle / Maven / Go / Structure / Flutter).
+  final Set<String> _workspaceFacets = <String>{};
+  RightDockTab? _rightDockTab;
+  Map<String, dynamic>? _gradleProject;
+  bool _loadingGradle = false;
+  String? _gradleLoadedDir;
+  Map<String, dynamic>? _javaToolchain;
+  List<Map<String, dynamic>> _javaTargets = const <Map<String, dynamic>>[];
+  Map<String, dynamic>? _goToolchain;
+  bool _goLspAttached = false;
+  List<Map<String, dynamic>> _goTargets = const <Map<String, dynamic>>[];
+  String? _goLoadedDir;
+
   bool _vmInspectorAttached = false;
   WidgetInspectorNodeDto? _liveWidgetRoot;
   List<FlutterDeviceDto> _flutterDevices = const <FlutterDeviceDto>[];
@@ -426,8 +442,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _treeHoverExpandTimer?.cancel();
     _logPollTimer?.cancel();
     _terminalPollTimer?.cancel();
-    _terminalInputController.dispose();
-    _terminalInputFocus.dispose();
+    for (final TerminalTabSession tab in _terminalTabs) {
+      tab.dispose();
+    }
+    _terminalTabs.clear();
     _findController.dispose();
     _replaceController.dispose();
     _findFocusNode.dispose();
@@ -835,7 +853,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         if (mounted) {
           setState(() {
             _activeWorkspaceDir = wsDir;
-            _terminalWorkingDir = wsDir;
           });
         }
         final dynamic opened = await widget.client.dispatchCommand(
@@ -845,6 +862,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         int symbols = 0;
         if (opened is Map<String, dynamic>) {
           symbols = (opened['indexedSymbols'] as num?)?.toInt() ?? 0;
+          _extractFacetsFromWorkspacePayload(opened);
           final List<dynamic> rawCfgs =
               opened['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
           if (rawCfgs.isNotEmpty && mounted) {
@@ -1075,6 +1093,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     int symbols = 0;
     if (openedPayload is Map<String, dynamic>) {
       symbols = (openedPayload['indexedSymbols'] as num?)?.toInt() ?? 0;
+      _extractFacetsFromWorkspacePayload(openedPayload);
       final List<dynamic> rawCfgs =
           openedPayload['runConfigurations'] as List<dynamic>? ?? const <dynamic>[];
       if (mounted) {
@@ -1086,11 +1105,26 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     setState(() {
       _showWelcomeScreen = false;
       _activeWorkspaceDir = rootDir;
+      _gradleProject = null;
+      _gradleLoadedDir = null;
+      _javaTargets = const <Map<String, dynamic>>[];
+      _goTargets = const <Map<String, dynamic>>[];
+      _goLoadedDir = null;
+      _rightDockTab = null;
       _terminalPollTimer?.cancel();
-      _terminalSessionId = '';
-      _terminalLines = const <Map<String, dynamic>>[];
-      _terminalClearSince = 0;
-      _terminalWorkingDir = rootDir;
+      for (final TerminalTabSession tab in _terminalTabs) {
+        if (tab.sessionId.isNotEmpty) {
+          unawaited(
+            widget.client.dispatchCommand(
+              'terminal.close',
+              <String, dynamic>{'sessionId': tab.sessionId},
+            ).catchError((_) => null),
+          );
+        }
+        tab.dispose();
+      }
+      _terminalTabs.clear();
+      _activeTerminalIndex = 0;
       _openTabs.clear();
       _selectedTreePath = '';
       _expandedDirs
@@ -4135,7 +4169,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   }
                                 },
                               ),
-                              _buildFlutterInspectorDock(tokens, width: effectiveRightW),
+                              ValueListenableBuilder<EditorDisplaySnapshotDto>(
+                                valueListenable: _snapshotNotifier,
+                                builder: (BuildContext _, EditorDisplaySnapshotDto _, Widget? _) =>
+                                    _buildRightInspectorDock(tokens, width: effectiveRightW),
+                              ),
                             ] else if (showCollapsedRight)
                               _buildCollapsedRightRail(tokens),
                           ],
@@ -4148,12 +4186,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               ),
               if (_layout.showFlutterInspector && inspectorDetached)
                 FloatingToolWindow(
-                  title: 'Flutter Widget Inspector',
+                  title: rightDockFullTitle(_effectiveRightDockTab()),
                   initialOffset: const Offset(960, 72),
                   width: _layout.rightWidth,
-                  height: 260,
+                  height: 300,
                   onRedock: () => _toggleDetachPanel('flutterInspector'),
-                  child: _buildFlutterInspectorBody(tokens),
+                  child: _buildRightInspectorDock(
+                    tokens,
+                    width: _layout.rightWidth - 16,
+                  ),
                 ),
               if (_layout.showBottom && runDetached)
                 FloatingToolWindow(
@@ -5088,8 +5129,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             onPressed: () => _invokeCommand('window.toggleTerminalDock'),
           ),
           stripeButton(
-            tooltip: 'Flutter Widget Inspector',
-            icon: Icons.widgets_outlined,
+            tooltip: rightDockFullTitle(_effectiveRightDockTab()),
+            icon: rightDockTabIcon(_effectiveRightDockTab()),
             active: _layout.showFlutterInspector,
             onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
           ),
@@ -5109,6 +5150,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildCollapsedRightRail(MachTokens tokens) {
+    final RightDockTab activeTab = _effectiveRightDockTab();
     return Container(
       width: 24,
       margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
@@ -5121,17 +5163,17 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         children: <Widget>[
           const SizedBox(height: 4),
           IconButton(
-            tooltip: 'Expand Flutter Inspector Island',
+            tooltip: 'Expand Inspector Island',
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
             icon: Icon(Icons.chevron_left, size: 15, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
           ),
           IconButton(
-            tooltip: 'Flutter Widget Inspector',
+            tooltip: rightDockFullTitle(activeTab),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
-            icon: Icon(Icons.widgets_outlined, size: 14, color: tokens.textSecondary),
+            icon: Icon(rightDockTabIcon(activeTab), size: 14, color: tokens.textSecondary),
             onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
           ),
         ],
@@ -7471,41 +7513,225 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openOrRefreshTerminal() async {
-    setState(() => _bottomTab = 'terminal');
+  Terminal _createPtyTerminal(TerminalTabSession tab) {
+    return Terminal(
+      maxLines: 5000,
+      onOutput: (String data) {
+        unawaited(_writeTerminalRaw(tab, data));
+      },
+      onResize: (int width, int height, int pixelWidth, int pixelHeight) {
+        unawaited(_resizeTerminalPty(tab, width, height));
+      },
+    );
+  }
+
+  void _ensureTerminalPollTimer() {
+    _terminalPollTimer?.cancel();
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab == null || tab.sessionId.isEmpty || !widget.client.isConnectedToDaemon) {
+      return;
+    }
+    _terminalPollTimer = Timer.periodic(
+      Duration(milliseconds: tab.isPty ? 25 : 250),
+      (_) {
+        final TerminalTabSession? active = _activeTerminalTab;
+        if (_bottomTab == 'terminal' && _layout.showBottom && active != null) {
+          unawaited(_pollTerminalTab(active));
+        }
+      },
+    );
+  }
+
+  Future<void> _writeTerminalRaw(TerminalTabSession tab, String data) async {
+    if (data.isEmpty) return;
+    if (tab.sessionId.isEmpty || !tab.running) {
+      await _restartTerminalTab(tab);
+    }
+    if (tab.sessionId.isEmpty) return;
     try {
-      if (_terminalSessionId.isEmpty) {
-        final dynamic opened = await widget.client.dispatchCommand(
-          'terminal.open',
-          <String, dynamic>{
-            if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
-              'workingDir': _currentWorkspaceDir,
-            'cols': 120,
-            'rows': 24,
-          },
+      await widget.client.dispatchCommand(
+        'terminal.write',
+        <String, dynamic>{'sessionId': tab.sessionId, 'input': data},
+      );
+      unawaited(_pollTerminalTab(tab));
+    } catch (_) {}
+  }
+
+  Future<void> _resizeTerminalPty(TerminalTabSession tab, int cols, int rows) async {
+    final int clampedCols = cols.clamp(10, 500);
+    final int clampedRows = rows.clamp(4, 200);
+    if (clampedCols == tab.lastCols && clampedRows == tab.lastRows) return;
+    tab.lastCols = clampedCols;
+    tab.lastRows = clampedRows;
+    if (tab.sessionId.isEmpty) return;
+    try {
+      await widget.client.dispatchCommand(
+        'terminal.resize',
+        <String, dynamic>{
+          'sessionId': tab.sessionId,
+          'cols': clampedCols,
+          'rows': clampedRows,
+        },
+      );
+    } catch (_) {}
+  }
+
+  String _nextTerminalTabTitle(String shellName) {
+    final String base = shellName.isEmpty ? 'sh' : shellName;
+    final Set<String> used = _terminalTabs.map((TerminalTabSession t) => t.title).toSet();
+    if (!used.contains(base)) return base;
+    for (int n = 2; n <= 99; n++) {
+      final String cand = '$base ($n)';
+      if (!used.contains(cand)) return cand;
+    }
+    return '$base (${_terminalTabs.length + 1})';
+  }
+
+  Future<void> _openNewTerminalTab({String? workingDir}) async {
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (mounted) {
+      setState(() => _bottomTab = 'terminal');
+    }
+    final String dir = (workingDir != null && workingDir.isNotEmpty)
+        ? workingDir
+        : (_currentWorkspaceDir ?? '');
+    try {
+      final dynamic opened = await widget.client.dispatchCommand(
+        'terminal.open',
+        <String, dynamic>{
+          if (dir.isNotEmpty) 'workingDir': dir,
+          'cols': 120,
+          'rows': 24,
+        },
+      );
+      if (!mounted) return;
+      if (opened is Map<String, dynamic>) {
+        final bool isPty = opened['pty'] == true;
+        final String shell = (opened['shell'] as String?) ?? 'sh';
+        _terminalTabSeq++;
+        final TerminalTabSession tab = TerminalTabSession(
+          localId: 'term-tab-$_terminalTabSeq',
+          title: _nextTerminalTabTitle(shell),
+          sessionId: (opened['sessionId'] as String?) ?? '',
+          shell: shell,
+          workingDir: (opened['workingDir'] as String?) ?? dir,
+          running: (opened['running'] as bool?) ?? true,
+          isPty: isPty,
         );
-        if (!mounted) return;
-        if (opened is Map<String, dynamic>) {
-          setState(() {
-            _terminalSessionId = (opened['sessionId'] as String?) ?? '';
-            _terminalShell = (opened['shell'] as String?) ?? 'sh';
-            _terminalWorkingDir =
-                (opened['workingDir'] as String?) ?? (_currentWorkspaceDir ?? '');
-            _terminalRunning = (opened['running'] as bool?) ?? true;
-            _terminalClearSince = 0;
-          });
+        if (isPty) {
+          tab.ptyTerminal = _createPtyTerminal(tab);
+        }
+        setState(() {
+          _terminalTabs.add(tab);
+          _activeTerminalIndex = _terminalTabs.length - 1;
+        });
+        await _pollTerminalTab(tab);
+        _ensureTerminalPollTimer();
+        if (mounted) {
+          tab.focusNode.requestFocus();
         }
       }
-      await _pollTerminalOutput();
-      _terminalPollTimer?.cancel();
-      if (_terminalSessionId.isNotEmpty && widget.client.isConnectedToDaemon) {
-        _terminalPollTimer = Timer.periodic(
-          const Duration(milliseconds: 250),
-          (_) => _pollTerminalOutput(),
-        );
-      }
+    } catch (err) {
       if (mounted) {
-        _terminalInputFocus.requestFocus();
+        setState(() => _statusMessage = 'terminal.open failed: $err');
+      }
+    }
+  }
+
+  void _selectTerminalTab(int index) {
+    if (index < 0 || index >= _terminalTabs.length) return;
+    setState(() => _activeTerminalIndex = index);
+    final TerminalTabSession tab = _terminalTabs[index];
+    unawaited(_pollTerminalTab(tab));
+    _ensureTerminalPollTimer();
+    tab.focusNode.requestFocus();
+  }
+
+  Future<void> _closeTerminalTab(int index) async {
+    if (index < 0 || index >= _terminalTabs.length) return;
+    final TerminalTabSession removed = _terminalTabs[index];
+    final String prevId = removed.sessionId;
+    setState(() {
+      _terminalTabs.removeAt(index);
+      if (_terminalTabs.isEmpty) {
+        _activeTerminalIndex = 0;
+      } else if (_activeTerminalIndex >= _terminalTabs.length) {
+        _activeTerminalIndex = _terminalTabs.length - 1;
+      }
+    });
+    removed.dispose();
+    if (prevId.isNotEmpty) {
+      try {
+        await widget.client.dispatchCommand(
+          'terminal.close',
+          <String, dynamic>{'sessionId': prevId},
+        );
+      } catch (_) {}
+    }
+    _ensureTerminalPollTimer();
+    final TerminalTabSession? next = _activeTerminalTab;
+    if (next != null && mounted) {
+      unawaited(_pollTerminalTab(next));
+      next.focusNode.requestFocus();
+    }
+  }
+
+  Future<void> _openOrRefreshTerminal() async {
+    setState(() => _bottomTab = 'terminal');
+    if (_terminalTabs.isEmpty) {
+      await _openNewTerminalTab();
+      return;
+    }
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab != null) {
+      await _pollTerminalTab(tab);
+      _ensureTerminalPollTimer();
+      if (mounted) {
+        tab.focusNode.requestFocus();
+      }
+    }
+  }
+
+  Future<void> _restartTerminalTab(TerminalTabSession tab) async {
+    final String prevId = tab.sessionId;
+    final String dir = tab.workingDir.isNotEmpty ? tab.workingDir : (_currentWorkspaceDir ?? '');
+    if (prevId.isNotEmpty) {
+      try {
+        await widget.client.dispatchCommand(
+          'terminal.close',
+          <String, dynamic>{'sessionId': prevId},
+        );
+      } catch (_) {}
+    }
+    try {
+      final dynamic opened = await widget.client.dispatchCommand(
+        'terminal.open',
+        <String, dynamic>{
+          if (dir.isNotEmpty) 'workingDir': dir,
+          'cols': tab.lastCols,
+          'rows': tab.lastRows,
+        },
+      );
+      if (!mounted || opened is! Map<String, dynamic>) return;
+      final bool isPty = opened['pty'] == true;
+      setState(() {
+        tab.sessionId = (opened['sessionId'] as String?) ?? '';
+        tab.shell = (opened['shell'] as String?) ?? tab.shell;
+        tab.workingDir = (opened['workingDir'] as String?) ?? dir;
+        tab.running = (opened['running'] as bool?) ?? true;
+        tab.isPty = isPty;
+        tab.clearSince = 0;
+        tab.rawOffset = 0;
+        tab.sgrCarry = '';
+        tab.lines = const <Map<String, dynamic>>[];
+        tab.ptyTerminal = isPty ? _createPtyTerminal(tab) : null;
+      });
+      await _pollTerminalTab(tab);
+      _ensureTerminalPollTimer();
+      if (mounted) {
+        tab.focusNode.requestFocus();
       }
     } catch (err) {
       if (mounted) {
@@ -7515,99 +7741,138 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Future<void> _restartTerminalSession() async {
-    final String prevId = _terminalSessionId;
-    _terminalPollTimer?.cancel();
-    setState(() {
-      _terminalSessionId = '';
-      _terminalLines = const <Map<String, dynamic>>[];
-      _terminalClearSince = 0;
-    });
-    if (prevId.isNotEmpty) {
-      try {
-        await widget.client.dispatchCommand(
-          'terminal.close',
-          <String, dynamic>{'sessionId': prevId},
-        );
-      } catch (_) {}
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab == null) {
+      await _openNewTerminalTab();
+      return;
     }
-    await _openOrRefreshTerminal();
+    await _restartTerminalTab(tab);
   }
 
   void _clearTerminalScreen() {
-    int nextSince = _terminalClearSince;
-    for (final Map<String, dynamic> ln in _terminalLines) {
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab == null) return;
+    int nextSince = tab.clearSince;
+    for (final Map<String, dynamic> ln in tab.lines) {
       final int idx = (ln['index'] as num?)?.toInt() ?? 0;
       if (idx + 1 > nextSince) {
         nextSince = idx + 1;
       }
     }
+    if (tab.isPty && tab.ptyTerminal != null) {
+      tab.ptyTerminal!.eraseDisplay();
+      tab.ptyTerminal!.setCursor(0, 0);
+      unawaited(_writeTerminalRaw(tab, '\x0c'));
+    }
     setState(() {
-      _terminalClearSince = nextSince;
-      _terminalLines = const <Map<String, dynamic>>[];
+      tab.clearSince = nextSince;
+      tab.lines = const <Map<String, dynamic>>[];
     });
   }
 
   Future<void> _interruptTerminal() async {
-    _terminalInputController.clear();
-    if (_terminalSessionId.isEmpty) return;
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab == null) return;
+    tab.inputController.clear();
+    if (tab.sessionId.isEmpty) return;
     try {
       await widget.client.dispatchCommand(
         'terminal.write',
-        <String, dynamic>{'sessionId': _terminalSessionId, 'input': '\x03'},
+        <String, dynamic>{'sessionId': tab.sessionId, 'input': '\x03'},
       );
-      await _pollTerminalOutput();
+      await _pollTerminalTab(tab);
     } catch (_) {}
   }
 
-  Future<void> _pollTerminalOutput() async {
-    if (_terminalSessionId.isEmpty) return;
+  Future<void> _pollTerminalTab(TerminalTabSession tab) async {
+    if (tab.sessionId.isEmpty || tab.pollInFlight) return;
+    tab.pollInFlight = true;
     try {
       final dynamic raw = await widget.client.dispatchCommand(
         'terminal.read',
         <String, dynamic>{
-          'sessionId': _terminalSessionId,
-          'since': _terminalClearSince,
+          'sessionId': tab.sessionId,
+          'since': tab.clearSince,
+          if (tab.isPty) 'rawSince': tab.rawOffset,
         },
       );
       if (!mounted || raw is! Map<String, dynamic>) return;
       final Map<String, dynamic>? info = raw['info'] as Map<String, dynamic>?;
       final List<dynamic> lines = raw['lines'] as List<dynamic>? ?? const <dynamic>[];
-      setState(() {
-        if (info != null) {
-          _terminalShell = (info['shell'] as String?) ?? _terminalShell;
-          final String wd = (info['workingDir'] as String?) ?? '';
-          if (wd.isNotEmpty) _terminalWorkingDir = wd;
-          _terminalRunning = (info['running'] as bool?) ?? _terminalRunning;
-        }
-        _terminalLines = lines.whereType<Map<String, dynamic>>().toList(growable: false);
-      });
-    } catch (_) {}
+      final String rawB64 = (raw['rawBase64'] as String?) ?? '';
+      final int? nextRawOffset = (raw['rawOffset'] as num?)?.toInt();
+
+      if (tab.isPty && tab.ptyTerminal != null && rawB64.isNotEmpty) {
+        try {
+          final List<int> bytes = base64Decode(rawB64);
+          final String decoded = utf8.decode(bytes, allowMalformed: true);
+          if (decoded.isNotEmpty) {
+            final (String cleaned, String carry) =
+                normalizePtyEscapeSequences(decoded, carry: tab.sgrCarry);
+            tab.sgrCarry = carry;
+            if (cleaned.isNotEmpty) {
+              tab.ptyTerminal!.write(cleaned);
+            }
+          }
+        } catch (_) {}
+      }
+      if (nextRawOffset != null && nextRawOffset > tab.rawOffset) {
+        tab.rawOffset = nextRawOffset;
+      }
+
+      final List<Map<String, dynamic>> nextLines =
+          lines.whereType<Map<String, dynamic>>().toList(growable: false);
+      final String nextShell = (info?['shell'] as String?) ?? tab.shell;
+      final String nextWd = (info?['workingDir'] as String?) ?? '';
+      final bool nextRunning = (info?['running'] as bool?) ?? tab.running;
+
+      final bool metaChanged = nextShell != tab.shell ||
+          (nextWd.isNotEmpty && nextWd != tab.workingDir) ||
+          nextRunning != tab.running ||
+          nextLines.length != tab.lines.length;
+      if (!tab.isPty || metaChanged) {
+        setState(() {
+          tab.shell = nextShell;
+          if (nextWd.isNotEmpty) tab.workingDir = nextWd;
+          tab.running = nextRunning;
+          tab.lines = nextLines;
+        });
+      }
+    } catch (_) {
+    } finally {
+      tab.pollInFlight = false;
+    }
   }
 
   Future<void> _submitTerminalCommand() async {
-    final String cmd = _terminalInputController.text.trim();
+    final TerminalTabSession? tab = _activeTerminalTab;
+    if (tab == null) {
+      await _openNewTerminalTab();
+      return;
+    }
+    final String cmd = tab.inputController.text.trim();
     if (cmd.isEmpty) return;
-    _terminalInputController.clear();
-    if (_terminalHistory.isEmpty || _terminalHistory.last != cmd) {
-      _terminalHistory.add(cmd);
-      if (_terminalHistory.length > 200) {
-        _terminalHistory.removeAt(0);
+    tab.inputController.clear();
+    if (tab.history.isEmpty || tab.history.last != cmd) {
+      tab.history.add(cmd);
+      if (tab.history.length > 200) {
+        tab.history.removeAt(0);
       }
     }
     if (cmd == 'clear' || cmd == 'cls') {
       _clearTerminalScreen();
       return;
     }
-    if (_terminalSessionId.isEmpty || !_terminalRunning) {
-      await _restartTerminalSession();
+    if (tab.sessionId.isEmpty || !tab.running) {
+      await _restartTerminalTab(tab);
     }
-    if (_terminalSessionId.isEmpty) return;
+    if (tab.sessionId.isEmpty) return;
     try {
       await widget.client.dispatchCommand(
         'terminal.write',
-        <String, dynamic>{'sessionId': _terminalSessionId, 'input': '$cmd\n'},
+        <String, dynamic>{'sessionId': tab.sessionId, 'input': '$cmd\n'},
       );
-      await _pollTerminalOutput();
+      await _pollTerminalTab(tab);
     } catch (err) {
       if (mounted) {
         setState(() => _statusMessage = 'terminal.write failed: $err');
@@ -8150,20 +8415,32 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 ),
               ],
               if (_bottomTab == 'terminal') ...<Widget>[
-                InkWell(
-                  onTap: _submitTerminalCommand,
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Text(
-                      'Run',
-                      style: TextStyle(
-                        color: tokens.accent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                if (!(_activeTerminalTab?.isPty ?? false))
+                  InkWell(
+                    onTap: _submitTerminalCommand,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      child: Text(
+                        'Run',
+                        style: TextStyle(
+                          color: tokens.accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
+                IconButton(
+                  tooltip: 'New Terminal Tab (Ctrl+Shift+T)',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(24, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: Icon(Icons.add, size: 15, color: tokens.accent),
+                  onPressed: _openNewTerminalTab,
                 ),
                 IconButton(
                   tooltip: 'Clear Terminal (Ctrl+L)',
@@ -8458,19 +8735,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
     if (_bottomTab == 'terminal') {
       return MachTerminalPanel(
-        lines: _terminalLines,
-        inputController: _terminalInputController,
-        inputFocusNode: _terminalInputFocus,
-        workingDir: _terminalWorkingDir.isNotEmpty
-            ? _terminalWorkingDir
-            : (_currentWorkspaceDir ?? ''),
-        shellName: _terminalShell,
-        running: _terminalRunning,
-        commandHistory: _terminalHistory,
+        tabs: _terminalTabs,
+        activeIndex: _activeTerminalIndex,
+        onSelectTab: _selectTerminalTab,
+        onNewTab: () => unawaited(_openNewTerminalTab()),
+        onCloseTab: (int i) => unawaited(_closeTerminalTab(i)),
         onSubmitCommand: _submitTerminalCommand,
         onOpenStackLink: _openTerminalStackLink,
         onClear: _clearTerminalScreen,
         onInterrupt: _interruptTerminal,
+        onRestart: _restartTerminalSession,
       );
     }
     if (_bottomTab == 'polyglot') {
@@ -8680,140 +8954,281 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
-  Widget _buildFlutterInspectorDock(MachTokens tokens, {double? width}) {
-    return Container(
-      width: width ?? _layout.rightWidth,
-      margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: tokens.panelBg,
-        borderRadius: BorderRadius.circular(tokens.cornerRadius),
-        border: Border.all(color: tokens.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'FLUTTER WIDGET INSPECTOR',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              IconButton(
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(24, 24),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                tooltip: 'Refresh Live Widget Tree',
-                icon: Icon(Icons.refresh, size: 14, color: tokens.accent),
-                onPressed: _refreshFlutterInspector,
-              ),
-              IconButton(
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(24, 24),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                tooltip: 'Debug Flutter / Dart Target',
-                icon: Icon(Icons.bug_report_outlined, size: 14, color: tokens.runGreen),
-                onPressed: () => _invokeCommand(
-                  'debug.startDart',
-                  <String, dynamic>{
-                    'mode': 'debug',
-                    if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
-                      'workingDir': _currentWorkspaceDir,
-                  },
-                ),
-              ),
-              IconButton(
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(24, 24),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                tooltip: 'Detach Flutter Inspector',
-                icon: Icon(Icons.open_in_new, size: 14, color: tokens.textSecondary),
-                onPressed: () => _toggleDetachPanel('flutterInspector'),
-              ),
-              IconButton(
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(24, 24),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                tooltip: 'Collapse Flutter Inspector Island',
-                icon: Icon(Icons.chevron_right, size: 15, color: tokens.textSecondary),
-                onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _vmInspectorAttached
-                ? 'VM Service: attached · ${_flutterDevices.length} device(s)'
-                : 'VM Service: unattached · ${_flutterDevices.length} device(s)',
-            style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
-          ),
-          const SizedBox(height: 6),
-          Expanded(child: _buildFlutterInspectorBody(tokens)),
-        ],
-      ),
+  void _extractFacetsFromWorkspacePayload(Map<String, dynamic> payload) {
+    final Set<String> found = <String>{};
+    final dynamic ws = payload['workspace'];
+    final List<dynamic> modules =
+        (ws is Map<String, dynamic> ? ws['modules'] : payload['modules']) as List<dynamic>? ??
+            const <dynamic>[];
+    for (final dynamic mod in modules) {
+      if (mod is! Map<String, dynamic>) continue;
+      final List<dynamic> facets = mod['facets'] as List<dynamic>? ?? const <dynamic>[];
+      for (final dynamic f in facets) {
+        if (f is Map<String, dynamic> && f['kind'] is String) {
+          found.add((f['kind'] as String).toLowerCase());
+        } else if (f is String) {
+          found.add(f.toLowerCase());
+        }
+      }
+    }
+    _workspaceFacets
+      ..clear()
+      ..addAll(found);
+  }
+
+  List<RightDockTab> _effectiveRightDockTabs() {
+    return computeRightDockTabs(
+      activePath: _activeSnapshot.path,
+      workspaceFacets: _workspaceFacets,
+      treeEntries: _treeEntries,
     );
   }
 
-  Widget _buildFlutterInspectorBody(MachTokens tokens) {
-    final WidgetInspectorNodeDto? liveRoot = _liveWidgetRoot;
-    if (_vmInspectorAttached && liveRoot != null) {
-      final List<(WidgetInspectorNodeDto, int)> flattened = <(WidgetInspectorNodeDto, int)>[];
-      void visit(WidgetInspectorNodeDto n, int depth) {
-        flattened.add((n, depth));
-        for (final WidgetInspectorNodeDto ch in n.children) {
-          visit(ch, depth + 1);
-        }
-      }
-      visit(liveRoot, 0);
-      return ListView.builder(
-        itemCount: flattened.length,
-        itemBuilder: (BuildContext ctx, int idx) {
-          final (WidgetInspectorNodeDto node, int depth) = flattened[idx];
-          return InkWell(
-            onTap: () => _selectInspectorNode(node),
-            child: Padding(
-              padding: EdgeInsets.only(left: depth * 12.0, top: 2, bottom: 2),
-              child: Text(
-                '${node.widgetType}${node.line > 0 ? ' :${node.line}' : ''}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontFamily: kMachCodeFontFamily,
-                  fontSize: 11.5,
-                ),
-              ),
-            ),
-          );
+  RightDockTab _effectiveRightDockTab() {
+    final List<RightDockTab> tabs = _effectiveRightDockTabs();
+    if (_rightDockTab != null && tabs.contains(_rightDockTab)) {
+      return _rightDockTab!;
+    }
+    return tabs.first;
+  }
+
+  void _maybeAutoLoadRightDockData(RightDockTab tab) {
+    final String wsDir = _currentWorkspaceDir ?? '';
+    if (tab == RightDockTab.gradle && !_loadingGradle && _gradleLoadedDir != wsDir) {
+      _gradleLoadedDir = wsDir;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_refreshGradleProject());
+      });
+    } else if (tab == RightDockTab.goTools && _goLoadedDir != wsDir) {
+      _goLoadedDir = wsDir;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_refreshGoInspector());
+      });
+    } else if (tab == RightDockTab.maven && _javaToolchain == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_refreshJavaInspector());
+      });
+    }
+  }
+
+  Future<void> _refreshGradleProject() async {
+    if (_loadingGradle) return;
+    if (mounted) {
+      setState(() => _loadingGradle = true);
+    }
+    try {
+      final String? workDir = _currentWorkspaceDir;
+      final dynamic raw = await widget.client.dispatchCommand(
+        'java.gradleTasks',
+        <String, dynamic>{
+          if (workDir != null && workDir.isNotEmpty) 'dir': workDir,
         },
       );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final dynamic proj = raw['project'];
+        setState(() {
+          _gradleProject = proj is Map<String, dynamic> ? proj : null;
+          _loadingGradle = false;
+        });
+      } else {
+        setState(() => _loadingGradle = false);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingGradle = false);
+      }
     }
-    return Text(
-      'MachApp\n'
-      ' └─ MachShell (Split: ${_layout.editorSplitMode})\n'
-      '     └─ InteractiveCodeEditor (IME)\n'
-      '         └─ CodeCanvas (LeafRenderBox)\n'
-      '             └─ ParagraphBuilder @ 120Hz',
-      style: TextStyle(
-        color: tokens.textPrimary,
-        fontFamily: kMachCodeFontFamily,
-        fontSize: 11.5,
+  }
+
+  Future<void> _runGradleTaskFromDock(String task) async {
+    final String cleanTask = task.trim().isEmpty ? 'build' : task.trim();
+    final String? workDir = _currentWorkspaceDir;
+    final Set<String> prevIds = _runConfigItems
+        .map((Map<String, dynamic> c) => (c['id'] as String?) ?? '')
+        .where((String id) => id.isNotEmpty)
+        .toSet();
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (mounted) {
+      setState(() {
+        _bottomTab = 'run';
+        _statusMessage = 'Running Gradle task "$cleanTask"…';
+      });
+    }
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'java.runGradleTask',
+        <String, dynamic>{
+          if (workDir != null && workDir.isNotEmpty) 'dir': workDir,
+          'task': cleanTask,
+        },
+      );
+      if (!mounted) return;
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      if (mounted && res is Map<String, dynamic>) {
+        final Map<String, dynamic>? r = res['result'] as Map<String, dynamic>?;
+        final bool passed = r?['passed'] == true;
+        final String out = (r?['output'] as String?) ?? '';
+        final String errMsg = (r?['error'] as String?) ?? '';
+        final List<String> lines = <String>[
+          if (out.isNotEmpty) ...out.split('\n').take(40),
+          if (errMsg.isNotEmpty) 'ERROR: $errMsg',
+        ];
+        setState(() {
+          _statusMessage = '${passed ? 'PASS' : 'FAIL'}: Gradle :$cleanTask'
+              '${lines.isNotEmpty ? '\n${lines.join('\n')}' : ''}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'java.runGradleTask failed: $err');
+      }
+    }
+  }
+
+  Future<void> _refreshJavaInspector() async {
+    try {
+      final dynamic tcRaw =
+          await widget.client.dispatchCommand('java.toolchains', const <String, dynamic>{});
+      final dynamic targetsRaw = await widget.client.dispatchCommand(
+        'java.discoverTargets',
+        <String, dynamic>{
+          if (_activeSnapshot.path.endsWith('.java')) 'docId': _activeSnapshot.docId,
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        if (tcRaw is Map<String, dynamic>) _javaToolchain = tcRaw;
+        if (targetsRaw is Map<String, dynamic>) {
+          _javaTargets = (targetsRaw['targets'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _refreshGoInspector() async {
+    try {
+      final dynamic tcRaw =
+          await widget.client.dispatchCommand('go.toolchains', const <String, dynamic>{});
+      final dynamic lspRaw =
+          await widget.client.dispatchCommand('go.lspStatus', const <String, dynamic>{});
+      final dynamic targetsRaw = await widget.client.dispatchCommand(
+        'go.discoverTargets',
+        <String, dynamic>{
+          if (_activeSnapshot.path.endsWith('.go')) 'docId': _activeSnapshot.docId,
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        if (tcRaw is Map<String, dynamic>) {
+          final dynamic active = tcRaw['active'];
+          _goToolchain = active is Map<String, dynamic> ? active : tcRaw;
+        }
+        if (lspRaw is Map<String, dynamic>) {
+          _goLspAttached = lspRaw['attached'] == true || lspRaw['running'] == true;
+        }
+        if (targetsRaw is Map<String, dynamic>) {
+          _goTargets = (targetsRaw['targets'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+        }
+      });
+    } catch (_) {}
+  }
+
+  Widget _buildRightInspectorDock(MachTokens tokens, {double? width}) {
+    final List<RightDockTab> available = _effectiveRightDockTabs();
+    final RightDockTab activeTab = _effectiveRightDockTab();
+    _maybeAutoLoadRightDockData(activeTab);
+
+    final String activePath = _activeSnapshot.path;
+    final String activeFileName = activePath.isEmpty
+        ? ''
+        : activePath.replaceAll('\\', '/').split('/').last;
+    final List<FileSymbolEntry> outline = _activeFileOutlineSymbols();
+    final bool isRunnableLang =
+        activePath.endsWith('.go') || activePath.endsWith('.java');
+
+    return MachRightInspectorDock(
+      width: width ?? _layout.rightWidth,
+      availableTabs: available,
+      activeTab: activeTab,
+      onSelectTab: (RightDockTab tab) {
+        setState(() => _rightDockTab = tab);
+        _maybeAutoLoadRightDockData(tab);
+      },
+      onDetach: () => _toggleDetachPanel('flutterInspector'),
+      onCollapse: () => _invokeCommand('window.toggleFlutterInspector'),
+      activeFileName: activeFileName,
+      activeLine1: _activeSnapshot.activeLine + 1,
+      outlineSymbols: outline,
+      onJumpToSymbol: (FileSymbolEntry sym) {
+        _recordNavLocation();
+        unawaited(
+          _jumpToProblem(<String, dynamic>{
+            'path': activePath,
+            'line': sym.line1,
+            'col': 1,
+          }),
+        );
+      },
+      onRunOutlineSymbol: isRunnableLang
+          ? (FileSymbolEntry sym) {
+              if (activePath.endsWith('.java')) {
+                final String iconKind =
+                    sym.kind == 'test' ? 'run.java.test' : 'run.java.main';
+                unawaited(_runGutterTarget(iconKind, sym.name));
+              } else {
+                final String iconKind = sym.name == 'main'
+                    ? 'run.main'
+                    : (sym.name.startsWith('Benchmark') ? 'run.benchmark' : 'run.test');
+                unawaited(_runGutterTarget(iconKind, sym.name));
+              }
+            }
+          : null,
+      gradleProject: _gradleProject,
+      loadingGradle: _loadingGradle,
+      onRefreshGradle: () => unawaited(_refreshGradleProject()),
+      onRunGradleTask: (String task) => unawaited(_runGradleTaskFromDock(task)),
+      javaToolchain: _javaToolchain,
+      javaTargets: _javaTargets,
+      onRefreshJavaInspector: () => unawaited(_refreshJavaInspector()),
+      onRunJavaTarget: (String target, String kind) {
+        final String iconKind = kind == 'test' ? 'run.java.test' : 'run.java.main';
+        unawaited(_runGutterTarget(iconKind, target));
+      },
+      onOpenSdkSettings: () => unawaited(_openSettingsDialog(initialSection: 'sdks')),
+      goToolchain: _goToolchain,
+      goLspAttached: _goLspAttached,
+      goTargets: _goTargets,
+      onRefreshGoInspector: () => unawaited(_refreshGoInspector()),
+      onRunGoTarget: (String target, String kind) {
+        final String iconKind = kind.contains('main')
+            ? 'run.main'
+            : (kind.contains('bench') ? 'run.benchmark' : 'run.test');
+        unawaited(_runGutterTarget(iconKind, target));
+      },
+      onRunGoAllTests: () => unawaited(_runGutterTarget('run.test', '')),
+      vmInspectorAttached: _vmInspectorAttached,
+      flutterDevices: _flutterDevices,
+      liveWidgetRoot: _liveWidgetRoot,
+      onRefreshFlutterInspector: () => unawaited(_refreshFlutterInspector()),
+      onDebugFlutter: () => unawaited(
+        _invokeCommand(
+          'debug.startDart',
+          <String, dynamic>{
+            'mode': 'debug',
+            if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+              'workingDir': _currentWorkspaceDir,
+          },
+        ),
       ),
+      onSelectWidgetNode: (WidgetInspectorNodeDto node) =>
+          unawaited(_selectInspectorNode(node)),
     );
   }
 

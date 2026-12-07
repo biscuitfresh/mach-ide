@@ -2,42 +2,170 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:xterm/xterm.dart';
 
 import '../theme/mach_tokens.dart';
 
-/// Full-height integrated terminal emulator surface for Mach's bottom dock.
+final RegExp _sgrSequenceRe = RegExp(r'\x1b\[([0-9;:]*)m');
+final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
+
+/// Normalizes modern ECMA-48 / Kitty SGR escape sequences that `xterm` 4.0.0's
+/// CSI parser mishandles (which otherwise causes stuck underlines across the
+/// entire terminal in TUIs like Claude Code and Neovim):
+/// - `CSI 4:0 m` (underline off) -> `CSI 24 m`
+/// - `CSI 4:1..5 m` (styled underline) -> `CSI 4 m`
+/// - `CSI 58;2;r;g;b m` / `CSI 58;5;n m` / `CSI 58:... m` / `CSI 59 m` -> stripped
+/// - `CSI 38:2:... m` / `CSI 48:2:... m` / `38:5:n` -> standard semicolon form
+/// - Leading/empty `;` SGR params (e.g. `CSI ;32 m`) -> explicit `0` reset
 ///
-/// Renders a unified dark terminal screen (`tokens.canvasBg`) with natural
-/// top-to-bottom wrapped scrollback, clickable Go/Dart stack links, an inline
-/// shell prompt right after the last output line, click-anywhere focus,
-/// `↑`/`↓` command history, `Ctrl+L` screen clear, and `Ctrl+C` interrupt.
+/// Returns `(normalizedChunk, carry)` where `carry` holds any incomplete
+/// trailing `ESC`/`CSI` fragment to prepend to the next PTY chunk.
+(String, String) normalizePtyEscapeSequences(String input, {String carry = ''}) {
+  final String data = carry.isEmpty ? input : '$carry$input';
+  if (data.isEmpty) return ('', '');
+
+  String body = data;
+  String nextCarry = '';
+  final RegExpMatch? trailing = _trailingIncompleteCsiRe.firstMatch(data);
+  if (trailing != null && data.length - trailing.start <= 64) {
+    body = data.substring(0, trailing.start);
+    nextCarry = data.substring(trailing.start);
+  }
+  if (body.isEmpty || !body.contains('\x1b[')) {
+    return (body, nextCarry);
+  }
+
+  final String normalized = body.replaceAllMapped(_sgrSequenceRe, (Match m) {
+    final String raw = m.group(1) ?? '';
+    if (raw.isEmpty) return '\x1b[0m';
+    final List<String> parts = raw.split(';');
+    final List<String> out = <String>[];
+
+    for (int i = 0; i < parts.length; i++) {
+      final String part = parts[i];
+      if (part.isEmpty) {
+        out.add('0');
+        continue;
+      }
+      if (part.contains(':')) {
+        final List<String> sub = part.split(':');
+        final String head = sub[0];
+        if (head == '4') {
+          final String style = sub.length > 1 ? sub[1] : '';
+          out.add(style == '0' ? '24' : '4');
+        } else if (head == '38' || head == '48') {
+          if (sub.length >= 3 && sub[1] == '5') {
+            out.addAll(<String>[head, '5', sub[2]]);
+          } else if (sub.length >= 6 && sub[1] == '2') {
+            out.addAll(<String>[head, '2', sub[3], sub[4], sub[5]]);
+          } else if (sub.length >= 5 && sub[1] == '2') {
+            out.addAll(<String>[head, '2', sub[2], sub[3], sub[4]]);
+          }
+        } else if (head == '58') {
+          // Strip underline color sub-parameters cleanly.
+        }
+        continue;
+      }
+      if (part == '58') {
+        if (i + 1 < parts.length && parts[i + 1] == '5') {
+          i += 2;
+        } else if (i + 1 < parts.length && parts[i + 1] == '2') {
+          i += 4;
+        }
+        continue;
+      }
+      if (part == '59') {
+        continue;
+      }
+      out.add(part);
+    }
+
+    if (out.isEmpty) {
+      return '';
+    }
+    return '\x1b[${out.join(';')}m';
+  });
+
+  return (normalized, nextCarry);
+}
+
+/// State for one independent integrated terminal tab/session (its own live OS
+/// PTY, xterm screen buffer, scrollback, focus node, and working directory).
+class TerminalTabSession {
+  TerminalTabSession({
+    required this.localId,
+    required this.title,
+    this.sessionId = '',
+    this.shell = 'sh',
+    this.workingDir = '',
+    this.running = true,
+    this.isPty = false,
+    this.clearSince = 0,
+    this.rawOffset = 0,
+    this.pollInFlight = false,
+    this.lastCols = 120,
+    this.lastRows = 24,
+    this.ptyTerminal,
+  });
+
+  final String localId;
+  String title;
+  String sessionId;
+  String shell;
+  String workingDir;
+  bool running;
+  bool isPty;
+  int clearSince;
+  int rawOffset;
+  String sgrCarry = '';
+  bool pollInFlight;
+  int lastCols;
+  int lastRows;
+  Terminal? ptyTerminal;
+  final TerminalController ptyController = TerminalController();
+  final TextEditingController inputController = TextEditingController();
+  final FocusNode focusNode = FocusNode();
+  final List<String> history = <String>[];
+  List<Map<String, dynamic>> lines = const <Map<String, dynamic>>[];
+
+  void dispose() {
+    ptyController.dispose();
+    inputController.dispose();
+    focusNode.dispose();
+  }
+}
+
+/// Full-height multi-tab integrated terminal emulator surface for Mach's bottom dock.
+///
+/// Supports multiple concurrent live PTY shells via a compact tab strip (`+` to
+/// open a new terminal, `×` to close one). Each PTY tab renders a full
+/// VT100/xterm-256color/truecolor terminal emulator (`TerminalView`) alongside
+/// clickable Go/Dart/Java stack links.
 class MachTerminalPanel extends StatefulWidget {
   const MachTerminalPanel({
     super.key,
-    required this.lines,
-    required this.inputController,
-    required this.inputFocusNode,
-    required this.workingDir,
-    required this.shellName,
-    required this.running,
-    required this.commandHistory,
+    required this.tabs,
+    required this.activeIndex,
+    required this.onSelectTab,
+    required this.onNewTab,
+    required this.onCloseTab,
     required this.onSubmitCommand,
     required this.onOpenStackLink,
     required this.onClear,
     required this.onInterrupt,
+    required this.onRestart,
   });
 
-  final List<Map<String, dynamic>> lines;
-  final TextEditingController inputController;
-  final FocusNode inputFocusNode;
-  final String workingDir;
-  final String shellName;
-  final bool running;
-  final List<String> commandHistory;
+  final List<TerminalTabSession> tabs;
+  final int activeIndex;
+  final ValueChanged<int> onSelectTab;
+  final VoidCallback onNewTab;
+  final ValueChanged<int> onCloseTab;
   final VoidCallback onSubmitCommand;
   final ValueChanged<Map<String, dynamic>> onOpenStackLink;
   final VoidCallback onClear;
   final VoidCallback onInterrupt;
+  final VoidCallback onRestart;
 
   @override
   State<MachTerminalPanel> createState() => _MachTerminalPanelState();
@@ -47,36 +175,58 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
   final ScrollController _scrollController = ScrollController();
   int _historyIndex = -1; // -1 = editing new command
   String _draftCommand = '';
+  FocusNode? _boundPromptFocus;
+
+  TerminalTabSession? get _activeTab {
+    if (widget.tabs.isEmpty) return null;
+    final int idx = widget.activeIndex.clamp(0, widget.tabs.length - 1);
+    return widget.tabs[idx];
+  }
 
   @override
   void initState() {
     super.initState();
-    widget.inputFocusNode.onKeyEvent = _handlePromptKeyEvent;
+    _syncFocusHandler();
     _scheduleScrollToBottom();
   }
 
   @override
   void didUpdateWidget(covariant MachTerminalPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.inputFocusNode != widget.inputFocusNode) {
-      widget.inputFocusNode.onKeyEvent = _handlePromptKeyEvent;
-    }
-    if (widget.lines.length != oldWidget.lines.length) {
-      _historyIndex = -1;
+    _syncFocusHandler();
+    final TerminalTabSession? cur = _activeTab;
+    if (cur != null && !cur.isPty) {
       _scheduleScrollToBottom();
+    }
+  }
+
+  void _syncFocusHandler() {
+    final TerminalTabSession? tab = _activeTab;
+    final FocusNode? target = (tab != null && !tab.isPty) ? tab.focusNode : null;
+    if (_boundPromptFocus != null && _boundPromptFocus != target) {
+      if (_boundPromptFocus!.onKeyEvent == _handlePromptKeyEvent) {
+        _boundPromptFocus!.onKeyEvent = null;
+      }
+      _boundPromptFocus = null;
+    }
+    if (target != null) {
+      target.onKeyEvent = _handlePromptKeyEvent;
+      _boundPromptFocus = target;
     }
   }
 
   @override
   void dispose() {
-    if (widget.inputFocusNode.onKeyEvent == _handlePromptKeyEvent) {
-      widget.inputFocusNode.onKeyEvent = null;
+    if (_boundPromptFocus != null && _boundPromptFocus!.onKeyEvent == _handlePromptKeyEvent) {
+      _boundPromptFocus!.onKeyEvent = null;
     }
     _scrollController.dispose();
     super.dispose();
   }
 
   void _scheduleScrollToBottom() {
+    final TerminalTabSession? tab = _activeTab;
+    if (tab == null || tab.isPty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
       final double maxExtent = _scrollController.position.maxScrollExtent;
@@ -86,15 +236,16 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
     });
   }
 
-  void _setPromptText(String value) {
-    widget.inputController.value = TextEditingValue(
+  void _setPromptText(TerminalTabSession tab, String value) {
+    tab.inputController.value = TextEditingValue(
       text: value,
       selection: TextSelection.collapsed(offset: value.length),
     );
   }
 
   KeyEventResult _handlePromptKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    final TerminalTabSession? tab = _activeTab;
+    if (tab == null || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
       return KeyEventResult.ignored;
     }
     final LogicalKeyboardKey key = event.logicalKey;
@@ -102,7 +253,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
         HardwareKeyboard.instance.isMetaPressed;
 
     if (key == LogicalKeyboardKey.escape) {
-      widget.inputFocusNode.unfocus();
+      tab.focusNode.unfocus();
       return KeyEventResult.handled;
     }
     if (ctrl && key == LogicalKeyboardKey.keyL) {
@@ -110,8 +261,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
       return KeyEventResult.handled;
     }
     if (ctrl && key == LogicalKeyboardKey.keyC) {
-      // If text is selected inside the prompt, let standard copy work; otherwise send ^C.
-      if (widget.inputController.selection.isCollapsed) {
+      if (tab.inputController.selection.isCollapsed) {
         _historyIndex = -1;
         widget.onInterrupt();
         return KeyEventResult.handled;
@@ -119,53 +269,402 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
       return KeyEventResult.ignored;
     }
     if (!ctrl && key == LogicalKeyboardKey.arrowUp) {
-      if (widget.commandHistory.isEmpty) return KeyEventResult.handled;
+      if (tab.history.isEmpty) return KeyEventResult.handled;
       if (_historyIndex == -1) {
-        _draftCommand = widget.inputController.text;
-        _historyIndex = widget.commandHistory.length - 1;
+        _draftCommand = tab.inputController.text;
+        _historyIndex = tab.history.length - 1;
       } else if (_historyIndex > 0) {
         _historyIndex--;
       }
-      _setPromptText(widget.commandHistory[_historyIndex]);
+      _setPromptText(tab, tab.history[_historyIndex]);
       return KeyEventResult.handled;
     }
     if (!ctrl && key == LogicalKeyboardKey.arrowDown) {
       if (_historyIndex == -1) return KeyEventResult.handled;
-      if (_historyIndex < widget.commandHistory.length - 1) {
+      if (_historyIndex < tab.history.length - 1) {
         _historyIndex++;
-        _setPromptText(widget.commandHistory[_historyIndex]);
+        _setPromptText(tab, tab.history[_historyIndex]);
       } else {
         _historyIndex = -1;
-        _setPromptText(_draftCommand);
+        _setPromptText(tab, _draftCommand);
       }
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  String _promptDirLabel() {
-    final String wd = widget.workingDir.trim();
+  Future<void> _copyPtySelection(TerminalTabSession tab) async {
+    final Terminal? term = tab.ptyTerminal;
+    if (term == null) return;
+    final BufferRange? sel = tab.ptyController.selection;
+    if (sel == null) return;
+    final String text = term.buffer.getText(sel);
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    tab.ptyController.clearSelection();
+  }
+
+  Future<void> _pasteIntoPty(TerminalTabSession tab) async {
+    final Terminal? term = tab.ptyTerminal;
+    if (term == null) return;
+    final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
+    final String text = data?.text ?? '';
+    if (text.isNotEmpty) {
+      term.paste(text);
+    }
+  }
+
+  KeyEventResult _handlePtyKeyEvent(TerminalTabSession tab, FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    final bool ctrl = HardwareKeyboard.instance.isControlPressed;
+    final bool meta = HardwareKeyboard.instance.isMetaPressed;
+    final bool shift = HardwareKeyboard.instance.isShiftPressed;
+
+    // Ctrl+Shift+Escape releases terminal focus cleanly (plain Escape goes to vim/claude!).
+    if (key == LogicalKeyboardKey.escape && ctrl && shift) {
+      tab.focusNode.unfocus();
+      return KeyEventResult.handled;
+    }
+    // Ctrl+Shift+T opens a new terminal tab.
+    if (key == LogicalKeyboardKey.keyT && (ctrl || meta) && shift) {
+      widget.onNewTab();
+      return KeyEventResult.handled;
+    }
+    // Ctrl+Shift+C / Cmd+C copies active selection.
+    if (key == LogicalKeyboardKey.keyC && ((ctrl && shift) || meta)) {
+      _copyPtySelection(tab);
+      return KeyEventResult.handled;
+    }
+    // Ctrl+C copies if text is selected; otherwise lets xterm send SIGINT (\x03) to the PTY.
+    if (key == LogicalKeyboardKey.keyC && ctrl && !shift && !meta) {
+      if (tab.ptyController.selection != null) {
+        _copyPtySelection(tab);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    // Ctrl+Shift+V / Cmd+V pastes into the PTY (supports bracketed paste).
+    if (key == LogicalKeyboardKey.keyV && ((ctrl && shift) || meta)) {
+      _pasteIntoPty(tab);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _showPtyContextMenu(TerminalTabSession tab, Offset globalPos) async {
+    final MachTokens tokens = MachTokens.of(context);
+    final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final bool hasSel = tab.ptyController.selection != null;
+    final String? action = await showMenu<String>(
+      context: context,
+      color: tokens.panelBg,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          value: 'copy',
+          enabled: hasSel,
+          child: Text(
+            'Copy  (Ctrl+Shift+C)',
+            style: TextStyle(
+              color: hasSel ? tokens.textPrimary : tokens.textSecondary,
+              fontSize: 12,
+            ),
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'paste',
+          child: Text('Paste  (Ctrl+Shift+V)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          value: 'newTab',
+          child: Text('New Terminal  (Ctrl+Shift+T)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'clear',
+          child: Text('Clear Terminal', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'restart',
+          child: Text('Restart Shell', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'copy':
+        await _copyPtySelection(tab);
+      case 'paste':
+        await _pasteIntoPty(tab);
+      case 'newTab':
+        widget.onNewTab();
+      case 'clear':
+        widget.onClear();
+      case 'restart':
+        widget.onRestart();
+    }
+  }
+
+  TerminalTheme _buildXtermTheme(MachTokens tokens) {
+    return TerminalTheme(
+      cursor: tokens.accent,
+      selection: tokens.selectionBg,
+      foreground: tokens.textPrimary,
+      background: tokens.canvasBg,
+      black: tokens.headerBg,
+      red: tokens.errorRed,
+      green: tokens.runGreen,
+      yellow: tokens.syntaxNumber,
+      blue: tokens.accent,
+      magenta: tokens.syntaxKeyword,
+      cyan: tokens.syntaxType,
+      white: tokens.textPrimary,
+      brightBlack: tokens.textSecondary,
+      brightRed: tokens.errorRed,
+      brightGreen: tokens.syntaxString,
+      brightYellow: tokens.syntaxFunction,
+      brightBlue: tokens.accent,
+      brightMagenta: tokens.syntaxKeyword,
+      brightCyan: tokens.syntaxType,
+      brightWhite: tokens.textPrimary,
+      searchHitBackground: tokens.selectionBg,
+      searchHitBackgroundCurrent: tokens.accent,
+      searchHitForeground: tokens.canvasBg,
+    );
+  }
+
+  List<Map<String, dynamic>> _recentStackLinks(TerminalTabSession tab) {
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+    final Set<String> seen = <String>{};
+    for (int i = tab.lines.length - 1; i >= 0 && out.length < 5; i--) {
+      final List<dynamic> links =
+          tab.lines[i]['stackLinks'] as List<dynamic>? ?? const <dynamic>[];
+      for (final dynamic raw in links) {
+        if (raw is! Map<String, dynamic>) continue;
+        final String key = '${raw['path']}:${raw['line']}';
+        if (seen.add(key)) {
+          out.add(raw);
+          if (out.length >= 5) break;
+        }
+      }
+    }
+    return out;
+  }
+
+  String _promptDirLabel(String workingDir) {
+    final String wd = workingDir.trim();
     if (wd.isEmpty) return '~';
-    final List<String> parts = wd.split(Platform.pathSeparator).where((String s) => s.isNotEmpty).toList();
+    final List<String> parts =
+        wd.split(Platform.pathSeparator).where((String s) => s.isNotEmpty).toList();
     if (parts.isEmpty) return wd;
     return parts.last;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final MachTokens tokens = MachTokens.of(context);
-    final String dirLabel = _promptDirLabel();
-    final String shellLabel = widget.shellName.isEmpty ? 'sh' : widget.shellName;
-    final String banner = widget.workingDir.isEmpty
+  Widget _buildTabStrip(MachTokens tokens) {
+    return Container(
+      key: const Key('mach_terminal_tab_strip'),
+      height: 26,
+      margin: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: widget.tabs.length,
+              separatorBuilder: (BuildContext _, int _) => const SizedBox(width: 4),
+              itemBuilder: (BuildContext ctx, int i) {
+                final TerminalTabSession tab = widget.tabs[i];
+                final bool selected = i == widget.activeIndex;
+                return InkWell(
+                  key: Key('mach_terminal_tab_$i'),
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  onTap: () {
+                    _historyIndex = -1;
+                    widget.onSelectTab(i);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: selected ? tokens.canvasBg : tokens.headerBg.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      border: Border.all(
+                        color: selected ? tokens.accent.withValues(alpha: 0.65) : tokens.borderSubtle,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: tab.running ? tokens.runGreen : tokens.errorRed,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          tab.title,
+                          style: TextStyle(
+                            color: selected ? tokens.textPrimary : tokens.textSecondary,
+                            fontFamily: kMachCodeFontFamily,
+                            fontSize: 11,
+                            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          key: Key('mach_terminal_tab_close_$i'),
+                          borderRadius: BorderRadius.circular(3),
+                          onTap: () => widget.onCloseTab(i),
+                          child: Icon(
+                            Icons.close,
+                            size: 12,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 4),
+          Tooltip(
+            message: 'New Terminal (Ctrl+Shift+T)',
+            child: InkWell(
+              key: const Key('mach_terminal_new_tab_btn'),
+              borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+              onTap: widget.onNewTab,
+              child: Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: tokens.canvasBg,
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  border: Border.all(color: tokens.borderSubtle),
+                ),
+                child: Icon(Icons.add, size: 14, color: tokens.accent),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPtyTerminal(MachTokens tokens, TerminalTabSession tab) {
+    final Terminal term = tab.ptyTerminal!;
+    final List<Map<String, dynamic>> recentLinks = _recentStackLinks(tab);
+
+    return Container(
+      key: const Key('mach_terminal_screen'),
+      decoration: BoxDecoration(
+        color: tokens.canvasBg,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+        border: Border.all(
+          color: tab.focusNode.hasFocus ? tokens.accent : tokens.borderSubtle,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+              child: KeyedSubtree(
+                key: Key('mach_xterm_view_${tab.localId}'),
+                child: TerminalView(
+                  term,
+                  key: const Key('mach_xterm_view'),
+                  controller: tab.ptyController,
+                  focusNode: tab.focusNode,
+                  autofocus: true,
+                  autoResize: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  theme: _buildXtermTheme(tokens),
+                  textStyle: const TerminalStyle(
+                    fontFamily: kMachCodeFontFamily,
+                    fontFamilyFallback: kMachCodeFontFallback,
+                    fontSize: 12.0,
+                    height: 1.25,
+                  ),
+                  keyboardAppearance: tokens.brightness,
+                  onKeyEvent: (FocusNode node, KeyEvent event) =>
+                      _handlePtyKeyEvent(tab, node, event),
+                  onSecondaryTapDown: (TapDownDetails details, CellOffset _) {
+                    _showPtyContextMenu(tab, details.globalPosition);
+                  },
+                ),
+              ),
+            ),
+          ),
+          if (recentLinks.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                border: Border(top: BorderSide(color: tokens.borderSubtle)),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      'Links: ',
+                      style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+                    ),
+                    for (final Map<String, dynamic> lk in recentLinks)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: InkWell(
+                            onTap: () => widget.onOpenStackLink(lk),
+                            child: Text(
+                              '↗ ${lk['path']}:${lk['line']}',
+                              style: TextStyle(
+                                color: tokens.accent,
+                                fontFamily: kMachCodeFontFamily,
+                                fontSize: 10.5,
+                                decoration: TextDecoration.underline,
+                                decorationColor: tokens.accent,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPipeTerminal(MachTokens tokens, TerminalTabSession tab) {
+    final String dirLabel = _promptDirLabel(tab.workingDir);
+    final String shellLabel = tab.shell.isEmpty ? 'sh' : tab.shell;
+    final String banner = tab.workingDir.isEmpty
         ? '$shellLabel · interactive terminal'
-        : '$shellLabel — ${widget.workingDir}';
+        : '$shellLabel — ${tab.workingDir}';
 
     return MouseRegion(
       cursor: SystemMouseCursors.text,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
-          widget.inputFocusNode.requestFocus();
+          tab.focusNode.requestFocus();
           _scheduleScrollToBottom();
         },
         child: Container(
@@ -174,7 +673,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
             color: tokens.canvasBg,
             borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
             border: Border.all(
-              color: widget.inputFocusNode.hasFocus ? tokens.accent : tokens.borderSubtle,
+              color: tab.focusNode.hasFocus ? tokens.accent : tokens.borderSubtle,
             ),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -182,9 +681,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
             controller: _scrollController,
             child: ListView.builder(
               controller: _scrollController,
-              itemCount: widget.lines.length + 2,
+              itemCount: tab.lines.length + 2,
               itemBuilder: (BuildContext ctx, int idx) {
-                // Row 0: subtle terminal session header line.
                 if (idx == 0) {
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 4),
@@ -199,8 +697,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   );
                 }
 
-                // Final row: inline interactive shell prompt flowing right after the last output line.
-                if (idx == widget.lines.length + 1) {
+                if (idx == tab.lines.length + 1) {
                   return Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Row(
@@ -218,7 +715,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                         Text(
                           ' \$ ',
                           style: TextStyle(
-                            color: widget.running ? tokens.runGreen : tokens.errorRed,
+                            color: tab.running ? tokens.runGreen : tokens.errorRed,
                             fontFamily: kMachCodeFontFamily,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -226,8 +723,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                         ),
                         Expanded(
                           child: EditableText(
-                            controller: widget.inputController,
-                            focusNode: widget.inputFocusNode,
+                            controller: tab.inputController,
+                            focusNode: tab.focusNode,
                             style: TextStyle(
                               color: tokens.textPrimary,
                               fontFamily: kMachCodeFontFamily,
@@ -240,7 +737,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                             onSubmitted: (_) {
                               _historyIndex = -1;
                               widget.onSubmitCommand();
-                              widget.inputFocusNode.requestFocus();
+                              tab.focusNode.requestFocus();
                               _scheduleScrollToBottom();
                             },
                           ),
@@ -250,8 +747,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   );
                 }
 
-                // Scrollback output rows (full wrapped lines + clickable Go/Dart stack links).
-                final Map<String, dynamic> ln = widget.lines[idx - 1];
+                final Map<String, dynamic> ln = tab.lines[idx - 1];
                 final String txt = (ln['text'] as String?) ?? '';
                 final String stream = (ln['stream'] as String?) ?? 'stdout';
                 final List<Map<String, dynamic>> links =
@@ -300,8 +796,9 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                                       style: TextStyle(
                                         color: tokens.accent,
                                         fontFamily: kMachCodeFontFamily,
-                                        fontSize: 11.5,
+                                        fontSize: 11,
                                         decoration: TextDecoration.underline,
+                                        decorationColor: tokens.accent,
                                       ),
                                     ),
                                   ),
@@ -317,6 +814,43 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
           ),
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MachTokens tokens = MachTokens.of(context);
+    final TerminalTabSession? tab = _activeTab;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _buildTabStrip(tokens),
+        Expanded(
+          child: tab == null
+              ? Container(
+                  key: const Key('mach_terminal_empty'),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: tokens.canvasBg,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    border: Border.all(color: tokens.borderSubtle),
+                  ),
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: tokens.accent,
+                      side: BorderSide(color: tokens.borderSubtle),
+                    ),
+                    onPressed: widget.onNewTab,
+                    icon: const Icon(Icons.add, size: 15),
+                    label: const Text('New Terminal'),
+                  ),
+                )
+              : (tab.isPty && tab.ptyTerminal != null
+                  ? _buildPtyTerminal(tokens, tab)
+                  : _buildPipeTerminal(tokens, tab)),
+        ),
+      ],
     );
   }
 }

@@ -19,22 +19,57 @@ class FileSymbolEntry {
   final String signature;
 }
 
-/// Fast client-side outline extractor over Go / Dart / polyglot source lines for
-/// File Structure (`Ctrl+F12`) and Editor Breadcrumbs.
+/// Fast client-side outline extractor over Go / Java / Dart / Markdown source lines for
+/// File Structure (`Ctrl+F12`), Right Dock Structure panel, and Editor Breadcrumbs.
 List<FileSymbolEntry> extractOutlineSymbols(List<String> lines) {
   final RegExp goFuncRe = RegExp(r'^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)');
   final RegExp goTypeRe = RegExp(r'^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface|\S+)');
-  final RegExp dartClassRe = RegExp(
+  final RegExp typeDeclRe = RegExp(
     r'^(?:(?:public|private|protected|abstract|final|sealed|static)\s+)*(class|interface|enum|record|mixin|extension)\s+([A-Za-z_][A-Za-z0-9_]*)',
   );
-  final RegExp dartTopFnRe = RegExp(
-    r'^(?:(?:public|private|protected|static|final|synchronized|abstract|default)\s+)*(?:Future<[^>]+>|void|String|int|long|double|float|boolean|bool|Widget|dynamic|[A-Z][A-Za-z0-9_<>?,\s]*)\s+([a-zA-Z_][A-Za-z0-9_]*)\s*\(',
+  final RegExp methodRe = RegExp(
+    r'^(?:(?:public|private|protected|static|final|synchronized|abstract|default|override|async)\s+)*(?:<[^>]+>\s+)?(?:Future<[^>]+>|Stream<[^>]+>|List<[^>]+>|Map<[^>]+>|Set<[^>]+>|Optional<[^>]+>|void|String|int|long|double|float|boolean|bool|char|byte|short|Widget|State<[^>]+>|dynamic|[A-Z][A-Za-z0-9_<>?,\[\]]*)\s+([a-zA-Z_][A-Za-z0-9_]*)\s*\(',
   );
+  final RegExp mdHeadingRe = RegExp(r'^(#{1,4})\s+(.+)$');
+  const Set<String> controlKeywords = <String>{
+    'if',
+    'for',
+    'while',
+    'switch',
+    'catch',
+    'return',
+    'new',
+    'throw',
+    'else',
+    'synchronized',
+    'super',
+    'this',
+    'assert',
+  };
 
   final List<FileSymbolEntry> out = <FileSymbolEntry>[];
+  bool pendingJavaTest = false;
   for (int i = 0; i < lines.length; i++) {
     final String trimmed = lines[i].trim();
-    if (trimmed.isEmpty || trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+    if (trimmed.isEmpty || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      continue;
+    }
+    if (trimmed.startsWith('@Test') || trimmed.startsWith('@ParameterizedTest')) {
+      pendingJavaTest = true;
+      continue;
+    }
+
+    final RegExpMatch? md = mdHeadingRe.firstMatch(trimmed);
+    if (md != null) {
+      out.add(FileSymbolEntry(
+        name: md.group(2)!.trim(),
+        kind: 'heading',
+        line1: i + 1,
+        signature: trimmed,
+      ));
+      pendingJavaTest = false;
+      continue;
+    }
 
     final RegExpMatch? gf = goFuncRe.firstMatch(trimmed);
     if (gf != null) {
@@ -47,6 +82,7 @@ List<FileSymbolEntry> extractOutlineSymbols(List<String> lines) {
         line1: i + 1,
         signature: trimmed.replaceFirst(RegExp(r'\s*\{.*$'), ''),
       ));
+      pendingJavaTest = false;
       continue;
     }
 
@@ -60,31 +96,40 @@ List<FileSymbolEntry> extractOutlineSymbols(List<String> lines) {
         line1: i + 1,
         signature: trimmed.replaceFirst(RegExp(r'\s*\{.*$'), ''),
       ));
+      pendingJavaTest = false;
       continue;
     }
 
-    final RegExpMatch? dc = dartClassRe.firstMatch(trimmed);
+    final RegExpMatch? dc = typeDeclRe.firstMatch(trimmed);
     if (dc != null) {
+      final String kw = dc.group(1)!;
       out.add(FileSymbolEntry(
         name: dc.group(2)!,
-        kind: 'class',
+        kind: kw == 'interface' ? 'interface' : 'class',
         line1: i + 1,
         signature: trimmed.replaceFirst(RegExp(r'\s*\{.*$'), ''),
       ));
+      pendingJavaTest = false;
       continue;
     }
 
-    if (!lines[i].startsWith(' ') && !lines[i].startsWith('\t')) {
-      final RegExpMatch? df = dartTopFnRe.firstMatch(trimmed);
-      if (df != null) {
-        final String name = df.group(1)!;
-        if (name != 'if' && name != 'for' && name != 'while' && name != 'switch') {
+    if (trimmed.startsWith('@')) {
+      continue;
+    }
+    if (!trimmed.endsWith(';')) {
+      final RegExpMatch? dm = methodRe.firstMatch(trimmed);
+      if (dm != null) {
+        final String name = dm.group(1)!;
+        if (!controlKeywords.contains(name)) {
+          final bool indented = lines[i].startsWith(' ') || lines[i].startsWith('\t');
+          final bool isTest = pendingJavaTest || name.startsWith('test');
           out.add(FileSymbolEntry(
             name: name,
-            kind: 'func',
+            kind: isTest ? 'test' : (indented ? 'method' : 'func'),
             line1: i + 1,
             signature: trimmed.replaceFirst(RegExp(r'\s*\{.*$'), ''),
           ));
+          pendingJavaTest = false;
         }
       }
     }

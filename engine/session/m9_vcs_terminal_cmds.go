@@ -753,20 +753,21 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "terminal.read",
-		Summary:     "Read VT-cleaned terminal scrollback lines with parsed clickable Go/Dart stack links",
-		ParamSchema: `{"sessionId": "string", "since": "optional int"}`,
+		Summary:     "Read raw PTY output stream (base64) and VT-cleaned scrollback lines with clickable Go/Dart/Java stack links",
+		ParamSchema: `{"sessionId": "string", "since": "optional int", "rawSince": "optional int"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				SessionID string `json:"sessionId"`
 				Since     int    `json:"since"`
+				RawSince  int    `json:"rawSince"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(p.SessionID) == "" || p.Since < 0 {
-				return nil, fmt.Errorf("%w: sessionId and non-negative since are required", ErrInvalidParams)
+			if strings.TrimSpace(p.SessionID) == "" || p.Since < 0 || p.RawSince < 0 {
+				return nil, fmt.Errorf("%w: sessionId and non-negative since/rawSince are required", ErrInvalidParams)
 			}
-			res, err := s.terminals.Read(p.SessionID, p.Since)
+			res, err := s.terminals.ReadWithRaw(p.SessionID, p.Since, p.RawSince)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 			}

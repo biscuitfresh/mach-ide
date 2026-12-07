@@ -1,8 +1,10 @@
 package terminal_test
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +102,54 @@ func TestM9InteractiveTerminalSessionReadWriteResizeClose(t *testing.T) {
 
 	if err := mgr.Close(info.SessionID); err != nil {
 		t.Fatalf("Close failed: %v", err)
+	}
+}
+
+func TestInteractiveTerminalIsRealPTYWithRawStream(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix PTY test")
+	}
+	mgr := terminal.NewManager()
+	defer mgr.CloseAll()
+
+	info, err := mgr.Open(terminal.SessionSpec{
+		WorkingDir: t.TempDir(),
+		Cols:       100,
+		Rows:       30,
+	})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if !info.PTY {
+		t.Fatalf("expected real PTY session on %s, got PTY=false", runtime.GOOS)
+	}
+
+	if err := mgr.Write(info.SessionID, "test -t 0 && test -t 1 && echo MACH_REAL_TTY_OK\n"); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+
+	rawOffset := 0
+	var rawAll strings.Builder
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		res, err := mgr.ReadWithRaw(info.SessionID, 0, rawOffset)
+		if err != nil {
+			t.Fatalf("ReadWithRaw failed: %v", err)
+		}
+		if res.RawBase64 != "" {
+			decoded, dErr := base64.StdEncoding.DecodeString(res.RawBase64)
+			if dErr != nil {
+				t.Fatalf("invalid rawBase64: %v", dErr)
+			}
+			rawAll.Write(decoded)
+		}
+		rawOffset = res.RawOffset
+		if strings.Contains(rawAll.String(), "MACH_REAL_TTY_OK") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(rawAll.String(), "MACH_REAL_TTY_OK") {
+		t.Fatalf("expected shell stdin/stdout to be a real TTY; raw output was:\n%q", rawAll.String())
 	}
 }

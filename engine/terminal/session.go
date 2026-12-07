@@ -3,6 +3,7 @@ package terminal
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -55,28 +56,41 @@ type SessionInfo struct {
 	Cols       int    `json:"cols"`
 	Rows       int    `json:"rows"`
 	PID        int    `json:"pid,omitempty"`
+	PTY        bool   `json:"pty"`
 	Running    bool   `json:"running"`
 	ExitCode   int    `json:"exitCode"`
 	LineCount  int    `json:"lineCount"`
+	RawOffset  int    `json:"rawOffset"`
 }
 
-// ReadResult returns terminal session metadata and scrollback lines with Index >= since.
+// ReadResult returns terminal session metadata, raw PTY output chunk (base64),
+// and VT-cleaned scrollback lines with Index >= since.
 type ReadResult struct {
-	Info  SessionInfo  `json:"info"`
-	Lines []OutputLine `json:"lines"`
+	Info      SessionInfo  `json:"info"`
+	Lines     []OutputLine `json:"lines"`
+	RawBase64 string       `json:"rawBase64,omitempty"`
+	RawOffset int          `json:"rawOffset"`
 }
 
-const maxTerminalScrollback = 2000
+const (
+	maxTerminalScrollback = 2000
+	maxRawTerminalBytes   = 1 << 20 // 1 MiB rolling raw PTY output buffer
+)
 
 type liveSession struct {
-	mu      sync.RWMutex
-	info    SessionInfo
-	cmd     *exec.Cmd
-	cancel  context.CancelFunc
-	stdin   io.WriteCloser
-	lines   []OutputLine
-	nextIdx int
-	done    chan struct{}
+	mu        sync.RWMutex
+	info      SessionInfo
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	ptmx      ptyHandle
+	stdin     io.WriteCloser
+	lines     []OutputLine
+	nextIdx   int
+	rawBuf    []byte
+	rawBase   int
+	rawNext   int
+	lineCarry string
+	done      chan struct{}
 }
 
 // Manager owns active integrated terminal sessions for a Mach Engine Session.
@@ -146,10 +160,79 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 	}
 	cmd.Env = append(append([]string(nil), env...),
 		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"TERM_PROGRAM=Mach",
 		fmt.Sprintf("COLUMNS=%d", cols),
 		fmt.Sprintf("LINES=%d", rows),
 	)
+	hasLang := false
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "LANG=") {
+			hasLang = true
+			break
+		}
+	}
+	if !hasLang {
+		cmd.Env = append(cmd.Env, "LANG=en_US.UTF-8")
+	}
 
+	id := fmt.Sprintf("term-%d", m.seq.Add(1))
+
+	// Prefer a real OS PTY so interactive TUIs (claude, vim, htop, fzf, bash
+	// line editing & job control) see isatty()==true and receive SIGWINCH.
+	if ptmx, ptyErr := startWithPTY(cmd, cols, rows); ptyErr == nil {
+		pid := 0
+		if cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+		ls := &liveSession{
+			cmd:    cmd,
+			cancel: cancel,
+			ptmx:   ptmx,
+			done:   make(chan struct{}),
+			info: SessionInfo{
+				SessionID:  id,
+				Shell:      filepath.Base(resolvedBin),
+				WorkingDir: spec.WorkingDir,
+				Cols:       cols,
+				Rows:       rows,
+				PID:        pid,
+				PTY:        true,
+				Running:    true,
+			},
+		}
+		m.mu.Lock()
+		m.sessions[id] = ls
+		m.mu.Unlock()
+
+		var ioWG sync.WaitGroup
+		ioWG.Add(1)
+		go ls.pumpPTY(ptmx, &ioWG)
+
+		go func() {
+			defer close(ls.done)
+			ioWG.Wait()
+			_ = ptmx.Close()
+			waitErr := cmd.Wait()
+			code := 0
+			if waitErr != nil {
+				if ee, ok := waitErr.(*exec.ExitError); ok {
+					code = ee.ExitCode()
+				} else {
+					code = -1
+				}
+			}
+			ls.mu.Lock()
+			ls.info.Running = false
+			ls.info.ExitCode = code
+			ls.appendLocked("system", fmt.Sprintf("process exited (code=%d)", code))
+			ls.mu.Unlock()
+		}()
+
+		return ls.snapshotInfo(), nil
+	}
+
+	// Fallback to standard pipes on platforms without PTY support.
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
 	stderr, err3 := cmd.StderrPipe()
@@ -162,7 +245,6 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 		return SessionInfo{}, fmt.Errorf("terminal: start failed: %w", err)
 	}
 
-	id := fmt.Sprintf("term-%d", m.seq.Add(1))
 	pid := 0
 	if cmd.Process != nil {
 		pid = cmd.Process.Pid
@@ -180,6 +262,7 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 			Cols:       cols,
 			Rows:       rows,
 			PID:        pid,
+			PTY:        false,
 			Running:    true,
 		},
 	}
@@ -213,6 +296,62 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 	}()
 
 	return ls.snapshotInfo(), nil
+}
+
+func (ls *liveSession) pumpPTY(r io.Reader, wg *sync.WaitGroup) {
+	defer wg.Done()
+	buf := make([]byte, 8192)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			ls.mu.Lock()
+			ls.appendRawLocked(chunk)
+			ls.feedCleanLinesLocked(string(chunk))
+			ls.mu.Unlock()
+		}
+		if err != nil {
+			ls.mu.Lock()
+			if rest := strings.TrimSuffix(ls.lineCarry, "\r"); rest != "" {
+				ls.lineCarry = ""
+				if clean := StripANSI(rest); strings.TrimSpace(clean) != "" {
+					ls.appendLocked("stdout", clean)
+				}
+			}
+			ls.mu.Unlock()
+			return
+		}
+	}
+}
+
+func (ls *liveSession) appendRawLocked(chunk []byte) {
+	ls.rawBuf = append(ls.rawBuf, chunk...)
+	ls.rawNext += len(chunk)
+	if len(ls.rawBuf) > maxRawTerminalBytes {
+		drop := len(ls.rawBuf) - maxRawTerminalBytes
+		ls.rawBuf = append([]byte(nil), ls.rawBuf[drop:]...)
+		ls.rawBase += drop
+	}
+	ls.info.RawOffset = ls.rawNext
+}
+
+func (ls *liveSession) feedCleanLinesLocked(chunk string) {
+	combined := ls.lineCarry + chunk
+	for {
+		nl := strings.IndexByte(combined, '\n')
+		if nl < 0 {
+			break
+		}
+		rawLine := strings.TrimSuffix(combined[:nl], "\r")
+		combined = combined[nl+1:]
+		clean := StripANSI(rawLine)
+		ls.appendLocked("stdout", clean)
+	}
+	if len(combined) > 64*1024 {
+		combined = combined[len(combined)-64*1024:]
+	}
+	ls.lineCarry = combined
 }
 
 func (ls *liveSession) pump(stream string, r io.Reader, wg *sync.WaitGroup) {
@@ -250,7 +389,7 @@ func (ls *liveSession) snapshotInfo() SessionInfo {
 	return ls.info
 }
 
-// Write sends input text to the running terminal's stdin.
+// Write sends raw bytes or command input to the running terminal's PTY/stdin.
 func (m *Manager) Write(sessionID, input string) error {
 	m.mu.RLock()
 	ls, ok := m.sessions[sessionID]
@@ -260,9 +399,17 @@ func (m *Manager) Write(sessionID, input string) error {
 	}
 	ls.mu.RLock()
 	running := ls.info.Running
+	ptmx := ls.ptmx
 	stdin := ls.stdin
 	ls.mu.RUnlock()
-	if !running || stdin == nil {
+	if !running {
+		return errors.New("terminal: session is no longer running")
+	}
+	if ptmx != nil {
+		_, err := ptmx.Write([]byte(input))
+		return err
+	}
+	if stdin == nil {
 		return errors.New("terminal: session is no longer running")
 	}
 	// Echo submitted command lines into scrollback because piped shells do not
@@ -291,7 +438,7 @@ func (m *Manager) Write(sessionID, input string) error {
 	return err
 }
 
-// Resize updates the VT grid dimensions for sessionID.
+// Resize updates the VT grid dimensions and issues TIOCSWINSZ / SIGWINCH on PTYs.
 func (m *Manager) Resize(sessionID string, cols, rows int) (SessionInfo, error) {
 	if cols < 10 || cols > 500 || rows < 4 || rows > 200 {
 		return SessionInfo{}, errors.New("terminal: cols must be 10..500 and rows must be 4..200")
@@ -305,13 +452,23 @@ func (m *Manager) Resize(sessionID string, cols, rows int) (SessionInfo, error) 
 	ls.mu.Lock()
 	ls.info.Cols = cols
 	ls.info.Rows = rows
+	ptmx := ls.ptmx
 	info := ls.info
 	ls.mu.Unlock()
+	if ptmx != nil {
+		_ = ptmx.Resize(cols, rows)
+	}
 	return info, nil
 }
 
 // Read returns session state and scrollback lines with Index >= sinceIndex.
 func (m *Manager) Read(sessionID string, sinceIndex int) (ReadResult, error) {
+	return m.ReadWithRaw(sessionID, sinceIndex, 0)
+}
+
+// ReadWithRaw returns session state, VT-cleaned lines with Index >= sinceIndex,
+// and raw PTY bytes (base64-encoded) emitted at byte offsets >= rawSince.
+func (m *Manager) ReadWithRaw(sessionID string, sinceIndex, rawSince int) (ReadResult, error) {
 	m.mu.RLock()
 	ls, ok := m.sessions[sessionID]
 	m.mu.RUnlock()
@@ -326,7 +483,22 @@ func (m *Manager) Read(sessionID string, sinceIndex int) (ReadResult, error) {
 			lines = append(lines, ln)
 		}
 	}
-	return ReadResult{Info: ls.info, Lines: lines}, nil
+	var rawB64 string
+	if rawSince < ls.rawBase {
+		rawSince = ls.rawBase
+	}
+	if rawSince < ls.rawNext {
+		start := rawSince - ls.rawBase
+		if start >= 0 && start < len(ls.rawBuf) {
+			rawB64 = base64.StdEncoding.EncodeToString(ls.rawBuf[start:])
+		}
+	}
+	return ReadResult{
+		Info:      ls.info,
+		Lines:     lines,
+		RawBase64: rawB64,
+		RawOffset: ls.rawNext,
+	}, nil
 }
 
 // List returns SessionInfo for all managed sessions.
@@ -371,9 +543,13 @@ func (m *Manager) CloseAll() {
 
 func (ls *liveSession) stop() {
 	ls.mu.RLock()
+	ptmx := ls.ptmx
 	stdin := ls.stdin
 	cancel := ls.cancel
 	ls.mu.RUnlock()
+	if ptmx != nil {
+		_ = ptmx.Close()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}

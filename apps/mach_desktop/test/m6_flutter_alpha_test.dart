@@ -62,6 +62,14 @@ void main() {
     await tester.pumpWidget(MachApp(client: client));
     await tester.pumpAndSettle();
 
+    // Open a Flutter/Dart file so the context-aware Right Dock switches to Flutter Widget Inspector.
+    await tester.tap(find.byKey(const Key('mach_tree_item_apps/mach_desktop')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_tree_item_apps/mach_desktop/lib')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_tree_item_apps/mach_desktop/lib/main.dart')));
+    await tester.pumpAndSettle();
+
     // 1. Refresh live widget tree from VM Service -> renders live tree & device count.
     await tester.tap(find.byTooltip('Refresh Live Widget Tree'));
     await tester.pumpAndSettle();
