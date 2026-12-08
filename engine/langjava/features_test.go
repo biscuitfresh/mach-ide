@@ -1,6 +1,7 @@
 package langjava
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,11 +94,14 @@ public class Broken {
 }
 
 func TestInspectGradleProjectParsesSettingsPluginsDepsAndCustomTasks(t *testing.T) {
+	// Build fixture paths with filepath so they use the OS separator and match
+	// the paths InspectGradleProject constructs with filepath.Join (backslashes on Windows).
+	root := filepath.FromSlash("/ws")
 	files := map[string]string{
-		"/ws/settings.gradle.kts": `rootProject.name = "mach-orders"
+		filepath.Join(root, "settings.gradle.kts"): `rootProject.name = "mach-orders"
 include(":api", ":worker")
 `,
-		"/ws/build.gradle.kts": `plugins {
+		filepath.Join(root, "build.gradle.kts"): `plugins {
     java
     application
     id("org.springframework.boot") version "3.4.0"
@@ -123,7 +127,7 @@ tasks.register("smokeCheck") {
 }
 `,
 	}
-	proj := InspectGradleProject("/ws", func(p string) ([]byte, error) {
+	proj := InspectGradleProject(root, func(p string) ([]byte, error) {
 		if s, ok := files[p]; ok {
 			return []byte(s), nil
 		}
