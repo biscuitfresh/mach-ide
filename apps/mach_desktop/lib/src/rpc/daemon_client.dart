@@ -153,6 +153,12 @@ class DisplayLineDto {
     this.hasError = false,
     this.hasBreakpoint = false,
     this.breakpointCondition = '',
+    this.isDebugActiveLine = false,
+    this.debugInlineValues = '',
+    this.gitChangeKind = '',
+    this.gitHunkIndex = 0,
+    this.hasBookmark = false,
+    this.bookmarkMnemonic = '',
     this.coverage = '',
     this.inlineHint = '',
     this.inlayHints = const <InlayHintSpanDto>[],
@@ -173,6 +179,12 @@ class DisplayLineDto {
   final bool hasError;
   final bool hasBreakpoint;
   final String breakpointCondition;
+  final bool isDebugActiveLine;
+  final String debugInlineValues;
+  final String gitChangeKind;
+  final int gitHunkIndex;
+  final bool hasBookmark;
+  final String bookmarkMnemonic;
   final String coverage;
   final String inlineHint;
   final List<InlayHintSpanDto> inlayHints;
@@ -203,6 +215,12 @@ class DisplayLineDto {
       hasError: (json['hasError'] as bool?) ?? false,
       hasBreakpoint: (json['hasBreakpoint'] as bool?) ?? false,
       breakpointCondition: (json['breakpointCondition'] as String?) ?? '',
+      isDebugActiveLine: (json['isDebugActiveLine'] as bool?) ?? false,
+      debugInlineValues: (json['debugInlineValues'] as String?) ?? '',
+      gitChangeKind: (json['gitChangeKind'] as String?) ?? '',
+      gitHunkIndex: (json['gitHunkIndex'] as num?)?.toInt() ?? 0,
+      hasBookmark: (json['hasBookmark'] as bool?) ?? false,
+      bookmarkMnemonic: (json['bookmarkMnemonic'] as String?) ?? '',
       coverage: (json['coverage'] as String?) ?? '',
       inlineHint: (json['inlineHint'] as String?) ?? '',
       inlayHints: rawInlays
@@ -229,6 +247,12 @@ class DisplayLineDto {
         'hasError': hasError,
         'hasBreakpoint': hasBreakpoint,
         'breakpointCondition': breakpointCondition,
+        if (isDebugActiveLine) 'isDebugActiveLine': isDebugActiveLine,
+        if (debugInlineValues.isNotEmpty) 'debugInlineValues': debugInlineValues,
+        if (gitChangeKind.isNotEmpty) 'gitChangeKind': gitChangeKind,
+        if (gitChangeKind.isNotEmpty) 'gitHunkIndex': gitHunkIndex,
+        if (hasBookmark) 'hasBookmark': hasBookmark,
+        if (bookmarkMnemonic.isNotEmpty) 'bookmarkMnemonic': bookmarkMnemonic,
         'coverage': coverage,
         'inlineHint': inlineHint,
         if (inlayHints.isNotEmpty)
@@ -931,6 +955,14 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   bool _previewFileStaged = false;
   bool _previewHunkRolledBack = false;
   String _previewBranch = 'main';
+  final List<String> _previewWatches = <String>[];
+  final List<Map<String, dynamic>> _previewNavHistory = <Map<String, dynamic>>[];
+  int _previewNavIndex = -1;
+  final List<Map<String, dynamic>> _previewRecentFiles = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> _previewBookmarks = <Map<String, dynamic>>[];
+  String _previewDebugActivePath = '';
+  int _previewDebugActiveLine = 0;
+  String _previewDebugInlineValues = '';
   final List<Map<String, dynamic>> _previewRemotes = <Map<String, dynamic>>[
     <String, dynamic>{
       'name': 'origin',
@@ -2262,15 +2294,282 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'status': 'delve_not_installed',
           'installHint': 'go install github.com/go-delve/delve/cmd/dlv@latest',
         };
+      case 'debug.startJava':
+        return <String, dynamic>{
+          'adapter': 'java-dap',
+          'attached': false,
+          'status': 'java_dap_not_installed',
+          'installHint': 'Install java-debug-adapter (Microsoft java-debug) on PATH',
+        };
       case 'debug.inspect':
         return <String, dynamic>{
+          'status': <String, dynamic>{'adapter': 'dlv-dap', 'attached': false, 'status': 'idle'},
           'attached': false,
           'goroutines': const <dynamic>[],
           'frames': const <dynamic>[],
           'locals': const <dynamic>[],
+          'watches': _previewWatches
+              .map((String e) => <String, dynamic>{'expr': e, 'value': '<not paused>'})
+              .toList(growable: false),
+          'activePath': _previewDebugActivePath,
+          'activeLine': _previewDebugActiveLine,
+          'activeThreadId': 0,
+          'activeFrameId': 0,
+        };
+      case 'debug.eval':
+        final String evalExpr = (params['expr'] as String? ?? '').trim();
+        return <String, dynamic>{
+          'attached': false,
+          'expr': evalExpr,
+          'error': 'debugger is not attached',
+        };
+      case 'debug.variables':
+        return <String, dynamic>{
+          'attached': false,
+          'variablesReference': (params['variablesReference'] as num?)?.toInt() ?? 0,
+          'variables': const <dynamic>[],
+        };
+      case 'debug.watches':
+        final String wAction = (params['action'] as String? ?? 'list').trim();
+        final String wExpr = (params['expr'] as String? ?? '').trim();
+        if (wAction == 'add' && wExpr.isNotEmpty && !_previewWatches.contains(wExpr)) {
+          _previewWatches.add(wExpr);
+        } else if (wAction == 'remove') {
+          _previewWatches.remove(wExpr);
+        } else if (wAction == 'clear') {
+          _previewWatches.clear();
+        }
+        return <String, dynamic>{
+          'attached': false,
+          'watches': _previewWatches
+              .map((String e) => <String, dynamic>{'expr': e, 'value': '<not paused>'})
+              .toList(growable: false),
+          'count': _previewWatches.length,
         };
       case 'debug.step':
+        _previewDebugActivePath = '';
+        _previewDebugActiveLine = 0;
+        _previewDebugInlineValues = '';
         return <String, dynamic>{'adapter': 'dlv-dap', 'attached': false, 'status': 'idle'};
+      case 'vcs.gutterDiff':
+        final String gPath = (params['docId'] as String?) ??
+            (params['path'] as String?) ??
+            _activePreviewDoc;
+        if (_previewHunkRolledBack) {
+          return <String, dynamic>{
+            'isRepo': true,
+            'path': gPath,
+            'dirty': false,
+            'gutter': const <dynamic>[],
+            'hunks': const <dynamic>[],
+          };
+        }
+        return <String, dynamic>{
+          'isRepo': true,
+          'path': gPath,
+          'dirty': false,
+          'gutter': <Map<String, dynamic>>[
+            <String, dynamic>{'line': 2, 'kind': 'modified', 'hunkIndex': 0},
+          ],
+          'hunks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'oldStartLine': 2,
+              'oldLines': 1,
+              'newStartLine': 2,
+              'newLines': 1,
+              'patchText': '-// old header\n+// new header\n',
+            },
+          ],
+        };
+      case 'vcs.hunkAtLine':
+        final int qLine = (params['line'] as num?)?.toInt() ?? 1;
+        final String hPath = (params['docId'] as String?) ??
+            (params['path'] as String?) ??
+            _activePreviewDoc;
+        if (_previewHunkRolledBack || qLine != 2) {
+          return <String, dynamic>{'found': false, 'isRepo': true, 'path': hPath, 'line': qLine};
+        }
+        return <String, dynamic>{
+          'found': true,
+          'isRepo': true,
+          'path': hPath,
+          'line': qLine,
+          'hunkIndex': 0,
+          'kind': 'modified',
+          'header': '@@ -2,1 +2,1 @@',
+          'oldStartLine': 2,
+          'oldLines': 1,
+          'newStartLine': 2,
+          'newLines': 1,
+          'removedLines': <String>['// old header'],
+          'addedLines': <String>['// new header'],
+          'oldText': '// old header',
+          'patchText': '-// old header\n+// new header\n',
+          'dirty': false,
+          'canStage': true,
+          'canRollback': true,
+        };
+      case 'navigate.record':
+        final String rPath = (params['path'] as String?) ??
+            (params['docId'] as String?) ??
+            _activePreviewDoc;
+        final int rLine = (params['line'] as num?)?.toInt() ?? 1;
+        final int rCol = (params['col'] as num?)?.toInt() ?? 0;
+        final String rLabel = (params['label'] as String?) ?? '';
+        if (_previewNavIndex >= 0 && _previewNavIndex < _previewNavHistory.length - 1) {
+          _previewNavHistory.removeRange(_previewNavIndex + 1, _previewNavHistory.length);
+        }
+        _previewNavHistory.add(<String, dynamic>{
+          'path': rPath,
+          'relPath': rPath,
+          'line': rLine,
+          'col': rCol,
+          'label': rLabel,
+        });
+        _previewNavIndex = _previewNavHistory.length - 1;
+        _previewRecentFiles.removeWhere((Map<String, dynamic> e) => e['path'] == rPath);
+        _previewRecentFiles.insert(0, <String, dynamic>{
+          'path': rPath,
+          'relPath': rPath,
+          'name': rPath.split('/').last,
+          'language': rPath.endsWith('.dart') ? 'dart' : (rPath.endsWith('.java') ? 'java' : 'go'),
+          'line': rLine,
+          'col': rCol,
+        });
+        return <String, dynamic>{
+          'index': _previewNavIndex,
+          'count': _previewNavHistory.length,
+          'canGoBack': _previewNavIndex > 0,
+          'canGoForward': false,
+        };
+      case 'navigate.back':
+        if (_previewNavIndex <= 0) {
+          return <String, dynamic>{
+            'moved': false,
+            'canGoBack': false,
+            'canGoForward': _previewNavIndex >= 0 && _previewNavIndex < _previewNavHistory.length - 1,
+            'index': _previewNavIndex,
+            'count': _previewNavHistory.length,
+          };
+        }
+        _previewNavIndex--;
+        final Map<String, dynamic> backLoc = _previewNavHistory[_previewNavIndex];
+        return <String, dynamic>{
+          'moved': true,
+          'docId': backLoc['path'],
+          'location': backLoc,
+          'canGoBack': _previewNavIndex > 0,
+          'canGoForward': _previewNavIndex < _previewNavHistory.length - 1,
+          'index': _previewNavIndex,
+          'count': _previewNavHistory.length,
+        };
+      case 'navigate.forward':
+        if (_previewNavIndex < 0 || _previewNavIndex >= _previewNavHistory.length - 1) {
+          return <String, dynamic>{
+            'moved': false,
+            'canGoBack': _previewNavIndex > 0,
+            'canGoForward': false,
+            'index': _previewNavIndex,
+            'count': _previewNavHistory.length,
+          };
+        }
+        _previewNavIndex++;
+        final Map<String, dynamic> fwdLoc = _previewNavHistory[_previewNavIndex];
+        return <String, dynamic>{
+          'moved': true,
+          'docId': fwdLoc['path'],
+          'location': fwdLoc,
+          'canGoBack': _previewNavIndex > 0,
+          'canGoForward': _previewNavIndex < _previewNavHistory.length - 1,
+          'index': _previewNavIndex,
+          'count': _previewNavHistory.length,
+        };
+      case 'navigate.history':
+        return <String, dynamic>{
+          'entries': List<Map<String, dynamic>>.from(_previewNavHistory),
+          'index': _previewNavIndex,
+          'count': _previewNavHistory.length,
+          'canGoBack': _previewNavIndex > 0,
+          'canGoForward': _previewNavIndex >= 0 && _previewNavIndex < _previewNavHistory.length - 1,
+        };
+      case 'navigate.recentFiles':
+        final String rq = (params['query'] as String? ?? '').trim().toLowerCase();
+        final List<Map<String, dynamic>> rfSrc = _previewRecentFiles.isNotEmpty
+            ? _previewRecentFiles
+            : _previewOpenDocs
+                .map((String k) => <String, dynamic>{
+                      'path': k,
+                      'relPath': k,
+                      'name': k.split('/').last,
+                      'language': k.endsWith('.dart') ? 'dart' : (k.endsWith('.java') ? 'java' : 'go'),
+                      'line': 1,
+                      'col': 0,
+                    })
+                .toList(growable: false);
+        final List<Map<String, dynamic>> rfFiltered = rq.isEmpty
+            ? rfSrc
+            : rfSrc
+                .where((Map<String, dynamic> e) =>
+                    (e['name'] as String).toLowerCase().contains(rq) ||
+                    (e['relPath'] as String).toLowerCase().contains(rq))
+                .toList(growable: false);
+        return <String, dynamic>{'files': rfFiltered, 'count': rfFiltered.length};
+      case 'navigate.toggleBookmark':
+        final String bPath = (params['docId'] as String?) ??
+            (params['path'] as String?) ??
+            _activePreviewDoc;
+        final int bLine = (params['line'] as num?)?.toInt() ?? 1;
+        final String bMnem = (params['mnemonic'] as String? ?? '').trim().toUpperCase();
+        final String bDesc = (params['description'] as String? ?? '').trim();
+        final bool bRemove = (params['remove'] as bool?) ?? false;
+        final int bIdx = _previewBookmarks.indexWhere(
+            (Map<String, dynamic> b) => b['path'] == bPath && b['line'] == bLine);
+        String bAction = 'added';
+        if (bRemove || (bIdx >= 0 && bMnem.isEmpty && bDesc.isEmpty)) {
+          if (bIdx >= 0) _previewBookmarks.removeAt(bIdx);
+          bAction = 'removed';
+        } else {
+          final Map<String, dynamic> entry = <String, dynamic>{
+            'id': '${bPath.split('/').last}:$bLine',
+            'path': bPath,
+            'relPath': bPath,
+            'line': bLine,
+            'mnemonic': bMnem,
+            'description': bDesc,
+          };
+          if (bIdx >= 0) {
+            _previewBookmarks[bIdx] = entry;
+            bAction = 'updated';
+          } else {
+            _previewBookmarks.add(entry);
+          }
+        }
+        return <String, dynamic>{
+          'action': bAction,
+          'path': bPath,
+          'line': bLine,
+          'bookmarks': List<Map<String, dynamic>>.from(_previewBookmarks),
+          'count': _previewBookmarks.length,
+        };
+      case 'navigate.listBookmarks':
+        return <String, dynamic>{
+          'bookmarks': List<Map<String, dynamic>>.from(_previewBookmarks),
+          'count': _previewBookmarks.length,
+        };
+      case 'navigate.gotoBookmark':
+        final String gm = (params['mnemonic'] as String? ?? '').trim().toUpperCase();
+        final String gid = (params['id'] as String? ?? '').trim();
+        final Map<String, dynamic>? hit = _previewBookmarks.cast<Map<String, dynamic>?>().firstWhere(
+              (Map<String, dynamic>? b) =>
+                  b != null && ((gm.isNotEmpty && b['mnemonic'] == gm) || (gid.isNotEmpty && b['id'] == gid)),
+              orElse: () => null,
+            );
+        if (hit == null) return <String, dynamic>{'found': false};
+        return <String, dynamic>{'found': true, 'docId': hit['path'], 'bookmark': hit};
+      case 'navigate.clearBookmarks':
+        final int cleared = _previewBookmarks.length;
+        _previewBookmarks.clear();
+        return <String, dynamic>{'cleared': cleared};
       case 'go.toolchains':
         return <String, dynamic>{
           'active': <String, dynamic>{'goBinary': 'go', 'version': 'go1.26.5'},
@@ -4287,6 +4586,13 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           ));
         }
       }
+      final bool isDebugLine =
+          _previewDebugActivePath == _activePreviewDoc && _previewDebugActiveLine == ln + 1;
+      final Map<String, dynamic>? bmHit = _previewBookmarks.cast<Map<String, dynamic>?>().firstWhere(
+            (Map<String, dynamic>? b) =>
+                b != null && b['path'] == _activePreviewDoc && b['line'] == ln + 1,
+            orElse: () => null,
+          );
       if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
         out.add(DisplayLineDto(
           lineNumber: ln + 1,
@@ -4299,6 +4605,10 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           gutterTarget: gutterTarget,
           hasBreakpoint: hasBP,
           breakpointCondition: bpCond,
+          isDebugActiveLine: isDebugLine,
+          debugInlineValues: isDebugLine ? _previewDebugInlineValues : '',
+          hasBookmark: bmHit != null,
+          bookmarkMnemonic: (bmHit?['mnemonic'] as String?) ?? '',
           coverage: covState,
           inlineHint: profHint,
           inlayHints: rowInlays,

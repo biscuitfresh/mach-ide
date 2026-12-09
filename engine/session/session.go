@@ -131,7 +131,21 @@ type Session struct {
 	dartDAPBin        string
 	dartDAPArgs       []string
 	dartDAPEnv        []string
-	reloadCount       int
+	javaDAPBin        string
+	javaDAPArgs       []string
+	javaDAPEnv        []string
+	debugActivePath    string
+	debugActiveLine    int
+	debugActiveFrameID int64
+	debugInlineValues  map[string]map[int]string
+	debugWatches       []string
+	gitGutter          map[string]map[int]editorview.GitGutterMark
+	gitHunks           map[string][]vcs.DiffHunk
+	navHistory         []NavLocation
+	navIndex           int
+	recentFiles        []RecentFileEntry
+	bookmarks          []BookmarkEntry
+	reloadCount        int
 	recentProjects    []RecentProject
 	recovery          *recoveryWriter
 	fallbackDiags     *diagDebouncer
@@ -179,6 +193,9 @@ func New(fsys vfs.FS) *Session {
 		viewCache:      editorview.NewCache(),
 		watchConflicts: make(map[doc.DocID]string),
 		streamRunner:   runengine.NewStreamRunner(),
+		gitGutter:      make(map[string]map[int]editorview.GitGutterMark),
+		gitHunks:       make(map[string][]vcs.DiffHunk),
+		navIndex:       -1,
 	}
 	s.fallbackDiags = newDiagDebouncer(fallbackDiagDebounce, s.applyFallbackDiagnostics)
 	s.loadGlobalToolchainsLocked()
@@ -418,6 +435,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.loadKeymapFromDisk(ws.RootDir)
 			s.loadPrefsFromDisk(ws.RootDir)
 			s.loadRunConfigsFromDisk(ws.RootDir, configs)
+			s.loadBookmarksAndRecentFiles(ws.RootDir)
 			s.recordRecentProject(ws)
 			s.startWorkspaceWatcher(ws.RootDir)
 			polyGraph := s.rebuildPolyglotGraph()
@@ -602,6 +620,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.docs[snap.ID] = snap
 			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
+			s.recordRecentFile(snap.Path, 1, 0)
 			s.syncDocToLSPImmediate(snap)
 			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
 		},
@@ -1417,6 +1436,8 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerTier2SearchAndUsagesCommands(reg)
 	registerTier2VCSCommands(reg)
 	registerTier3EditorIntelCommands(reg)
+	registerTier1DebugCommands(reg)
+	registerTier1GitAndNavCommands(reg)
 
 	return reg
 }
@@ -1458,10 +1479,17 @@ func (s *Session) buildDisplaySnapshot(
 	var bpLines map[int]string
 	var covLines map[int]string
 	var profHints map[int]string
+	var debugActiveLine int
+	var debugInlineValues map[int]string
+	var gitGutterLines map[int]editorview.GitGutterMark
+	var bookmarkLines map[int]string
 	if ok {
 		bpLines = s.breakpointLinesForDocLocked(snap.Path)
 		covLines = s.coverageForDocLocked(snap.Path)
 		profHints = s.profileHintsForDocLocked(snap.Path)
+		debugActiveLine, debugInlineValues = s.debugOverlayForDocLocked(snap.Path)
+		gitGutterLines = s.gitGutterForDocLocked(snap.Path)
+		bookmarkLines = s.bookmarkLinesForDocLocked(snap.Path)
 	}
 	s.mu.RUnlock()
 	if !ok {
@@ -1501,12 +1529,16 @@ func (s *Session) buildDisplaySnapshot(
 		startLine,
 		maxLines,
 		editorview.Options{
-			SoftWrapColumn:   softWrap,
-			BreakpointLines:  bpLines,
-			CoverageLines:    covLines,
-			ProfileHints:     profHints,
-			Cache:            s.viewCache,
-			AllowStaleGutter: allowStaleGutter,
+			SoftWrapColumn:    softWrap,
+			BreakpointLines:   bpLines,
+			DebugActiveLine:   debugActiveLine,
+			DebugInlineValues: debugInlineValues,
+			GitGutterLines:    gitGutterLines,
+			BookmarkLines:     bookmarkLines,
+			CoverageLines:     covLines,
+			ProfileHints:      profHints,
+			Cache:             s.viewCache,
+			AllowStaleGutter:  allowStaleGutter,
 		},
 	), nil
 }

@@ -44,6 +44,9 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onFileStructure,
     this.onContextMenu,
     this.onCtrlClickSymbol,
+    this.onClickGitGutter,
+    this.onNavigateBack,
+    this.onNavigateForward,
     this.completionOpen = false,
     this.onCompletionMove,
     this.onCompletionAccept,
@@ -73,6 +76,9 @@ class InteractiveCodeEditor extends StatefulWidget {
   final VoidCallback? onFileStructure;
   final ValueChanged<Offset>? onContextMenu;
   final void Function(int logicalLine, int col)? onCtrlClickSymbol;
+  final void Function(int lineNumber, Offset localAnchor)? onClickGitGutter;
+  final VoidCallback? onNavigateBack;
+  final VoidCallback? onNavigateForward;
   final bool completionOpen;
   final ValueChanged<int>? onCompletionMove;
   final VoidCallback? onCompletionAccept;
@@ -1335,6 +1341,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return;
     }
 
+    final int? gitLine = box.hitTestGitGutter(details.localPosition);
+    if (gitLine != null && widget.onClickGitGutter != null) {
+      widget.onClickGitGutter!(gitLine, details.localPosition);
+      return;
+    }
+
     final (String, String)? runHit = box.hitTestRunGutter(details.localPosition);
     if (runHit != null) {
       widget.onRunGutterTarget?.call(runHit.$1, runHit.$2);
@@ -1617,6 +1629,13 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
               onExit: _handleHoverExit,
               child: Listener(
                 behavior: HitTestBehavior.opaque,
+                onPointerDown: (PointerDownEvent event) {
+                  if (event.buttons == kBackMouseButton) {
+                    widget.onNavigateBack?.call();
+                  } else if (event.buttons == kForwardMouseButton) {
+                    widget.onNavigateForward?.call();
+                  }
+                },
                 onPointerSignal: _handlePointerSignal,
                 onPointerPanZoomStart: _handlePointerPanZoomStart,
                 onPointerPanZoomUpdate: _handlePointerPanZoomUpdate,

@@ -684,12 +684,20 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			s.mu.RUnlock()
 			st := client.Status()
 			if !st.Attached {
+				s.mu.Lock()
+				s.clearDebugExecutionLocked()
+				s.mu.Unlock()
 				return map[string]any{
-					"status":     st,
-					"attached":   false,
-					"goroutines": []dap.GoroutineSummary{},
-					"frames":     []dap.StackFrame{},
-					"locals":     []dap.Variable{},
+					"status":         st,
+					"attached":       false,
+					"goroutines":     []dap.GoroutineSummary{},
+					"frames":         []dap.StackFrame{},
+					"locals":         []dap.Variable{},
+					"watches":        s.evaluateWatches(context.Background(), client, 0),
+					"activePath":     "",
+					"activeLine":     0,
+					"activeThreadId": int64(0),
+					"activeFrameId":  int64(0),
 				}, nil
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -708,8 +716,18 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 				frames, _ = client.StackTrace(ctx, tid)
 			}
 			fid := p.FrameID
-			if fid <= 0 && len(frames) > 0 {
+			var activeFrame dap.StackFrame
+			if fid > 0 {
+				for _, fr := range frames {
+					if fr.ID == fid {
+						activeFrame = fr
+						break
+					}
+				}
+			}
+			if activeFrame.ID == 0 && len(frames) > 0 {
 				fid = frames[0].ID
+				activeFrame = frames[0]
 			}
 			var locals []dap.Variable
 			if fid > 0 {
@@ -721,21 +739,35 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 					watch = &v
 				}
 			}
+			s.mu.Lock()
+			if activeFrame.Path != "" && activeFrame.Line > 0 {
+				s.setDebugExecutionLocked(activeFrame.Path, activeFrame.Line, fid, locals)
+			} else {
+				s.clearDebugExecutionLocked()
+			}
+			s.mu.Unlock()
+
+			watches := s.evaluateWatches(ctx, client, fid)
 			return map[string]any{
-				"status":     st,
-				"attached":   true,
-				"goroutines": goroutines,
-				"frames":     frames,
-				"locals":     locals,
-				"watch":      watch,
+				"status":         st,
+				"attached":       true,
+				"goroutines":     goroutines,
+				"frames":         frames,
+				"locals":         locals,
+				"watch":          watch,
+				"watches":        watches,
+				"activePath":     activeFrame.Path,
+				"activeLine":     activeFrame.Line,
+				"activeThreadId": tid,
+				"activeFrameId":  fid,
 			}, nil
 		},
 	})
 
 	reg.Register(CommandSpec{
 		ID:          "debug.step",
-		Summary:     "Control execution of the active Delve DAP session (continue|next|stepIn|stepOut|pause|stop)",
-		ParamSchema: `{"action": "continue|next|stepIn|stepOut|pause|stop", "threadId": "optional int"}`,
+		Summary:     "Control execution of the active DAP session (continue|next|stepIn|stepOut|pause|restart|stop)",
+		ParamSchema: `{"action": "continue|next|stepIn|stepOut|pause|restart|stop", "threadId": "optional int"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				Action   string `json:"action"`
@@ -746,18 +778,43 @@ func registerM5GoAndDebugCommands(reg *CommandRegistry) {
 			}
 			s.mu.RLock()
 			client := s.dapClient
+			allBPs := s.allBreakpointsLocked()
 			s.mu.RUnlock()
 			if p.Action == "stop" {
 				_ = client.Stop(context.Background())
+				s.mu.Lock()
+				s.clearDebugExecutionLocked()
+				s.mu.Unlock()
 				return client.Status(), nil
+			}
+			if p.Action == "restart" {
+				spec := client.LastSpec()
+				if spec.Binary == "" {
+					return client.Status(), nil
+				}
+				s.mu.Lock()
+				s.clearDebugExecutionLocked()
+				s.mu.Unlock()
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				st, err := client.Start(ctx, spec, allBPs)
+				if err != nil {
+					return st, err
+				}
+				return st, nil
 			}
 			switch p.Action {
 			case "continue", "next", "stepIn", "stepOut", "pause":
 			default:
-				return nil, fmt.Errorf("%w: action must be continue|next|stepIn|stepOut|pause|stop", ErrInvalidParams)
+				return nil, fmt.Errorf("%w: action must be continue|next|stepIn|stepOut|pause|restart|stop", ErrInvalidParams)
 			}
 			if !client.Status().Attached {
 				return client.Status(), nil
+			}
+			if p.Action == "continue" {
+				s.mu.Lock()
+				s.clearDebugExecutionLocked()
+				s.mu.Unlock()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
