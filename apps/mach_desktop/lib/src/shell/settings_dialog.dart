@@ -215,7 +215,12 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
         final String homeDir = (installed?['homeDir'] as String?) ?? '';
         final String ver = (installed?['version'] as String?) ?? '';
         final bool already = installed?['alreadyInstalled'] == true;
-        if (homeDir.isNotEmpty) {
+        if (homeDir.isNotEmpty &&
+            (toolId == 'java' ||
+                toolId == 'gradle' ||
+                toolId == 'maven' ||
+                toolId == 'go' ||
+                toolId == 'flutter')) {
           _controllerForTool(toolId).text = homeDir;
         }
         final List<Map<String, dynamic>> list = (raw['toolchains'] as List<dynamic>? ?? const <dynamic>[])
@@ -688,11 +693,43 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
         'source': 'missing',
         'canDownload': false,
       },
+      <String, dynamic>{
+        'id': 'jdtls',
+        'label': 'Java Language Server (jdtls)',
+        'found': false,
+        'source': 'missing',
+        'canDownload': true,
+        'downloadLabel': 'Download jdtls 1.43',
+      },
+      <String, dynamic>{
+        'id': 'gopls',
+        'label': 'Go Language Server (gopls)',
+        'found': false,
+        'source': 'missing',
+        'canDownload': true,
+        'downloadLabel': 'Install gopls',
+      },
+      <String, dynamic>{
+        'id': 'dlv',
+        'label': 'Go Debugger (Delve / dlv)',
+        'found': false,
+        'source': 'missing',
+        'canDownload': true,
+        'downloadLabel': 'Install Delve (dlv)',
+      },
     ];
   }
 
+  static const Set<String> _languageServerToolIds = <String>{'jdtls', 'gopls', 'dlv'};
+
   Widget _buildSDKsSection(MachTokens tokens) {
     final List<Map<String, dynamic>> items = _effectiveToolchains;
+    final List<Map<String, dynamic>> sdkItems = items
+        .where((Map<String, dynamic> tc) => !_languageServerToolIds.contains(tc['id']))
+        .toList(growable: false);
+    final List<Map<String, dynamic>> lspItems = items
+        .where((Map<String, dynamic> tc) => _languageServerToolIds.contains(tc['id']))
+        .toList(growable: false);
     return Column(
       key: const Key('mach_settings_sdks_section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -773,12 +810,32 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
           ),
         ],
         const SizedBox(height: 10),
-        for (final Map<String, dynamic> tc in items) _buildToolchainCard(tokens, tc),
+        for (final Map<String, dynamic> tc in sdkItems) _buildToolchainCard(tokens, tc),
+        if (lspItems.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            'LANGUAGE SERVERS & DEBUGGERS',
+            key: const Key('mach_settings_lsp_section_header'),
+            style: TextStyle(
+              color: tokens.accent,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final Map<String, dynamic> tc in lspItems)
+            _buildToolchainCard(tokens, tc, managedInstallOnly: true),
+        ],
       ],
     );
   }
 
-  Widget _buildToolchainCard(MachTokens tokens, Map<String, dynamic> tc) {
+  Widget _buildToolchainCard(
+    MachTokens tokens,
+    Map<String, dynamic> tc, {
+    bool managedInstallOnly = false,
+  }) {
     final String id = (tc['id'] as String?) ?? '';
     final String label = (tc['label'] as String?) ?? id;
     final bool found = tc['found'] == true;
@@ -788,7 +845,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
     final bool canDownload = tc['canDownload'] == true;
     final String downloadLabel = (tc['downloadLabel'] as String?) ?? 'Download';
     final bool isInstallingThis = _installingTool == id;
-    final TextEditingController ctrl = _controllerForTool(id);
+    final TextEditingController? ctrl = managedInstallOnly ? null : _controllerForTool(id);
 
     final Color statusColor = found ? tokens.runGreen : tokens.errorRed;
     final String statusText = found
@@ -839,56 +896,72 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
           const SizedBox(height: 6),
           Row(
             children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: _fieldKeyForTool(id),
-                  controller: ctrl,
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontFamily: kMachCodeFontFamily,
-                    fontSize: 11.5,
-                  ),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: tokens.panelBg,
-                    hintText: resolved.isNotEmpty
-                        ? 'Auto-detected: $resolved'
-                        : 'Auto-detect from PATH or enter home / binary path',
-                    hintStyle: TextStyle(color: tokens.textSecondary, fontSize: 11),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                      borderSide: BorderSide(color: tokens.borderSubtle),
+              if (!managedInstallOnly && ctrl != null) ...<Widget>[
+                Expanded(
+                  child: TextField(
+                    key: _fieldKeyForTool(id),
+                    controller: ctrl,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontFamily: kMachCodeFontFamily,
+                      fontSize: 11.5,
                     ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                      borderSide: BorderSide(color: tokens.accent),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: tokens.panelBg,
+                      hintText: resolved.isNotEmpty
+                          ? 'Auto-detected: $resolved'
+                          : 'Auto-detect from PATH or enter home / binary path',
+                      hintStyle: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                        borderSide: BorderSide(color: tokens.borderSubtle),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                        borderSide: BorderSide(color: tokens.accent),
+                      ),
+                      suffixIcon: ctrl.text.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Clear custom path (auto-detect)',
+                              icon: Icon(Icons.close, size: 13, color: tokens.textSecondary),
+                              onPressed: () => setState(() => ctrl.clear()),
+                            )
+                          : null,
                     ),
-                    suffixIcon: ctrl.text.isNotEmpty
-                        ? IconButton(
-                            tooltip: 'Clear custom path (auto-detect)',
-                            icon: Icon(Icons.close, size: 13, color: tokens.textSecondary),
-                            onPressed: () => setState(() => ctrl.clear()),
-                          )
-                        : null,
+                    onChanged: (_) => setState(() {}),
                   ),
-                  onChanged: (_) => setState(() {}),
                 ),
-              ),
-              const SizedBox(width: 6),
-              OutlinedButton(
-                key: Key('mach_settings_browse_${id}_btn'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: tokens.textPrimary,
-                  side: BorderSide(color: tokens.borderSubtle),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  minimumSize: const Size(0, 30),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  key: Key('mach_settings_browse_${id}_btn'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: tokens.textPrimary,
+                    side: BorderSide(color: tokens.borderSubtle),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _installingTool != null ? null : () => _browseToolPath(id, label),
+                  child: const Text('Browse…', style: TextStyle(fontSize: 11.5)),
                 ),
-                onPressed: _installingTool != null ? null : () => _browseToolPath(id, label),
-                child: const Text('Browse…', style: TextStyle(fontSize: 11.5)),
-              ),
+              ] else
+                Expanded(
+                  child: Text(
+                    resolved.isNotEmpty
+                        ? resolved
+                        : 'Not installed yet — click to install into Mach managed tools',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontFamily: kMachCodeFontFamily,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
               if (canDownload) ...<Widget>[
                 const SizedBox(width: 6),
                 ElevatedButton.icon(

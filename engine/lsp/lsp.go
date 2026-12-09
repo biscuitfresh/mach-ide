@@ -603,6 +603,23 @@ func (s *Supervisor) Implementation(ctx context.Context, path string, line, utf1
 	return s.queryLocations(ctx, "textDocument/implementation", path, line, utf16Col)
 }
 
+// References queries `textDocument/references` for (line, utf16Col).
+func (s *Supervisor) References(ctx context.Context, path string, line, utf16Col int, includeDeclaration bool) ([]Location, error) {
+	if !s.Status().Attached {
+		return nil, errors.New("lsp: server not attached")
+	}
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": PathToURI(path)},
+		"position":     Position{Line: line, Character: utf16Col},
+		"context":      map[string]any{"includeDeclaration": includeDeclaration},
+	}
+	var raw json.RawMessage
+	if err := s.call(ctx, "textDocument/references", params, &raw); err != nil {
+		return nil, err
+	}
+	return parseLocations(raw, s.spec.Name)
+}
+
 func (s *Supervisor) queryLocations(ctx context.Context, method, path string, line, utf16Col int) ([]Location, error) {
 	if !s.Status().Attached {
 		return nil, errors.New("lsp: server not attached")

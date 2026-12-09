@@ -21,6 +21,7 @@ const (
 	DefaultGradleVersion = "8.12.1"
 	DefaultMavenVersion  = "3.9.9"
 	DefaultJDKVersion    = "21"
+	DefaultJdtlsVersion  = "1.43.0-202412191447"
 )
 
 // InstallResult reports the outcome of a managed SDK/build-tool download & unpack.
@@ -89,6 +90,23 @@ func FindManagedToolIn(rootDir, tool string) (string, string) {
 					return home, bin
 				}
 			}
+		case "jdtls":
+			if strings.HasPrefix(lower, "jdtls-") {
+				if bin := ResolveJdtlsExecutable(full); bin != "" {
+					return full, bin
+				}
+			}
+		case "gopls", "dlv":
+			if lower == "bin" {
+				exe := tool
+				if runtime.GOOS == "windows" {
+					exe = tool + ".exe"
+				}
+				cand := filepath.Join(full, exe)
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return full, cand
+				}
+			}
 		}
 	}
 	return "", ""
@@ -102,6 +120,11 @@ func ResolveGradleExecutable(pathOrHome string) string {
 // ResolveMavenExecutable accepts either a Maven home directory or direct binary path.
 func ResolveMavenExecutable(pathOrHome string) string {
 	return resolveToolBin(pathOrHome, "mvn", []string{"mvn.cmd", "mvn.bat", "mvn"})
+}
+
+// ResolveJdtlsExecutable accepts either an Eclipse JDT.LS directory or direct binary path.
+func ResolveJdtlsExecutable(pathOrHome string) string {
+	return resolveToolBin(pathOrHome, "jdtls", []string{"jdtls.bat", "jdtls.py", "jdtls"})
 }
 
 // ResolveJavaHomeAndBinary accepts a JAVA_HOME directory (including macOS
@@ -365,6 +388,70 @@ func InstallJDK(ctx context.Context, majorVersion, destRoot, customURL string) (
 		Tool:       "java",
 		Version:    ver,
 		HomeDir:    homeDir,
+		BinaryPath: bin,
+		SourceURL:  dlURL,
+	}, nil
+}
+
+// InstallJdtls downloads and unpacks Eclipse JDT Language Server (`jdtls`) into destRoot.
+func InstallJdtls(ctx context.Context, version, destRoot, customURL string) (InstallResult, error) {
+	ver := sanitizeVersionToken(version, DefaultJdtlsVersion)
+	root := strings.TrimSpace(destRoot)
+	if root == "" {
+		root = ManagedToolsDir()
+	}
+	stageDir := filepath.Join(root, "jdtls-"+ver)
+	if existingBin := ResolveJdtlsExecutable(stageDir); existingBin != "" {
+		return InstallResult{
+			Tool:       "jdtls",
+			Version:    ver,
+			HomeDir:    stageDir,
+			BinaryPath: existingBin,
+			AlreadyHad: true,
+		}, nil
+	}
+
+	dlURL := strings.TrimSpace(customURL)
+	if dlURL == "" {
+		milestone := ver
+		if idx := strings.IndexByte(ver, '-'); idx > 0 {
+			milestone = ver[:idx]
+		}
+		dlURL = fmt.Sprintf("https://download.eclipse.org/jdtls/milestones/%s/jdt-language-server-%s.tar.gz", milestone, ver)
+	}
+	isZip := strings.HasSuffix(strings.ToLower(dlURL), ".zip")
+	pattern := "mach-jdtls-*.tar.gz"
+	if isZip {
+		pattern = "mach-jdtls-*.zip"
+	}
+	tmpArc, err := downloadToTempFile(ctx, dlURL, pattern)
+	if err != nil {
+		return InstallResult{}, fmt.Errorf("download jdtls %s: %w", ver, err)
+	}
+	defer os.Remove(tmpArc)
+
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return InstallResult{}, err
+	}
+	if isZip {
+		if err := extractZipSafe(tmpArc, stageDir); err != nil {
+			return InstallResult{}, fmt.Errorf("extract jdtls %s zip: %w", ver, err)
+		}
+	} else {
+		if err := extractTarGzSafe(tmpArc, stageDir); err != nil {
+			return InstallResult{}, fmt.Errorf("extract jdtls %s tar.gz: %w", ver, err)
+		}
+	}
+
+	bin := ResolveJdtlsExecutable(stageDir)
+	if bin == "" {
+		return InstallResult{}, fmt.Errorf("jdtls %s extracted to %s, but bin/jdtls was not found", ver, stageDir)
+	}
+	_ = os.Chmod(bin, 0o755)
+	return InstallResult{
+		Tool:       "jdtls",
+		Version:    ver,
+		HomeDir:    stageDir,
 		BinaryPath: bin,
 		SourceURL:  dlURL,
 	}, nil

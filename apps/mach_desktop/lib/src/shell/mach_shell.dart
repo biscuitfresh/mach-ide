@@ -26,6 +26,7 @@ import 'right_inspector_dock.dart';
 import 'run_configs_dialog.dart';
 import 'run_output_panel.dart';
 import 'settings_dialog.dart';
+import 'side_by_side_diff_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 import 'vcs_panel.dart';
@@ -163,6 +164,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   StreamRunState? _activeStreamRun;
   Timer? _streamRunPollTimer;
   bool _streamRunPollInFlight = false;
+
+  // Tier 2: Docked Find Usages (Alt+F7), Git Stashes, and Inline Git Blame.
+  String _usagesSymbol = '';
+  String _usagesSource = 'stub-index';
+  int _usagesCount = 0;
+  List<Map<String, dynamic>> _usageFileGroups = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _gitStashes = const <Map<String, dynamic>>[];
+  String _blameLoadedPath = '';
+  String? _blameLoadingPath;
+  Map<int, Map<String, dynamic>> _activeBlameByLine = const <int, Map<String, dynamic>>{};
   bool _softWrapEnabled = false;
   bool _autoSaveEnabled = true;
   Timer? _autoSaveTimer;
@@ -3574,20 +3585,238 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openFindInFilesDialog() async {
+  Future<void> _openFindInFilesDialog({bool replaceMode = false}) async {
     final FindInFilesJumpTarget? target = await showDialog<FindInFilesJumpTarget>(
       context: context,
       builder: (BuildContext ctx) => FindInFilesDialog(
         client: widget.client,
         workspaceRoot: _currentWorkspaceDir ?? '',
+        initialReplaceMode: replaceMode,
       ),
     );
     if (target == null || !mounted) return;
+    if (target.didReplace) {
+      await _refreshActiveSnapshot();
+      unawaited(_refreshWorkspaceTree());
+      unawaited(_refreshGitBranchHeader());
+      if (mounted) {
+        setState(() => _statusMessage = 'Workspace Replace in Files applied (Ctrl+Z to undo open buffers)');
+      }
+      return;
+    }
     await _jumpToProblem(<String, dynamic>{
       'path': target.path,
       'line': target.line,
       'col': target.col,
     });
+  }
+
+  Future<void> _findUsagesAtCaret({String? symbol}) async {
+    final EditorDisplaySnapshotDto focusedSnap =
+        (_layout.editorSplitMode == 'vertical' &&
+                _focusedEditorPane == 1 &&
+                _secondarySnapshotNotifier.value != null)
+            ? _secondarySnapshotNotifier.value!
+            : _activeSnapshot;
+    final int col =
+        focusedSnap.selections.isNotEmpty ? focusedSnap.selections.first.headCol : 0;
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (mounted) {
+      setState(() {
+        _bottomTab = 'usages';
+        _statusMessage = 'Finding usages…';
+      });
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'navigate.findUsages',
+        <String, dynamic>{
+          if (symbol != null && symbol.trim().isNotEmpty) 'symbol': symbol.trim(),
+          if (focusedSnap.docId.isNotEmpty) 'docId': focusedSnap.docId,
+          if (focusedSnap.path.isNotEmpty) 'path': focusedSnap.path,
+          'line': focusedSnap.activeLine,
+          'col': col,
+        },
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final List<Map<String, dynamic>> groups =
+          (raw['fileGroups'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+      setState(() {
+        _usagesSymbol = (raw['symbol'] as String?) ?? (symbol ?? '');
+        _usagesSource = (raw['source'] as String?) ?? 'stub-index';
+        _usagesCount = (raw['count'] as num?)?.toInt() ?? 0;
+        _usageFileGroups = groups;
+        _bottomTab = 'usages';
+        _statusMessage =
+            'Found $_usagesCount usage${_usagesCount == 1 ? '' : 's'} of "$_usagesSymbol" across ${groups.length} file${groups.length == 1 ? '' : 's'}';
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Find Usages failed: $err');
+      }
+    }
+  }
+
+  void _maybeLoadBlameForPath(String path) {
+    if (path.isEmpty || path == _blameLoadedPath || path == _blameLoadingPath) return;
+    _blameLoadingPath = path;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_refreshBlameForPath(path));
+    });
+  }
+
+  Future<void> _refreshBlameForPath(String path) async {
+    if (path.isEmpty) return;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.blame',
+        <String, dynamic>{'path': path},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> list = raw['lines'] as List<dynamic>? ?? const <dynamic>[];
+        final Map<int, Map<String, dynamic>> map = <int, Map<String, dynamic>>{};
+        for (final dynamic item in list) {
+          if (item is Map<String, dynamic>) {
+            final int ln = (item['line'] as num?)?.toInt() ?? 0;
+            if (ln > 0) map[ln] = item;
+          }
+        }
+        setState(() {
+          _blameLoadedPath = path;
+          _blameLoadingPath = null;
+          _activeBlameByLine = map;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        _blameLoadingPath = null;
+        _blameLoadedPath = path;
+      }
+    }
+  }
+
+  Future<void> _stashGitSave(String message) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.stashSave',
+        <String, dynamic>{'message': message, 'includeUntracked': false},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> stashes =
+            (raw['stashes'] as List<dynamic>? ?? const <dynamic>[])
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false);
+        setState(() {
+          _gitStashes = stashes;
+          _statusMessage = 'Git stash saved (${stashes.length} total)';
+        });
+      }
+      await _refreshGit();
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Git stash failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stashGitPop(String ref) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.stashPop',
+        <String, dynamic>{'ref': ref},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> stashes =
+            (raw['stashes'] as List<dynamic>? ?? const <dynamic>[])
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false);
+        setState(() {
+          _gitStashes = stashes;
+          _statusMessage = 'Popped $ref';
+        });
+      }
+      await _refreshGit();
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Git stash pop failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stashGitDrop(String ref) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.stashDrop',
+        <String, dynamic>{'ref': ref},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<Map<String, dynamic>> stashes =
+            (raw['stashes'] as List<dynamic>? ?? const <dynamic>[])
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false);
+        setState(() {
+          _gitStashes = stashes;
+          _statusMessage = 'Dropped $ref';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Git stash drop failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openSideBySideDiff(String relPath, bool staged) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.sideBySideDiff',
+        <String, dynamic>{'path': relPath, 'staged': staged},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final List<Map<String, dynamic>> rows =
+          (raw['rows'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+      final List<Map<String, dynamic>> hunks =
+          (raw['hunks'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext ctx) => SideBySideDiffDialog(
+          path: (raw['path'] as String?) ?? relPath,
+          staged: raw['staged'] == true,
+          leftLabel: (raw['leftLabel'] as String?) ?? 'HEAD',
+          rightLabel: (raw['rightLabel'] as String?) ?? 'Working Tree',
+          rows: rows,
+          hunks: hunks,
+          onStageHunk: (int idx) => unawaited(_stageGitHunk(relPath, idx)),
+          onRollbackHunk: (int idx) => unawaited(_rollbackGitHunk(relPath, idx)),
+          onOpenFile: () {
+            final String target = (_currentWorkspaceDir != null &&
+                    _currentWorkspaceDir!.isNotEmpty &&
+                    !relPath.startsWith('/'))
+                ? '$_currentWorkspaceDir/$relPath'
+                : relPath;
+            unawaited(_openWorkspaceFile(target));
+          },
+        ),
+      );
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Side-by-Side Diff failed: $err');
+      }
+    }
   }
 
   Future<void> _openSettingsDialog({String initialSection = 'general'}) async {
@@ -3765,6 +3994,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           child: Text('Go to Declaration (Ctrl+B)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
         ),
         PopupMenuItem<String>(
+          value: 'findUsages',
+          child: Text('Find Usages (Alt+F7)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
           value: 'rename',
           child: Text('Rename Symbol… (Shift+F6)', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
         ),
@@ -3801,6 +4034,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           'line': _activeSnapshot.activeLine,
           'col': col,
         });
+      case 'findUsages':
+        await _findUsagesAtCaret();
       case 'rename':
         await _openRenameSymbolDialog();
       case 'contextActions':
@@ -3947,7 +4182,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         return;
       case 'navigate.findInFiles':
         if (params == null) {
-          await _openFindInFilesDialog();
+          await _openFindInFilesDialog(replaceMode: false);
+          return;
+        }
+        break;
+      case 'navigate.replaceInFiles':
+        if (params == null) {
+          await _openFindInFilesDialog(replaceMode: true);
+          return;
+        }
+        break;
+      case 'navigate.findUsages':
+        if (params == null) {
+          await _findUsagesAtCaret();
           return;
         }
         break;
@@ -4333,6 +4580,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         if (_keymapProfile?.preset != 'eclipse')
           const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
               _openFindInFilesDialog,
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true, shift: true): () =>
+            _openFindInFilesDialog(replaceMode: true),
+        const SingleActivator(LogicalKeyboardKey.f7, alt: true): () =>
+            unawaited(_findUsagesAtCaret()),
         if (_keymapProfile?.preset == 'eclipse') ...<ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
               _invokeCommand('navigate.searchEverywhere'),
@@ -6175,6 +6426,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
     // Find enclosing symbol at or above active line.
     final int activeLine1 = _activeSnapshot.activeLine + 1;
+    _maybeLoadBlameForPath(fullPath);
+    final Map<String, dynamic>? activeBlame = _activeBlameByLine[activeLine1];
+    final String blameAuthor = (activeBlame?['author'] as String?) ?? '';
+    final String blameDate = (activeBlame?['date'] as String?) ?? '';
+    final String blameSummary = (activeBlame?['summary'] as String?) ?? '';
+    final bool blameCommitted = activeBlame?['committed'] == true;
     FileSymbolEntry? enclosing;
     for (final FileSymbolEntry sym in _activeFileOutlineSymbols()) {
       if (sym.line1 <= activeLine1) {
@@ -6250,6 +6507,41 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               ),
             ),
           ),
+          if (blameAuthor.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 8),
+            Flexible(
+              child: Tooltip(
+                message: blameCommitted
+                    ? '$blameAuthor · $blameDate — $blameSummary'
+                    : 'Uncommitted local change',
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  child: Row(
+                    key: const Key('mach_inline_blame_chip'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.commit, size: 12, color: tokens.textSecondary),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          blameCommitted
+                              ? '$blameAuthor · $blameDate · $blameSummary'
+                              : 'Not Committed Yet',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           Tooltip(
             message: 'File Structure (Ctrl+F12)',
             child: InkWell(
@@ -6962,10 +7254,21 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           const <String, dynamic>{'action': 'list'},
         );
       } catch (_) {}
+      dynamic stashesRaw;
+      try {
+        stashesRaw = await widget.client.dispatchCommand(
+          'vcs.stashList',
+          const <String, dynamic>{},
+        );
+      } catch (_) {}
       if (!mounted) return;
       String? nextSelectedPath = _gitSelectedFilePath;
       bool nextSelectedStaged = _gitSelectedFileStaged;
       setState(() {
+        if (stashesRaw is Map<String, dynamic>) {
+          final List<dynamic> sList = stashesRaw['stashes'] as List<dynamic>? ?? const <dynamic>[];
+          _gitStashes = sList.whereType<Map<String, dynamic>>().toList(growable: false);
+        }
         if (stRaw is Map<String, dynamic>) {
           _gitBranch = (stRaw['branch'] as String?) ?? '';
           _gitAhead = (stRaw['ahead'] as num?)?.toInt() ?? 0;
@@ -8843,6 +9146,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       ),
                       const SizedBox(width: 10),
                       InkWell(
+                        key: const Key('mach_bottom_tab_usages'),
+                        onTap: () => setState(() => _bottomTab = 'usages'),
+                        child: Text(
+                          _usagesCount > 0 ? 'USAGES ($_usagesCount)' : 'USAGES',
+                          style: TextStyle(
+                            color: _bottomTab == 'usages' ? tokens.accent : tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      InkWell(
                         onTap: () => setState(() => _bottomTab = 'debug'),
                         child: Text(
                           'DEBUG (DELVE)',
@@ -9335,7 +9651,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         onPush: _openPushDialog,
         onPull: _pullGitChanges,
         onFetch: _fetchGitRemotes,
+        stashes: _gitStashes,
+        onStashSave: _stashGitSave,
+        onStashPop: _stashGitPop,
+        onStashDrop: _stashGitDrop,
+        onOpenSideBySideDiff: (String p, bool st) => unawaited(_openSideBySideDiff(p, st)),
       );
+    }
+    if (_bottomTab == 'usages') {
+      return _buildUsagesBottomPanel(tokens);
     }
     if (_bottomTab == 'terminal') {
       return MachTerminalPanel(
@@ -9513,6 +9837,165 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildUsagesBottomPanel(MachTokens tokens) {
+    if (_usageFileGroups.isEmpty) {
+      return Center(
+        key: const Key('mach_usages_panel'),
+        child: Text(
+          _usagesSymbol.isEmpty
+              ? 'Place caret on a symbol and press Alt+F7 (or right-click → Find Usages).'
+              : 'No usages found for "$_usagesSymbol".',
+          style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+        ),
+      );
+    }
+    return Column(
+      key: const Key('mach_usages_panel'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: tokens.headerBg,
+            border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.travel_explore, size: 13, color: tokens.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Usages of "$_usagesSymbol" — $_usagesCount hit${_usagesCount == 1 ? '' : 's'} in ${_usageFileGroups.length} file${_usageFileGroups.length == 1 ? '' : 's'} ($_usagesSource)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => unawaited(_findUsagesAtCaret(symbol: _usagesSymbol)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Icon(Icons.refresh, size: 13, color: tokens.textSecondary),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: _usageFileGroups.length,
+            itemBuilder: (BuildContext ctx, int gIdx) {
+              final Map<String, dynamic> grp = _usageFileGroups[gIdx];
+              final String path = (grp['path'] as String?) ?? '';
+              final String relPath = (grp['relPath'] as String?) ?? path;
+              final List<Map<String, dynamic>> items =
+                  (grp['usages'] as List<dynamic>? ?? const <dynamic>[])
+                      .whereType<Map<String, dynamic>>()
+                      .toList(growable: false);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    color: tokens.headerBg.withValues(alpha: 0.65),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(Icons.description_outlined, size: 12, color: tokens.accent),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            relPath,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.accent,
+                              fontFamily: kMachCodeFontFamily,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${items.length}',
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 10.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final Map<String, dynamic> u in items)
+                    InkWell(
+                      key: Key('mach_usage_row_${relPath}_${u['line']}'),
+                      onTap: () => unawaited(
+                        _jumpToProblem(<String, dynamic>{
+                          'path': path,
+                          'line': u['line'] ?? 1,
+                          'col': u['column'] ?? 1,
+                        }),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 3, 8, 3),
+                        child: Row(
+                          children: <Widget>[
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: (u['kind'] == 'definition'
+                                        ? tokens.runGreen
+                                        : tokens.accent)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                              child: Text(
+                                u['kind'] == 'definition' ? 'DEF' : 'USE',
+                                style: TextStyle(
+                                  color: u['kind'] == 'definition'
+                                      ? tokens.runGreen
+                                      : tokens.accent,
+                                  fontFamily: kMachCodeFontFamily,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'L${u['line']}:${u['column']}',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontFamily: kMachCodeFontFamily,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                (u['preview'] as String?) ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: kMachCodeFontFamily,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
