@@ -127,7 +127,7 @@ func TestInteractiveTerminalIsRealPTYWithRawStream(t *testing.T) {
 
 	probeCmd := "test -t 0 && test -t 1 && echo MACH_REAL_TTY_OK\n"
 	if runtime.GOOS == "windows" {
-		probeCmd = "Write-Output 'MACH_REAL_TTY_OK'\r\n"
+		probeCmd = "if (![Console]::IsOutputRedirected) { Write-Output ('MACH_' + 'REAL_TTY_OK') }\r\n"
 	}
 	if err := mgr.Write(info.SessionID, probeCmd); err != nil {
 		t.Fatalf("Write failed: %v", err)
