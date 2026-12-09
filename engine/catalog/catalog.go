@@ -39,6 +39,7 @@ func Items() []Item {
 		{ID: "workspace.browseDirs", Menu: "File", MenuPath: []string{"File", "Browse Folders…"}, Label: "Browse Folders…", ExpectedReach: ReachEngine},
 		{ID: "doc.newScratch", Menu: "File", MenuPath: []string{"File", "New Scratch Buffer"}, Label: "New Scratch Buffer", DefaultShortcut: "Ctrl+Alt+Shift+Insert", ExpectedReach: ReachEngine},
 		{ID: "doc.open", Menu: "File", MenuPath: []string{"File", "Open File…"}, Label: "Open File…", ExpectedReach: ReachEngine},
+		{ID: "doc.getText", Menu: "File", MenuPath: []string{"File", "Read Open Buffer Text"}, Label: "Read Open Buffer Text", ExpectedReach: ReachEngine},
 		{ID: "doc.list", Menu: "File", MenuPath: []string{"File", "List Open Tabs"}, Label: "List Open Tabs", ExpectedReach: ReachEngine},
 		{ID: "doc.close", Menu: "File", MenuPath: []string{"File", "Close Editor Tab"}, Label: "Close Editor Tab", DefaultShortcut: "Ctrl+F4", ExpectedReach: ReachEngine},
 		{ID: "doc.save", Menu: "File", MenuPath: []string{"File", "Save File"}, Label: "Save File", DefaultShortcut: "Ctrl+S", ExpectedReach: ReachEngine},
@@ -239,5 +240,6 @@ func Items() []Item {
 		{ID: "jobs.cancel", Menu: "Tools", MenuPath: []string{"Tools", "Background Tasks", "Cancel Background Job"}, Label: "Cancel Background Job", ExpectedReach: ReachEngine},
 		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Workspace"}, Label: "Inspect Workspace", ExpectedReach: ReachEngine},
 		{ID: "session.ping", Menu: "Help", MenuPath: []string{"Help", "Engine Health Ping"}, Label: "Engine Health Ping", ExpectedReach: ReachEngine},
+		{ID: "session.checkUpdate", Menu: "Help", MenuPath: []string{"Help", "Check for Updates…"}, Label: "Check for Updates…", ExpectedReach: ReachEngine},
 	}
 }

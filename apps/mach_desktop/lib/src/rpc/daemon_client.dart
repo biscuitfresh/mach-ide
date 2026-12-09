@@ -1017,6 +1017,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
     },
   ];
   bool _previewConflictResolved = false;
+  bool _previewCheckForUpdates = true;
   bool _previewFileStaged = false;
   bool _previewHunkRolledBack = false;
   String _previewBranch = 'main';
@@ -2635,6 +2636,25 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         final int cleared = _previewBookmarks.length;
         _previewBookmarks.clear();
         return <String, dynamic>{'cleared': cleared};
+      case 'doc.getText':
+        return <String, dynamic>{
+          'docId': _activePreviewDoc,
+          'path': _activePreviewDoc,
+          'revision': _revision,
+          'dirty': _dirty,
+          'text': _buffer,
+          'truncated': false,
+        };
+      case 'session.checkUpdate':
+        final String cur = (params['currentVersion'] as String?) ?? '1.2.1';
+        return <String, dynamic>{
+          'enabled': _previewCheckForUpdates,
+          'checked': false,
+          'currentVersion': cur,
+          'latestVersion': cur,
+          'updateAvailable': false,
+          'releaseUrl': 'https://github.com/biscuitfresh/mach-ide/releases',
+        };
       case 'code.signatureHelp':
         return <String, dynamic>{
           'signatures': <Map<String, dynamic>>[
@@ -2844,6 +2864,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'formatOnSave': _previewFormatOnSave,
           'autoSave': _previewAutoSave,
           'hotReloadOnSave': _previewHotReloadOnSave,
+          'checkForUpdates': _previewCheckForUpdates,
           'historyMaxDepth': _previewHistoryMaxDepth,
           'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,
@@ -3671,6 +3692,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         if (params['hotReloadOnSave'] is bool) {
           _previewHotReloadOnSave = params['hotReloadOnSave'] as bool;
         }
+        if (params['checkForUpdates'] is bool) {
+          _previewCheckForUpdates = params['checkForUpdates'] as bool;
+        }
         if (params['historyMaxDepth'] is num) {
           _previewHistoryMaxDepth = (params['historyMaxDepth'] as num).toInt();
         }
@@ -3694,6 +3718,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'formatOnSave': _previewFormatOnSave,
           'autoSave': _previewAutoSave,
           'hotReloadOnSave': _previewHotReloadOnSave,
+          'checkForUpdates': _previewCheckForUpdates,
           'historyMaxDepth': _previewHistoryMaxDepth,
           'viewportMaxLines': _previewViewportMaxLines,
           'vimMode': _previewVimEnabled,

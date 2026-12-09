@@ -22,6 +22,7 @@ import 'folder_picker_dialog.dart';
 import 'ide_navigation_dialogs.dart';
 import 'keymap_dialog.dart';
 import 'local_history_dialog.dart';
+import 'markdown_preview_pane.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
 import 'recent_files_dialog.dart';
@@ -32,6 +33,7 @@ import 'settings_dialog.dart';
 import 'side_by_side_diff_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
+import 'tools_profiler_panels.dart';
 import 'vcs_panel.dart';
 import 'welcome_screen.dart';
 
@@ -132,8 +134,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _gitSummary = 'Git: click GIT to inspect branch, changed files, and 3-way conflicts';
   final List<TerminalTabSession> _terminalTabs = <TerminalTabSession>[];
   int _activeTerminalIndex = 0;
+  int? _splitTerminalIndex;
   int _terminalTabSeq = 0;
   Timer? _terminalPollTimer;
+  final Set<String> _pinnedTabPaths = <String>{};
+  bool _markdownPreviewOpen = false;
+  String _markdownPreviewText = '';
+  Map<String, dynamic>? _lastHttpResponse;
+  String _updateAvailableVersion = '';
+  String _updateReleaseUrl = '';
 
   TerminalTabSession? get _activeTerminalTab {
     if (_terminalTabs.isEmpty) return null;
@@ -426,6 +435,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
     if (widget.client is UnixSocketEngineClient || widget.autoBootstrap) {
       Future<void>.microtask(_bootstrapFromDaemon);
+      Future<void>.microtask(_checkForUpdatesOnStartup);
     } else {
       Future<void>.microtask(() async {
         try {
@@ -758,6 +768,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   void _scheduleIdleAutoSave() {
+    if (_markdownPreviewOpen && _isMarkdownPath(_activeSnapshot.path)) {
+      unawaited(_refreshMarkdownPreview());
+    }
     _gitGutterDebounceTimer?.cancel();
     _gitGutterDebounceTimer = Timer(const Duration(milliseconds: 450), () {
       if (!mounted) return;
@@ -799,6 +812,156 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         <String, dynamic>{'skipFormat': skipFormat, 'reason': reason},
       );
     } catch (_) {}
+  }
+
+  bool _isMarkdownPath(String path) {
+    final String lower = path.toLowerCase();
+    return lower.endsWith('.md') || lower.endsWith('.markdown');
+  }
+
+  Future<void> _refreshMarkdownPreview() async {
+    final String docId = _activeSnapshot.docId;
+    if (docId.isEmpty) return;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'doc.getText',
+        <String, dynamic>{'docId': docId},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      setState(() {
+        _markdownPreviewText = (raw['text'] as String?) ?? '';
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMarkdownPreview() async {
+    final bool next = !_markdownPreviewOpen;
+    setState(() => _markdownPreviewOpen = next);
+    if (next) {
+      await _refreshMarkdownPreview();
+    }
+  }
+
+  Future<void> _checkForUpdatesOnStartup() async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'session.checkUpdate',
+        const <String, dynamic>{'currentVersion': kMachVersion},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      if (raw['updateAvailable'] == true) {
+        final String latest = (raw['latestVersion'] as String?) ?? '';
+        final String url = (raw['releaseUrl'] as String?) ?? '';
+        if (latest.isNotEmpty) {
+          setState(() {
+            _updateAvailableVersion = latest;
+            _updateReleaseUrl = url;
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _splitTerminalSession() async {
+    if (_terminalTabs.isEmpty) {
+      await _openNewTerminalTab();
+    }
+    final int leftIdx = _activeTerminalIndex;
+    await _openNewTerminalTab();
+    if (!mounted) return;
+    if (_terminalTabs.length >= 2) {
+      setState(() {
+        _activeTerminalIndex = leftIdx.clamp(0, _terminalTabs.length - 1);
+        _splitTerminalIndex = _terminalTabs.length - 1;
+      });
+    }
+  }
+
+  void _closeSplitTerminal() {
+    if (_splitTerminalIndex == null) return;
+    setState(() => _splitTerminalIndex = null);
+  }
+
+  void _togglePinTab(String docId) {
+    setState(() {
+      if (_pinnedTabPaths.contains(docId)) {
+        _pinnedTabPaths.remove(docId);
+      } else {
+        _pinnedTabPaths.add(docId);
+        // Move newly pinned tab right after existing pinned tabs.
+        final int idx = _openTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == docId);
+        if (idx > 0) {
+          final Map<String, dynamic> item = _openTabs.removeAt(idx);
+          int insertAt = 0;
+          while (insertAt < _openTabs.length &&
+              _pinnedTabPaths.contains((_openTabs[insertAt]['docId'] as String?) ?? '')) {
+            insertAt++;
+          }
+          _openTabs.insert(insertAt, item);
+        }
+      }
+    });
+  }
+
+  Future<void> _closeOtherTabs(String keepDocId) async {
+    final List<String> toClose = _openTabs
+        .map((Map<String, dynamic> t) => (t['docId'] as String?) ?? '')
+        .where((String id) =>
+            id.isNotEmpty && id != keepDocId && !_pinnedTabPaths.contains(id))
+        .toList(growable: false);
+    for (final String id in toClose) {
+      await _closeTab(id);
+    }
+  }
+
+  Future<void> _closeAllTabs() async {
+    final List<String> toClose = _openTabs
+        .map((Map<String, dynamic> t) => (t['docId'] as String?) ?? '')
+        .where((String id) => id.isNotEmpty && !_pinnedTabPaths.contains(id))
+        .toList(growable: false);
+    for (final String id in toClose) {
+      if (_openTabs.length <= 1) break;
+      await _closeTab(id);
+    }
+  }
+
+  Future<void> _closeUnmodifiedTabs() async {
+    final List<String> toClose = _openTabs
+        .where((Map<String, dynamic> t) {
+          final String id = (t['docId'] as String?) ?? '';
+          if (id.isEmpty || _pinnedTabPaths.contains(id)) return false;
+          final bool dirty = id == _activeSnapshot.docId
+              ? _activeSnapshot.dirty
+              : ((t['dirty'] as bool?) ?? false);
+          return !dirty;
+        })
+        .map((Map<String, dynamic> t) => (t['docId'] as String?) ?? '')
+        .toList(growable: false);
+    for (final String id in toClose) {
+      if (_openTabs.length <= 1) break;
+      await _closeTab(id);
+    }
+  }
+
+  void _revealFileInProjectTree(String absOrRelPath) {
+    if (absOrRelPath.isEmpty) return;
+    String rel = absOrRelPath;
+    final String root = _currentWorkspaceDir ?? '';
+    if (root.isNotEmpty && rel.startsWith('$root/')) {
+      rel = rel.substring(root.length + 1);
+    }
+    final List<String> parts = rel.split('/');
+    setState(() {
+      String acc = '';
+      for (int i = 0; i < parts.length - 1; i++) {
+        acc = acc.isEmpty ? parts[i] : '$acc/${parts[i]}';
+        _expandedDirs.add(acc);
+      }
+      _selectedTreePath = rel;
+    });
+    if (!_layout.showProject) {
+      unawaited(_updateLayout(_layout.copyWith(showProject: true)));
+    }
   }
 
   Future<void> _refreshGitGutterForActiveDoc() async {
@@ -5758,15 +5921,31 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       },
     );
 
-    final Widget editorBody = isSplit
+    final bool showMdPreview =
+        _markdownPreviewOpen && _isMarkdownPath(_activeSnapshot.path);
+    final Widget editorBody = showMdPreview
         ? Row(
             children: <Widget>[
               Expanded(child: primaryPane),
               Container(width: 1, color: tokens.borderSubtle),
-              Expanded(child: secondaryPane),
+              Expanded(
+                child: MachMarkdownPreviewPane(
+                  markdown: _markdownPreviewText,
+                  fileName: _activeSnapshot.path.split(RegExp(r'[/\\]')).last,
+                  onClose: () => setState(() => _markdownPreviewOpen = false),
+                ),
+              ),
             ],
           )
-        : primaryPane;
+        : (isSplit
+            ? Row(
+                children: <Widget>[
+                  Expanded(child: primaryPane),
+                  Container(width: 1, color: tokens.borderSubtle),
+                  Expanded(child: secondaryPane),
+                ],
+              )
+            : primaryPane);
 
     // Always keep editorBody inside the same LayoutBuilder/Stack slot so toggling
     // CompletionPopup or HoverTooltipCard NEVER remounts InteractiveCodeEditor or drops focus!
@@ -7002,6 +7181,43 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 6),
           ],
+          if (_isMarkdownPath(_activeSnapshot.path))
+            Tooltip(
+              message: _markdownPreviewOpen
+                  ? 'Hide Markdown Live Preview'
+                  : 'Open Side-by-Side Markdown Preview',
+              child: InkWell(
+                key: const Key('mach_markdown_preview_btn'),
+                onTap: () => unawaited(_toggleMarkdownPreview()),
+                borderRadius: BorderRadius.circular(3),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.article_outlined,
+                        size: 13,
+                        color: _markdownPreviewOpen
+                            ? tokens.accent
+                            : tokens.textSecondary,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        'Preview',
+                        style: TextStyle(
+                          color: _markdownPreviewOpen
+                              ? tokens.accent
+                              : tokens.textSecondary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           Tooltip(
             message: 'Recent Files (Ctrl+E)',
             child: InkWell(
@@ -7059,6 +7275,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     final MachTokens tokens = MachTokens.of(context);
     final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
+    final bool isPinned = _pinnedTabPaths.contains(docId);
     final String? action = await showMenu<String>(
       context: context,
       color: tokens.panelBg,
@@ -7068,20 +7285,85 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       ),
       items: <PopupMenuEntry<String>>[
         PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_pin'),
+          value: 'pin',
+          child: Text(
+            isPinned ? 'Unpin Tab' : 'Pin Tab',
+            style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_split'),
           value: 'openSide',
           child: Text('Open to the Side', style: TextStyle(color: tokens.accent, fontSize: 12)),
         ),
+        const PopupMenuDivider(height: 6),
         PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_close'),
           value: 'close',
           child: Text('Close Tab', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_close_others'),
+          value: 'closeOthers',
+          child: Text('Close Others', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_close_unmodified'),
+          value: 'closeUnmodified',
+          child: Text('Close Unmodified', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_close_all'),
+          value: 'closeAll',
+          child: Text('Close All', style: TextStyle(color: tokens.errorRed, fontSize: 12)),
+        ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_copy_rel'),
+          value: 'copyRel',
+          child: Text('Copy Relative Path', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_copy_abs'),
+          value: 'copyAbs',
+          child: Text('Copy Absolute Path', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mach_tab_menu_reveal'),
+          value: 'reveal',
+          child: Text('Reveal in Project Tree', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
         ),
       ],
     );
     if (!mounted || action == null) return;
-    if (action == 'openSide') {
-      await _openFileToSide(path.isNotEmpty ? path : docId);
-    } else if (action == 'close') {
-      await _closeTab(docId);
+    switch (action) {
+      case 'pin':
+        _togglePinTab(docId);
+      case 'openSide':
+        await _openFileToSide(path.isNotEmpty ? path : docId);
+      case 'close':
+        await _closeTab(docId);
+      case 'closeOthers':
+        await _closeOtherTabs(docId);
+      case 'closeUnmodified':
+        await _closeUnmodifiedTabs();
+      case 'closeAll':
+        await _closeAllTabs();
+      case 'copyRel':
+        String rel = path.isNotEmpty ? path : docId;
+        final String root = _currentWorkspaceDir ?? '';
+        if (root.isNotEmpty && rel.startsWith('$root/')) {
+          rel = rel.substring(root.length + 1);
+        }
+        await Clipboard.setData(ClipboardData(text: rel));
+        if (mounted) setState(() => _statusMessage = 'Copied relative path: $rel');
+      case 'copyAbs':
+        final String abs = path.isNotEmpty ? path : docId;
+        await Clipboard.setData(ClipboardData(text: abs));
+        if (mounted) setState(() => _statusMessage = 'Copied path: $abs');
+      case 'reveal':
+        _revealFileInProjectTree(path.isNotEmpty ? path : docId);
     }
   }
 
@@ -7107,6 +7389,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 final String docId = (tab['docId'] as String?) ?? '';
                 final String path = (tab['path'] as String?) ?? docId;
                 final bool active = docId == _activeSnapshot.docId;
+                final bool pinned = _pinnedTabPaths.contains(docId);
                 final bool dirty = active ? _activeSnapshot.dirty : ((tab['dirty'] as bool?) ?? false);
                 final String label = _openTabs.length == 1
                     ? path
@@ -7114,6 +7397,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 final String displayLabel = dirty ? '$label ●' : label;
 
                 final Widget tabChip = InkWell(
+                  key: Key('mach_editor_tab_$docId'),
                   onTap: () => _switchToTab(docId),
                   borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
                   child: Container(
@@ -7128,6 +7412,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
+                        if (pinned) ...<Widget>[
+                          Icon(
+                            Icons.push_pin,
+                            key: Key('mach_pinned_tab_icon_$docId'),
+                            size: 11,
+                            color: tokens.accent,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 240),
                           child: Text(
@@ -9552,9 +9845,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         final Map<String, dynamic> resp =
             raw['response'] as Map<String, dynamic>? ?? const <String, dynamic>{};
         setState(() {
+          _lastHttpResponse = resp;
           _dbTables = const <Map<String, dynamic>>[];
           _toolsSummary =
-              'HTTP ${resp['status'] ?? ''} (${resp['durationMs'] ?? 0} ms) · ${resp['body'] ?? ''}';
+              'HTTP ${resp['status'] ?? resp['statusCode'] ?? ''} (${resp['durationMs'] ?? 0} ms) · ${resp['body'] ?? ''}';
         });
       }
     } catch (err) {
@@ -9575,6 +9869,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       if (raw is Map<String, dynamic>) {
         final List<dynamic> tables = raw['tables'] as List<dynamic>? ?? const <dynamic>[];
         setState(() {
+          _lastHttpResponse = null;
           _dbTables = tables.whereType<Map<String, dynamic>>().toList(growable: false);
           _toolsSummary =
               'DB Schema (${raw['driver'] ?? 'sql'}): ${_dbTables.length} table(s) in ${raw['source'] ?? ''}';
@@ -10087,126 +10382,23 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
   Widget _buildBottomRunBody(MachTokens tokens) {
     if (_bottomTab == 'profiler') {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            _profilerSummary,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: _flameFrames.isNotEmpty
-                ? ListView.builder(
-                    itemCount: _flameFrames.length,
-                    itemBuilder: (BuildContext ctx, int idx) {
-                      final Map<String, dynamic> f = _flameFrames[idx];
-                      final double pct = ((f['totalPct'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 100.0);
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 1.5),
-                        child: Row(
-                          children: <Widget>[
-                            SizedBox(
-                              width: 90,
-                              child: Container(
-                                height: 10,
-                                alignment: Alignment.centerLeft,
-                                color: tokens.canvasBg,
-                                child: FractionallySizedBox(
-                                  widthFactor: pct / 100.0,
-                                  child: Container(color: tokens.accent),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '${pct.toStringAsFixed(1)}%  ${f['name'] ?? ''} (${f['totalValue'] ?? ''})',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontFamily: kMachCodeFontFamily,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  )
-                : (_timelineFrames.isNotEmpty
-                    ? ListView.builder(
-                        itemCount: _timelineFrames.length,
-                        itemBuilder: (BuildContext ctx, int idx) {
-                          final Map<String, dynamic> f = _timelineFrames[idx];
-                          final bool jank = (f['jank'] as bool?) ?? false;
-                          return Text(
-                            'Frame #${f['frameNumber']}: ${f['totalMs']} ms '
-                            '(build ${f['buildMs']} ms · raster ${f['rasterMs']} ms)${jank ? ' [JANK]' : ''}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: jank ? tokens.errorRed : tokens.textPrimary,
-                              fontFamily: kMachCodeFontFamily,
-                              fontSize: 11,
-                            ),
-                          );
-                        },
-                      )
-                    : Text(
-                        'Click flame, coverage, or timeline icons above to inspect live profiles.',
-                        style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-                      )),
-          ),
-        ],
+      return MachProfilerPanel(
+        summary: _profilerSummary,
+        flameFrames: _flameFrames,
+        timelineFrames: _timelineFrames,
+        onJumpToLocation: (String path, int line) {
+          _recordNavLocation();
+          unawaited(_jumpToProblem(<String, dynamic>{'path': path, 'line': line, 'col': 1}));
+        },
       );
     }
     if (_bottomTab == 'tools') {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            _toolsSummary,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: tokens.textPrimary, fontFamily: kMachCodeFontFamily, fontSize: 11.5),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: _dbTables.isEmpty
-                ? Text(
-                    'Click HTTP or DB icon above to execute .http requests or browse table schemas.',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-                  )
-                : ListView.builder(
-                    itemCount: _dbTables.length,
-                    itemBuilder: (BuildContext ctx, int idx) {
-                      final Map<String, dynamic> tbl = _dbTables[idx];
-                      final List<dynamic> cols =
-                          tbl['columns'] as List<dynamic>? ?? const <dynamic>[];
-                      final String colStr = cols
-                          .whereType<Map<String, dynamic>>()
-                          .map((Map<String, dynamic> c) =>
-                              '${c['name']}:${c['type']}${c['primaryKey'] == true ? ' PK' : ''}')
-                          .join(', ');
-                      return Text(
-                        'TABLE ${tbl['name']} ($colStr)',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontFamily: kMachCodeFontFamily,
-                          fontSize: 11,
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
+      return MachToolsPanel(
+        summary: _toolsSummary,
+        httpResponse: _lastHttpResponse,
+        dbTables: _dbTables,
+        onRunHttp: () => unawaited(_runSampleHTTPRequest()),
+        onInspectDb: () => unawaited(_inspectDBSchema()),
       );
     }
     if (_bottomTab == 'git') {
@@ -10264,9 +10456,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       return MachTerminalPanel(
         tabs: _terminalTabs,
         activeIndex: _activeTerminalIndex,
+        splitIndex: _splitTerminalIndex,
         onSelectTab: _selectTerminalTab,
         onNewTab: () => unawaited(_openNewTerminalTab()),
         onCloseTab: (int i) => unawaited(_closeTerminalTab(i)),
+        onSplitTerminal: () => unawaited(_splitTerminalSession()),
+        onCloseSplitTerminal: _closeSplitTerminal,
         onSubmitCommand: _submitTerminalCommand,
         onOpenStackLink: _openTerminalStackLink,
         onClear: _clearTerminalScreen,
@@ -11167,6 +11362,41 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       style: TextStyle(color: tokens.textSecondary, fontSize: 11),
                     ),
                   ),
+                  if (_updateAvailableVersion.isNotEmpty) ...<Widget>[
+                    const SizedBox(width: 10),
+                    Tooltip(
+                      message: 'New Mach IDE release available: $_updateReleaseUrl (click to copy URL)',
+                      child: InkWell(
+                        key: const Key('mach_update_available_pill'),
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () async {
+                          final String url = _updateReleaseUrl.isNotEmpty
+                              ? _updateReleaseUrl
+                              : 'https://github.com/biscuitfresh/mach-ide/releases';
+                          await Clipboard.setData(ClipboardData(text: url));
+                          if (mounted) {
+                            setState(() => _statusMessage = 'Copied release URL: $url');
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: tokens.accent.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: tokens.accent),
+                          ),
+                          child: Text(
+                            'Update v$_updateAvailableVersion',
+                            style: TextStyle(
+                              color: tokens.accent,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
