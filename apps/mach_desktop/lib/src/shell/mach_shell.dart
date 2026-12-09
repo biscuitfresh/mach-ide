@@ -24,6 +24,7 @@ import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
 import 'right_inspector_dock.dart';
 import 'run_configs_dialog.dart';
+import 'run_output_panel.dart';
 import 'settings_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
@@ -146,6 +147,22 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   late final ValueNotifier<EditorDisplaySnapshotDto> _snapshotNotifier;
   EditorDisplaySnapshotDto get _activeSnapshot => _snapshotNotifier.value;
   set _activeSnapshot(EditorDisplaySnapshotDto value) => _snapshotNotifier.value = value;
+
+  // Tier 1 Pillar 1: Live external file watcher sync & dirty-buffer conflict tracking.
+  Timer? _workspaceWatchTimer;
+  int _workspaceWatchVersion = 0;
+  bool _workspaceWatchInFlight = false;
+  final Set<String> _diskConflictDocIds = <String>{};
+
+  // Tier 1 Pillar 2: Independent split editor pane state (different files side-by-side).
+  late final ValueNotifier<EditorDisplaySnapshotDto?> _secondarySnapshotNotifier;
+  final List<Map<String, dynamic>> _secondaryTabs = <Map<String, dynamic>>[];
+  int _focusedEditorPane = 0; // 0 = primary, 1 = secondary
+
+  // Tier 1 Pillar 3: Live streaming Run / Gradle output + interactive Test Results Tree.
+  StreamRunState? _activeStreamRun;
+  Timer? _streamRunPollTimer;
+  bool _streamRunPollInFlight = false;
   bool _softWrapEnabled = false;
   bool _autoSaveEnabled = true;
   Timer? _autoSaveTimer;
@@ -355,8 +372,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _snapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto>(widget.initialSnapshot);
+    _secondarySnapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto?>(null);
     _activeWorkspaceDir = widget.workspaceDir;
     _ensureTabForSnapshot(_activeSnapshot);
+    if (widget.client.supportsLiveFileWatch) {
+      _startWorkspaceWatchTimer();
+    }
     final bool useSplash = widget.showStartupSplash ?? (widget.client is UnixSocketEngineClient);
     if (useSplash) {
       _splashMounted = true;
@@ -442,6 +463,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _treeHoverExpandTimer?.cancel();
     _logPollTimer?.cancel();
     _terminalPollTimer?.cancel();
+    _workspaceWatchTimer?.cancel();
+    _streamRunPollTimer?.cancel();
     for (final TerminalTabSession tab in _terminalTabs) {
       tab.dispose();
     }
@@ -452,6 +475,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _projectTreeFocusNode.dispose();
     _projectTreeScrollController.dispose();
     _snapshotNotifier.dispose();
+    _secondarySnapshotNotifier.dispose();
     super.dispose();
   }
 
@@ -465,9 +489,233 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         prev.dirty != next.dirty ||
         !_openTabs.any((Map<String, dynamic> t) => t['docId'] == next.docId);
     _snapshotNotifier.value = next;
+    final EditorDisplaySnapshotDto? sec = _secondarySnapshotNotifier.value;
+    if (sec != null && sec.docId == next.docId) {
+      _secondarySnapshotNotifier.value = next;
+    }
     if (chromeChanged && mounted) {
       setState(() => _ensureTabForSnapshot(next));
     }
+  }
+
+  void _applySecondarySnapshotFast(EditorDisplaySnapshotDto next) {
+    final EditorDisplaySnapshotDto? prev = _secondarySnapshotNotifier.value;
+    final bool chromeChanged = prev == null ||
+        prev.docId != next.docId ||
+        prev.path != next.path ||
+        prev.dirty != next.dirty ||
+        !_secondaryTabs.any((Map<String, dynamic> t) => t['docId'] == next.docId);
+    _secondarySnapshotNotifier.value = next;
+    if (_activeSnapshot.docId == next.docId) {
+      _snapshotNotifier.value = next;
+    }
+    if (chromeChanged && mounted) {
+      setState(() => _ensureSecondaryTabForSnapshot(next));
+    }
+  }
+
+  void _ensureSecondaryTabForSnapshot(EditorDisplaySnapshotDto snap) {
+    if (snap.docId.isEmpty) return;
+    final int idx = _secondaryTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == snap.docId);
+    final String label = snap.path.isNotEmpty ? snap.path.split('/').last : snap.docId;
+    final Map<String, dynamic> entry = <String, dynamic>{
+      'docId': snap.docId,
+      'path': snap.path,
+      'label': label,
+      'dirty': snap.dirty,
+    };
+    if (idx >= 0) {
+      _secondaryTabs[idx] = entry;
+    } else {
+      _secondaryTabs.add(entry);
+    }
+  }
+
+  void _startWorkspaceWatchTimer() {
+    _workspaceWatchTimer?.cancel();
+    _workspaceWatchTimer = Timer.periodic(
+      const Duration(milliseconds: 600),
+      (_) => unawaited(_pollWorkspaceChanges()),
+    );
+  }
+
+  Future<void> _pollWorkspaceChanges() async {
+    if (!mounted || _workspaceWatchInFlight || !widget.client.supportsLiveFileWatch) {
+      return;
+    }
+    _workspaceWatchInFlight = true;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'workspace.pollChanges',
+        <String, dynamic>{'since': _workspaceWatchVersion},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final int nextVersion = (raw['version'] as num?)?.toInt() ?? _workspaceWatchVersion;
+      if (nextVersion > _workspaceWatchVersion) {
+        _workspaceWatchVersion = nextVersion;
+      }
+      if (raw['hasChanges'] != true) return;
+
+      final bool treeChanged = raw['treeChanged'] == true;
+      final bool gitChanged = raw['gitChanged'] == true;
+      final List<String> reloadedDocs = (raw['reloadedDocs'] as List<dynamic>? ?? const <dynamic>[])
+          .whereType<String>()
+          .toList(growable: false);
+      final List<String> conflictDocs = (raw['conflictDocs'] as List<dynamic>? ?? const <dynamic>[])
+          .whereType<String>()
+          .toList(growable: false);
+
+      if (reloadedDocs.isNotEmpty || conflictDocs.isNotEmpty) {
+        setState(() {
+          for (final String id in reloadedDocs) {
+            _diskConflictDocIds.remove(id);
+          }
+          _diskConflictDocIds.addAll(conflictDocs);
+        });
+      }
+
+      for (final String docId in reloadedDocs) {
+        if (docId == _activeSnapshot.docId) {
+          await _refreshActiveSnapshot();
+        }
+        final EditorDisplaySnapshotDto? sec = _secondarySnapshotNotifier.value;
+        if (sec != null && sec.docId == docId) {
+          final dynamic secRaw = await widget.client.dispatchCommand(
+            'editor.displaySnapshot',
+            <String, dynamic>{'docId': docId, 'startLine': sec.startLine, 'maxLines': 120},
+          );
+          if (mounted && secRaw is Map<String, dynamic>) {
+            _applySecondarySnapshotFast(EditorDisplaySnapshotDto.fromJson(secRaw));
+          }
+        }
+      }
+
+      if (treeChanged) {
+        unawaited(_refreshWorkspaceTree());
+      }
+      if (gitChanged) {
+        unawaited(_refreshGitBranchHeader());
+        unawaited(_refreshGitGutterForActiveDoc());
+      }
+    } catch (_) {
+      // Transient watcher poll errors should never disrupt editing.
+    } finally {
+      _workspaceWatchInFlight = false;
+    }
+  }
+
+  Future<void> _reloadConflictedDoc(String docId) async {
+    try {
+      await widget.client.dispatchCommand('doc.reload', <String, dynamic>{'docId': docId});
+      if (!mounted) return;
+      setState(() {
+        _diskConflictDocIds.remove(docId);
+        _statusMessage = 'Reloaded $docId from disk';
+      });
+      if (_activeSnapshot.docId == docId) {
+        await _refreshActiveSnapshot();
+      }
+      final EditorDisplaySnapshotDto? sec = _secondarySnapshotNotifier.value;
+      if (sec != null && sec.docId == docId) {
+        final dynamic secRaw = await widget.client.dispatchCommand(
+          'editor.displaySnapshot',
+          <String, dynamic>{'docId': docId, 'startLine': sec.startLine, 'maxLines': 120},
+        );
+        if (mounted && secRaw is Map<String, dynamic>) {
+          _applySecondarySnapshotFast(EditorDisplaySnapshotDto.fromJson(secRaw));
+        }
+      }
+      unawaited(_refreshGitGutterForActiveDoc());
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'doc.reload failed: $err');
+      }
+    }
+  }
+
+  Widget? _buildDiskConflictBanner(MachTokens tokens) {
+    final EditorDisplaySnapshotDto focusedSnap =
+        (_layout.editorSplitMode == 'vertical' &&
+                _focusedEditorPane == 1 &&
+                _secondarySnapshotNotifier.value != null)
+            ? _secondarySnapshotNotifier.value!
+            : _activeSnapshot;
+    if (!_diskConflictDocIds.contains(focusedSnap.docId)) {
+      return null;
+    }
+    final String fileName = focusedSnap.path.isNotEmpty
+        ? focusedSnap.path.split('/').last
+        : focusedSnap.docId;
+    return Container(
+      key: const Key('mach_disk_conflict_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: tokens.headerBg,
+        border: Border(bottom: BorderSide(color: tokens.errorRed)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.sync_problem_outlined, size: 15, color: tokens.errorRed),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '"$fileName" changed on disk while you have unsaved edits.',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            key: const Key('mach_conflict_reload_btn'),
+            onTap: () => unawaited(_reloadConflictedDoc(focusedSnap.docId)),
+            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                border: Border.all(color: tokens.accent),
+              ),
+              child: Text(
+                'Reload from Disk',
+                style: TextStyle(
+                  color: tokens.accent,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            key: const Key('mach_conflict_keep_btn'),
+            onTap: () => setState(() => _diskConflictDocIds.remove(focusedSnap.docId)),
+            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: tokens.panelBg,
+                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                border: Border.all(color: tokens.borderSubtle),
+              ),
+              child: Text(
+                'Keep My Edits',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _scheduleIdleAutoSave() {
@@ -924,6 +1172,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       }
     } finally {
       _bootstrapFinished = true;
+      if (widget.client.supportsLiveFileWatch) {
+        _startWorkspaceWatchTimer();
+      }
       _tryDismissStartupSplash();
     }
   }
@@ -3000,8 +3251,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openWorkspaceFile(String path, {bool persistTabs = true}) async {
-    if (path != _activeSnapshot.path) {
+  Future<void> _openWorkspaceFile(
+    String path, {
+    bool persistTabs = true,
+    int? targetPane,
+  }) async {
+    final int pane = targetPane ?? (_layout.editorSplitMode == 'vertical' ? _focusedEditorPane : 0);
+    if (pane == 0 && path != _activeSnapshot.path) {
       _recordNavLocation();
       if (_autoSaveEnabled && _activeSnapshot.dirty && persistTabs) {
         await _autoSaveActiveDoc(skipFormat: true, reason: 'autosave');
@@ -3028,15 +3284,29 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       );
       if (snapRaw is Map<String, dynamic> && mounted) {
         final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
-        setState(() {
-          _activeSnapshot = snap;
-          _ensureTabForSnapshot(snap);
-          _statusMessage = 'Opened $path';
-        });
-        if (persistTabs) {
-          unawaited(_persistWorkspaceTabs());
+        if (pane == 1) {
+          if (_layout.editorSplitMode != 'vertical') {
+            await _updateLayout(_layout.copyWith(editorSplitMode: 'vertical'));
+          }
+          if (!mounted) return;
+          setState(() {
+            _focusedEditorPane = 1;
+            _secondarySnapshotNotifier.value = snap;
+            _ensureSecondaryTabForSnapshot(snap);
+            _statusMessage = 'Opened $path in split pane';
+          });
+        } else {
+          setState(() {
+            _focusedEditorPane = 0;
+            _activeSnapshot = snap;
+            _ensureTabForSnapshot(snap);
+            _statusMessage = 'Opened $path';
+          });
+          if (persistTabs) {
+            unawaited(_persistWorkspaceTabs());
+          }
+          unawaited(_refreshGitGutterForActiveDoc());
         }
-        unawaited(_refreshGitGutterForActiveDoc());
       }
     } catch (err) {
       if (mounted) {
@@ -3045,6 +3315,92 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  Future<void> _openFileToSide(String pathOrDocId) async {
+    if (pathOrDocId.isEmpty) return;
+    await _openWorkspaceFile(pathOrDocId, persistTabs: false, targetPane: 1);
+  }
+
+  Future<void> _switchSecondaryTab(String docId) async {
+    if (docId.isEmpty) return;
+    setState(() => _focusedEditorPane = 1);
+    if (_secondarySnapshotNotifier.value?.docId == docId) return;
+    try {
+      final dynamic snapRaw = await widget.client.dispatchCommand(
+        'editor.displaySnapshot',
+        <String, dynamic>{'docId': docId, 'startLine': 0, 'maxLines': 120},
+      );
+      if (snapRaw is Map<String, dynamic> && mounted) {
+        final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
+        setState(() {
+          _secondarySnapshotNotifier.value = snap;
+          _ensureSecondaryTabForSnapshot(snap);
+          _statusMessage = 'Split pane switched to ${snap.path}';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Switch split tab failed: $err');
+      }
+    }
+  }
+
+  Future<void> _closeSecondaryTab(String docId) async {
+    final int idx = _secondaryTabs.indexWhere((Map<String, dynamic> t) => t['docId'] == docId);
+    if (idx < 0) return;
+    setState(() {
+      _secondaryTabs.removeAt(idx);
+    });
+    if (_secondaryTabs.isEmpty) {
+      setState(() {
+        _secondarySnapshotNotifier.value = null;
+        _focusedEditorPane = 0;
+      });
+      await _updateLayout(_layout.copyWith(editorSplitMode: 'single'));
+      return;
+    }
+    if (_secondarySnapshotNotifier.value?.docId == docId) {
+      final int nextIdx = (idx - 1).clamp(0, _secondaryTabs.length - 1);
+      final String nextId = (_secondaryTabs[nextIdx]['docId'] as String?) ?? '';
+      if (nextId.isNotEmpty) {
+        await _switchSecondaryTab(nextId);
+      }
+    }
+  }
+
+  Future<void> _toggleVerticalSplit() async {
+    final String nextMode =
+        _layout.editorSplitMode == 'vertical' ? 'single' : 'vertical';
+    if (nextMode == 'vertical') {
+      if (_secondarySnapshotNotifier.value == null) {
+        // Seed pane 2 with another open tab if available, otherwise mirror current doc.
+        final Map<String, dynamic>? otherTab = _openTabs.cast<Map<String, dynamic>?>().firstWhere(
+              (Map<String, dynamic>? t) =>
+                  t != null && (t['docId'] as String?) != _activeSnapshot.docId,
+              orElse: () => null,
+            );
+        if (otherTab != null) {
+          final String otherId = (otherTab['docId'] as String?) ?? '';
+          final dynamic raw = await widget.client.dispatchCommand(
+            'editor.displaySnapshot',
+            <String, dynamic>{'docId': otherId, 'startLine': 0, 'maxLines': 120},
+          );
+          if (mounted && raw is Map<String, dynamic>) {
+            final EditorDisplaySnapshotDto secSnap = EditorDisplaySnapshotDto.fromJson(raw);
+            _secondarySnapshotNotifier.value = secSnap;
+            _ensureSecondaryTabForSnapshot(secSnap);
+          }
+        }
+        if (_secondarySnapshotNotifier.value == null) {
+          _secondarySnapshotNotifier.value = _activeSnapshot;
+          _ensureSecondaryTabForSnapshot(_activeSnapshot);
+        }
+      }
+    } else {
+      _focusedEditorPane = 0;
+    }
+    await _updateLayout(_layout.copyWith(editorSplitMode: nextMode));
   }
 
   Future<void> _updateLayout(DockLayoutDto next, {bool persist = true}) async {
@@ -3488,6 +3844,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             value: 'open',
             child: Text('Open $name', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
           ),
+        if (!isDir)
+          PopupMenuItem<String>(
+            value: 'openSide',
+            child: Text('Open to the Side', style: TextStyle(color: tokens.accent, fontSize: 12)),
+          ),
         if (!isDir && _isRunnableSidebarFile(name))
           PopupMenuItem<String>(
             value: 'run',
@@ -3542,6 +3903,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     switch (action) {
       case 'open':
         await _openWorkspaceFile(fullPath);
+      case 'openSide':
+        await _openFileToSide(fullPath);
       case 'run':
         await _runProjectSidebarFile(fullPath, name);
       case 'newFile':
@@ -3715,9 +4078,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         }
         return;
       case 'window.splitEditorVertical':
-        final String nextMode =
-            _layout.editorSplitMode == 'vertical' ? 'single' : 'vertical';
-        await _updateLayout(_layout.copyWith(editorSplitMode: nextMode));
+        await _toggleVerticalSplit();
         return;
       case 'window.openKeymap':
         await _openKeymapDialog();
@@ -4123,6 +4484,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                       onReplaceAll: () => _replaceInDoc(replaceAll: true),
                                       onClose: _closeFindBar,
                                     ),
+                                  if (_buildDiskConflictBanner(tokens) case final Widget conflictBanner)
+                                    conflictBanner,
                                   Expanded(
                                     child: _buildEditorArea(tokens),
                                   ),
@@ -4555,23 +4918,138 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildSecondaryTabStrip(MachTokens tokens) {
+    final EditorDisplaySnapshotDto? secSnap = _secondarySnapshotNotifier.value;
+    final String activeSecId = secSnap?.docId ?? '';
+    return Container(
+      key: const Key('mach_secondary_tab_strip'),
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: tokens.headerBg,
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _secondaryTabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (BuildContext ctx, int idx) {
+                final Map<String, dynamic> tab = _secondaryTabs[idx];
+                final String docId = (tab['docId'] as String?) ?? '';
+                final String path = (tab['path'] as String?) ?? docId;
+                final bool active = docId == activeSecId;
+                final bool dirty =
+                    active ? (secSnap?.dirty ?? false) : ((tab['dirty'] as bool?) ?? false);
+                final String label = (tab['label'] as String?) ?? path.split('/').last;
+                final String displayLabel = dirty ? '$label ●' : label;
+                return Center(
+                  child: InkWell(
+                    key: Key('mach_secondary_tab_$docId'),
+                    onTap: () => unawaited(_switchSecondaryTab(docId)),
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(8, 3, 4, 3),
+                      decoration: BoxDecoration(
+                        color: active ? tokens.panelBg : tokens.headerBg,
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                        border: Border.all(
+                          color: active && _focusedEditorPane == 1
+                              ? tokens.accent
+                              : tokens.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 180),
+                            child: Text(
+                              displayLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: active ? tokens.textPrimary : tokens.textSecondary,
+                                fontSize: 11,
+                                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            key: Key('mach_close_secondary_tab_$docId'),
+                            onTap: () => unawaited(_closeSecondaryTab(docId)),
+                            borderRadius: BorderRadius.circular(3),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(Icons.close, size: 11, color: tokens.textSecondary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Tooltip(
+            message: 'Close Split Pane',
+            child: InkWell(
+              key: const Key('mach_close_split_pane_btn'),
+              onTap: () => unawaited(_toggleVerticalSplit()),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.close_fullscreen, size: 13, color: tokens.textSecondary),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildEditorArea(MachTokens tokens) {
     if (_openTabs.isEmpty) {
       return _buildEmptyEditorCanvas(tokens);
     }
-    Widget buildPane(String paneKey) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(tokens.cornerRadius),
-          child: ValueListenableBuilder<EditorDisplaySnapshotDto>(
-            valueListenable: _snapshotNotifier,
-            builder: (BuildContext _, EditorDisplaySnapshotDto snap, Widget? _) {
-              return InteractiveCodeEditor(
+    final bool isSplit = _layout.editorSplitMode == 'vertical';
+
+    Widget buildEditorCanvas({
+      required String paneKey,
+      required int paneIndex,
+      required EditorDisplaySnapshotDto snap,
+      required ValueChanged<EditorDisplaySnapshotDto> onSnapUpdated,
+    }) {
+      final bool paneFocused = !isSplit || _focusedEditorPane == paneIndex;
+      return Listener(
+        onPointerDown: (_) {
+          if (isSplit && _focusedEditorPane != paneIndex && mounted) {
+            setState(() => _focusedEditorPane = paneIndex);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Container(
+            decoration: isSplit
+                ? BoxDecoration(
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                    border: Border.all(
+                      color: paneFocused ? tokens.accent : tokens.borderSubtle,
+                      width: 1,
+                    ),
+                  )
+                : null,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(tokens.cornerRadius),
+              child: InteractiveCodeEditor(
                 key: ValueKey<String>(paneKey),
                 client: widget.client,
                 snapshot: snap,
-                onSnapshotUpdated: _applySnapshotFast,
+                onSnapshotUpdated: onSnapUpdated,
                 onStatusMessage: (String msg) {
                   setState(() => _statusMessage = msg);
                 },
@@ -4588,30 +5066,62 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 onGoToLine: _openGoToLineDialog,
                 onFileStructure: _openFileStructureDialog,
                 onContextMenu: _showEditorContextMenu,
-                completionOpen: _completionOpen,
+                completionOpen: _completionOpen && paneIndex == _focusedEditorPane,
                 onCompletionMove: _moveCompletionSelection,
                 onCompletionAccept: _acceptCompletion,
                 onDismissOverlays: _dismissEditorOverlays,
                 keymapPreset: _keymapProfile?.preset ?? 'intellij',
                 fontSize: _editorFontSize,
                 tabSize: _tabSize,
-                gitLineChanges: _gitLineChanges,
-              );
-            },
+                gitLineChanges: paneIndex == 0 ? _gitLineChanges : const <int, String>{},
+              ),
+            ),
           ),
         ),
       );
     }
 
-    final Widget editorBody = _layout.editorSplitMode == 'vertical'
+    final Widget primaryPane = ValueListenableBuilder<EditorDisplaySnapshotDto>(
+      valueListenable: _snapshotNotifier,
+      builder: (BuildContext _, EditorDisplaySnapshotDto snap, Widget? _) {
+        return buildEditorCanvas(
+          paneKey: 'editor-primary',
+          paneIndex: 0,
+          snap: snap,
+          onSnapUpdated: _applySnapshotFast,
+        );
+      },
+    );
+
+    final Widget secondaryPane = ValueListenableBuilder<EditorDisplaySnapshotDto?>(
+      valueListenable: _secondarySnapshotNotifier,
+      builder: (BuildContext _, EditorDisplaySnapshotDto? secSnap, Widget? _) {
+        final EditorDisplaySnapshotDto effectiveSnap = secSnap ?? _activeSnapshot;
+        return Column(
+          children: <Widget>[
+            _buildSecondaryTabStrip(tokens),
+            Expanded(
+              child: buildEditorCanvas(
+                paneKey: 'editor-secondary',
+                paneIndex: 1,
+                snap: effectiveSnap,
+                onSnapUpdated: _applySecondarySnapshotFast,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    final Widget editorBody = isSplit
         ? Row(
             children: <Widget>[
-              Expanded(child: buildPane('editor-primary')),
+              Expanded(child: primaryPane),
               Container(width: 1, color: tokens.borderSubtle),
-              Expanded(child: buildPane('editor-secondary')),
+              Expanded(child: secondaryPane),
             ],
           )
-        : buildPane('editor-primary');
+        : primaryPane;
 
     // Always keep editorBody inside the same LayoutBuilder/Stack slot so toggling
     // CompletionPopup or HoverTooltipCard NEVER remounts InteractiveCodeEditor or drops focus!
@@ -5769,6 +6279,36 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _showTabContextMenu(Offset globalPos, String docId, String path) async {
+    final MachTokens tokens = MachTokens.of(context);
+    final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final String? action = await showMenu<String>(
+      context: context,
+      color: tokens.panelBg,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          value: 'openSide',
+          child: Text('Open to the Side', style: TextStyle(color: tokens.accent, fontSize: 12)),
+        ),
+        PopupMenuItem<String>(
+          value: 'close',
+          child: Text('Close Tab', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (action == 'openSide') {
+      await _openFileToSide(path.isNotEmpty ? path : docId);
+    } else if (action == 'close') {
+      await _closeTab(docId);
+    }
+  }
+
   Widget _buildEditorTabs(MachTokens tokens) {
     final ButtonStyle compactTabAction = IconButton.styleFrom(
       minimumSize: const Size(24, 24),
@@ -5851,6 +6391,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   onPointerDown: (PointerDownEvent ev) {
                     if (ev.buttons == kMiddleMouseButton && _openTabs.length > 1) {
                       _closeTab(docId);
+                    } else if (ev.buttons == kSecondaryMouseButton) {
+                      unawaited(_showTabContextMenu(ev.position, docId, path));
                     }
                   },
                   child: DragTarget<int>(
@@ -5984,6 +6526,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     if (!_layout.showBottom) {
       await _updateLayout(_layout.copyWith(showBottom: true));
     }
+    if (widget.client.supportsStreamingRun) {
+      await _startStreamingRun(<String, dynamic>{
+        'kind': isMain ? 'go.main' : 'go.test',
+        'target': isMain ? 'main' : '',
+        'package': '.',
+        if (workDir.isNotEmpty) 'dir': workDir,
+      });
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      return;
+    }
     setState(() {
       _bottomTab = 'run';
       _statusMessage = 'Running $fileName…';
@@ -6097,6 +6649,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       if (!_layout.showBottom) {
         await _updateLayout(_layout.copyWith(showBottom: true));
       }
+      if (widget.client.supportsStreamingRun) {
+        await _startStreamingRun(<String, dynamic>{
+          'kind': javaKind == 'test' ? 'java.test' : 'java.main',
+          'dir': workDir,
+          'path': _activeSnapshot.path,
+          'target': targetName,
+        });
+        await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+        return;
+      }
       setState(() {
         _bottomTab = 'run';
         _statusMessage = 'Running Java $javaKind "$targetName"…';
@@ -6161,6 +6723,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     };
     if (!_layout.showBottom) {
       await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (widget.client.supportsStreamingRun) {
+      await _startStreamingRun(<String, dynamic>{
+        'kind': kind,
+        'target': targetName,
+        'package': '.',
+        if (workDir != null && workDir.isNotEmpty) 'dir': workDir,
+      });
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      return;
     }
     setState(() {
       _bottomTab = 'run';
@@ -6234,8 +6806,36 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
     final String cfgId = (activeCfg['id'] as String?) ?? '';
     final String cfgName = (activeCfg['name'] as String?) ?? _selectedRunConfig;
+    final String cfgKind = ((activeCfg['kind'] as String?) ?? '').toLowerCase();
+    final String cfgDir = (activeCfg['workingDir'] as String?) ?? (_currentWorkspaceDir ?? '');
+    final String cfgTarget = (activeCfg['target'] as String?) ?? '';
+    final List<String> cfgArgs = (activeCfg['args'] as List<dynamic>? ?? const <dynamic>[])
+        .whereType<String>()
+        .toList(growable: false);
     if (!_layout.showBottom) {
       await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (widget.client.supportsStreamingRun &&
+        (cfgKind == 'go.test' ||
+            cfgKind == 'go.binary' ||
+            cfgKind == 'java.app' ||
+            cfgKind == 'java.test' ||
+            cfgKind == 'java.gradle')) {
+      final String streamKind = cfgKind == 'go.binary'
+          ? 'go.main'
+          : (cfgKind == 'java.app' ? 'java.main' : cfgKind);
+      await _startStreamingRun(<String, dynamic>{
+        'kind': streamKind,
+        if (cfgDir.isNotEmpty) 'dir': cfgDir,
+        if (streamKind == 'java.gradle')
+          'task': cfgTarget.isNotEmpty ? cfgTarget : 'build'
+        else if (streamKind == 'go.test' && (cfgTarget.startsWith('./') || cfgTarget == '.'))
+          'package': cfgTarget
+        else if (cfgTarget.isNotEmpty)
+          'target': cfgTarget,
+        if (cfgArgs.isNotEmpty) 'args': cfgArgs,
+      });
+      return;
     }
     setState(() {
       _bottomTab = 'run';
@@ -6591,7 +7191,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         ? _debugSummary
         : (_bottomTab == 'problems'
             ? _problemsSummary
-            : (_bottomTab == 'polyglot' ? _polyglotSummary : _statusMessage));
+            : (_bottomTab == 'polyglot'
+                ? _polyglotSummary
+                : (_activeStreamRun != null
+                    ? _activeStreamRun!.toPlainText()
+                    : _statusMessage)));
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -8880,9 +9484,20 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         ),
       );
     }
-    final String bodyText = _bottomTab == 'debug'
-        ? _debugSummary
-        : _statusMessage;
+    if (_bottomTab == 'run') {
+      return MachRunOutputPanel(
+        streamRun: _activeStreamRun,
+        fallbackText: _statusMessage,
+        onStop: () => unawaited(_stopStreamingRun()),
+        onRerun: () => unawaited(_rerunLastStreamingRun()),
+        onRerunFailed: (List<TestNodeDto> failed) =>
+            unawaited(_rerunFailedStreamingTests(failed)),
+        onJumpToStackLink: (String path, int line, int col) =>
+            unawaited(_jumpToRunStackLink(path, line, col)),
+        onOpenSdkSettings: () => unawaited(_openSettingsDialog(initialSection: 'sdks')),
+      );
+    }
+    final String bodyText = _debugSummary;
     return SelectionArea(
       key: const Key('mach_output_selectable_text'),
       child: SingleChildScrollView(
@@ -8899,6 +9514,148 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  Future<void> _startStreamingRun(Map<String, dynamic> params) async {
+    _streamRunPollTimer?.cancel();
+    if (!_layout.showBottom) {
+      await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (mounted) {
+      setState(() {
+        _bottomTab = 'run';
+        _statusMessage = 'Starting live run…';
+      });
+    }
+    try {
+      final dynamic raw = await widget.client.dispatchCommand('run.start', params);
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final StreamRunState next = StreamRunState.fromStart(raw, launchParams: params);
+        setState(() {
+          _activeStreamRun = next;
+          _statusMessage = next.toPlainText();
+        });
+        if (next.running) {
+          _streamRunPollTimer = Timer.periodic(
+            const Duration(milliseconds: 60),
+            (_) => unawaited(_pollStreamingRun()),
+          );
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'run.start failed: $err');
+      }
+    }
+  }
+
+  Future<void> _pollStreamingRun() async {
+    final StreamRunState? cur = _activeStreamRun;
+    if (!mounted || cur == null || !cur.running || _streamRunPollInFlight) {
+      if (cur == null || !cur.running) {
+        _streamRunPollTimer?.cancel();
+      }
+      return;
+    }
+    _streamRunPollInFlight = true;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'run.poll',
+        <String, dynamic>{'runId': cur.runId, 'since': cur.lineCount},
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final StreamRunState? latest = _activeStreamRun;
+      if (latest == null || latest.runId != cur.runId) return;
+      final StreamRunState merged = latest.mergePoll(raw);
+      if (!merged.running) {
+        _streamRunPollTimer?.cancel();
+      }
+      setState(() {
+        _activeStreamRun = merged;
+        _statusMessage = merged.toPlainText();
+      });
+    } catch (_) {
+      _streamRunPollTimer?.cancel();
+    } finally {
+      _streamRunPollInFlight = false;
+    }
+  }
+
+  Future<void> _stopStreamingRun() async {
+    final StreamRunState? cur = _activeStreamRun;
+    if (cur == null || cur.runId.isEmpty) return;
+    _streamRunPollTimer?.cancel();
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'run.stop',
+        <String, dynamic>{'runId': cur.runId},
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final StreamRunState merged = cur.mergePoll(raw);
+        setState(() {
+          _activeStreamRun = merged;
+          _statusMessage = merged.toPlainText();
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'run.stop failed: $err');
+      }
+    }
+  }
+
+  Future<void> _rerunLastStreamingRun() async {
+    final StreamRunState? cur = _activeStreamRun;
+    if (cur == null || cur.launchParams.isEmpty) return;
+    await _startStreamingRun(cur.launchParams);
+  }
+
+  Future<void> _rerunFailedStreamingTests(List<TestNodeDto> failedTests) async {
+    final StreamRunState? cur = _activeStreamRun;
+    if (cur == null || failedTests.isEmpty) return;
+    // Prefer leaf failed test nodes (exclude parents whose children also failed).
+    final Set<String> parentIds = failedTests
+        .map((TestNodeDto t) => t.parentId)
+        .where((String p) => p.isNotEmpty)
+        .toSet();
+    final List<TestNodeDto> leaves = failedTests
+        .where((TestNodeDto t) => !parentIds.contains(t.id))
+        .toList(growable: false);
+    final List<TestNodeDto> chosen = leaves.isNotEmpty ? leaves : failedTests;
+    final Map<String, dynamic> nextParams = Map<String, dynamic>.from(cur.launchParams);
+    if (cur.kind.startsWith('go')) {
+      final String pattern = chosen.map((TestNodeDto t) => t.fullTestName).join('|');
+      nextParams['kind'] = 'go.test';
+      nextParams['target'] = chosen.length == 1 ? chosen.first.fullTestName : '($pattern)';
+    } else {
+      nextParams['kind'] = 'java.test';
+      nextParams['target'] = chosen.first.fullTestName;
+    }
+    await _startStreamingRun(nextParams);
+  }
+
+  Future<void> _jumpToRunStackLink(String path, int line, int col) async {
+    if (path.isEmpty) return;
+    String resolved = path;
+    final String? wsDir = _currentWorkspaceDir;
+    if (!File(resolved).existsSync() && wsDir != null && wsDir.isNotEmpty) {
+      final String candidate = '$wsDir/$path';
+      if (File(candidate).existsSync()) {
+        resolved = candidate;
+      }
+    }
+    await _openWorkspaceFile(resolved);
+    if (line > 1 && mounted) {
+      try {
+        await widget.client.dispatchCommand(
+          'editor.goToLine',
+          <String, dynamic>{'docId': _activeSnapshot.docId, 'line': line},
+        );
+        await _refreshActiveSnapshot();
+      } catch (_) {}
+    }
   }
 
   Future<void> _refreshFlutterInspector() async {
@@ -9050,6 +9807,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         .toSet();
     if (!_layout.showBottom) {
       await _updateLayout(_layout.copyWith(showBottom: true));
+    }
+    if (widget.client.supportsStreamingRun) {
+      await _startStreamingRun(<String, dynamic>{
+        'kind': 'java.gradle',
+        if (workDir != null && workDir.isNotEmpty) 'dir': workDir,
+        'task': cleanTask,
+      });
+      await _refreshRunConfigurations(previousIds: prevIds, preferLast: true);
+      return;
     }
     if (mounted) {
       setState(() {

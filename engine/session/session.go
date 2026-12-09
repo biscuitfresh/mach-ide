@@ -137,6 +137,13 @@ type Session struct {
 	fallbackDiags     *diagDebouncer
 	lspEdits          map[doc.DocID]pendingLSPEdit // latest single edit per doc, for incremental didChange
 	viewCache         *editorview.Cache // gutter/fold memoization for editor.displaySnapshot
+	watchMu           sync.Mutex
+	watcher           vfs.Watcher
+	watcherStop       chan struct{}
+	watchVersion      uint64
+	watchEvents       []workspaceWatchDelta
+	watchConflicts    map[doc.DocID]string
+	streamRunner      *runengine.StreamRunner
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -170,6 +177,8 @@ func New(fsys vfs.FS) *Session {
 		recovery:       newRecoveryWriter(fsys, recoveryDebounce),
 		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
 		viewCache:      editorview.NewCache(),
+		watchConflicts: make(map[doc.DocID]string),
+		streamRunner:   runengine.NewStreamRunner(),
 	}
 	s.fallbackDiags = newDiagDebouncer(fallbackDiagDebounce, s.applyFallbackDiagnostics)
 	s.loadGlobalToolchainsLocked()
@@ -186,6 +195,10 @@ func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 // Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
 func (s *Session) Close() {
 	// Persist any debounced crash-recovery snapshots and stop background timers before tearing down.
+	s.stopWorkspaceWatcher()
+	if s.streamRunner != nil {
+		s.streamRunner.StopAll()
+	}
 	s.fallbackDiags.close()
 	s.viewCache.Close()
 	s.recovery.close()
@@ -406,6 +419,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.loadPrefsFromDisk(ws.RootDir)
 			s.loadRunConfigsFromDisk(ws.RootDir, configs)
 			s.recordRecentProject(ws)
+			s.startWorkspaceWatcher(ws.RootDir)
 			polyGraph := s.rebuildPolyglotGraph()
 
 			s.mu.RLock()
@@ -1398,6 +1412,8 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerRunConfigCommands(reg)
 	registerWorkspaceStateCommands(reg)
 	registerToolchainCommands(reg)
+	registerWorkspaceWatchCommands(reg)
+	registerStreamingRunCommands(reg)
 
 	return reg
 }
