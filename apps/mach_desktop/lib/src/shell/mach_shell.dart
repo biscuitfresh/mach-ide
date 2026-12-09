@@ -3977,6 +3977,42 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _ctrlClickJumpToDeclaration(String docId, int logicalLine, int col) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'navigate.goToDeclaration',
+        <String, dynamic>{
+          'docId': docId,
+          'line': logicalLine,
+          'col': col,
+        },
+      );
+      if (!mounted) return;
+      if (raw is Map<String, dynamic>) {
+        final List<dynamic> locs = raw['locations'] as List<dynamic>? ?? const <dynamic>[];
+        if (locs.isNotEmpty && locs.first is Map<String, dynamic>) {
+          final Map<String, dynamic> target = locs.first as Map<String, dynamic>;
+          final String path = (target['path'] as String?) ?? '';
+          final int targetLine = ((target['line'] as num?)?.toInt() ?? 0) + 1;
+          final int targetCol = ((target['col'] as num?)?.toInt() ?? 0) + 1;
+          if (path.isNotEmpty) {
+            await _jumpToProblem(<String, dynamic>{
+              'path': path,
+              'line': targetLine,
+              'col': targetCol,
+            });
+            return;
+          }
+        }
+        setState(() => _statusMessage = 'Go to Declaration: $raw');
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'Go to Declaration failed: $err');
+      }
+    }
+  }
+
   Future<void> _showEditorContextMenu(Offset globalPos) async {
     final MachTokens tokens = MachTokens.of(context);
     final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
@@ -4029,11 +4065,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       case 'declaration':
         final int col =
             _activeSnapshot.selections.isNotEmpty ? _activeSnapshot.selections.first.headCol : 0;
-        await _invokeCommand('navigate.goToDeclaration', <String, dynamic>{
-          'docId': _activeSnapshot.docId,
-          'line': _activeSnapshot.activeLine,
-          'col': col,
-        });
+        await _ctrlClickJumpToDeclaration(_activeSnapshot.docId, _activeSnapshot.activeLine, col);
       case 'findUsages':
         await _findUsagesAtCaret();
       case 'rename':
@@ -5317,6 +5349,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 onGoToLine: _openGoToLineDialog,
                 onFileStructure: _openFileStructureDialog,
                 onContextMenu: _showEditorContextMenu,
+                onCtrlClickSymbol: (int logicalLine, int col) =>
+                    unawaited(_ctrlClickJumpToDeclaration(snap.docId, logicalLine, col)),
                 completionOpen: _completionOpen && paneIndex == _focusedEditorPane,
                 onCompletionMove: _moveCompletionSelection,
                 onCompletionAccept: _acceptCompletion,

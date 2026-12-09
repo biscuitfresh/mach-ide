@@ -37,6 +37,32 @@ class GutterHoverHit {
   int get hashCode => Object.hash(kind, lineNumber);
 }
 
+/// Identifier span underlined under `Ctrl+Hover` for `Ctrl+Click` Go-to-Definition.
+class CtrlHoverSymbol {
+  const CtrlHoverSymbol({
+    required this.lineNumber,
+    required this.startCol,
+    required this.endCol,
+    required this.symbol,
+  });
+
+  final int lineNumber; // 1-based logical line
+  final int startCol; // UTF-16 char column start
+  final int endCol; // UTF-16 char column end (exclusive)
+  final String symbol;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CtrlHoverSymbol &&
+      other.lineNumber == lineNumber &&
+      other.startCol == startCol &&
+      other.endCol == endCol &&
+      other.symbol == symbol;
+
+  @override
+  int get hashCode => Object.hash(lineNumber, startCol, endCol, symbol);
+}
+
 /// Mach's custom 120 Hz virtualized code editor viewport (`UI-002` / `UI-004`).
 ///
 /// Architectural invariant (`AGENTS.md` #7 & `docs/architecture.md`):
@@ -58,6 +84,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
     this.gutterPressed = false,
     this.gitLineChanges = const <int, String>{},
     this.suppressedDiagnosticLine,
+    this.ctrlHoveredSymbol,
   });
 
   final EditorDisplaySnapshotDto snapshot;
@@ -70,6 +97,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final bool gutterPressed;
   final Map<int, String> gitLineChanges;
   final int? suppressedDiagnosticLine;
+  final CtrlHoverSymbol? ctrlHoveredSymbol;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -84,6 +112,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       gutterPressed: gutterPressed,
       gitLineChanges: gitLineChanges,
       suppressedDiagnosticLine: suppressedDiagnosticLine,
+      ctrlHoveredSymbol: ctrlHoveredSymbol,
     );
   }
 
@@ -102,7 +131,8 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..hoveredGutter = hoveredGutter
       ..gutterPressed = gutterPressed
       ..gitLineChanges = gitLineChanges
-      ..suppressedDiagnosticLine = suppressedDiagnosticLine;
+      ..suppressedDiagnosticLine = suppressedDiagnosticLine
+      ..ctrlHoveredSymbol = ctrlHoveredSymbol;
   }
 }
 
@@ -118,6 +148,7 @@ class CodeCanvasRenderBox extends RenderBox {
     bool gutterPressed = false,
     Map<int, String> gitLineChanges = const <int, String>{},
     int? suppressedDiagnosticLine,
+    CtrlHoverSymbol? ctrlHoveredSymbol,
   }) {
     _snapshot = snapshot;
     _tokens = tokens;
@@ -129,6 +160,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _gutterPressed = gutterPressed;
     _gitLineChanges = gitLineChanges;
     _suppressedDiagnosticLine = suppressedDiagnosticLine;
+    _ctrlHoveredSymbol = ctrlHoveredSymbol;
     _rebuildCachedStyles();
   }
 
@@ -139,6 +171,7 @@ class CodeCanvasRenderBox extends RenderBox {
   late String _composingText;
   late bool _hasFocus;
   GutterHoverHit? _hoveredGutter;
+  CtrlHoverSymbol? _ctrlHoveredSymbol;
   bool _gutterPressed = false;
   Map<int, String> _gitLineChanges = const <int, String>{};
   int? _suppressedDiagnosticLine;
@@ -375,6 +408,64 @@ class CodeCanvasRenderBox extends RenderBox {
     if (_hoveredGutter == value) return;
     _hoveredGutter = value;
     markNeedsPaint();
+  }
+
+  set ctrlHoveredSymbol(CtrlHoverSymbol? value) {
+    if (_ctrlHoveredSymbol == value) return;
+    _ctrlHoveredSymbol = value;
+    markNeedsPaint();
+  }
+
+  /// Resolves the identifier token under [localPos] for `Ctrl+Hover` / `Ctrl+Click`.
+  CtrlHoverSymbol? hitTestIdentifierSpan(Offset localPos) {
+    if (localPos.dx <= gutterWidth || _snapshot.lines.isEmpty) return null;
+    final int rowIdx = ((localPos.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) return null;
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    final String text = row.text;
+    if (text.isEmpty) return null;
+
+    final double relX = localPos.dx - (gutterWidth + horizontalPadding);
+    if (relX < 0) return null;
+    final int visCol = (relX / charWidth).floor();
+    final int charIdx = _visualColToLogicalIndex(text, visCol, _tabSize);
+    if (charIdx < 0 || charIdx >= text.length) return null;
+
+    bool isIdent(int codeUnit) =>
+        (codeUnit >= 0x41 && codeUnit <= 0x5A) ||
+        (codeUnit >= 0x61 && codeUnit <= 0x7A) ||
+        (codeUnit >= 0x30 && codeUnit <= 0x39) ||
+        codeUnit == 0x5F;
+
+    if (!isIdent(text.codeUnitAt(charIdx))) return null;
+    int start = charIdx;
+    while (start > 0 && isIdent(text.codeUnitAt(start - 1))) {
+      start--;
+    }
+    int end = charIdx + 1;
+    while (end < text.length && isIdent(text.codeUnitAt(end))) {
+      end++;
+    }
+    final String sym = text.substring(start, end);
+    if (sym.isEmpty) return null;
+    return CtrlHoverSymbol(
+      lineNumber: row.lineNumber,
+      startCol: start,
+      endCol: end,
+      symbol: sym,
+    );
+  }
+
+  static int _visualColToLogicalIndex(String text, int targetVisCol, int tabSize) {
+    int vis = 0;
+    for (int i = 0; i < text.length; i++) {
+      final int adv = text.codeUnitAt(i) == 0x09 ? (tabSize - (vis % tabSize)) : 1;
+      if (targetVisCol < vis + adv) {
+        return i;
+      }
+      vis += adv;
+    }
+    return text.length;
   }
 
   set gutterPressed(bool value) {
@@ -936,22 +1027,67 @@ class CodeCanvasRenderBox extends RenderBox {
         badgePara.dispose();
       }
 
-      // 7b. Inline pprof CPU/allocation hint pill
+      // 7b. Inline pprof CPU/allocation hint pill & LSP Inlay Hints
+      double trailingHintX = codeStartX + codePara.longestLine + 14.0;
       if (row.inlineHint.isNotEmpty && row.wrapSegment == 0) {
         final String hintText = ' ${row.inlineHint} ';
-        final double hintX = codeStartX + codePara.longestLine + 14.0;
         final ui.Paragraph hintPara = _buildEphemeralLeftParagraph(
           hintText,
           _gutterMutedStyle,
           260.0,
         );
         final RRect hintRect = RRect.fromRectAndRadius(
-          Rect.fromLTWH(hintX, rowTop + 2.0, hintPara.longestLine + 4.0, rowH - 4.0),
+          Rect.fromLTWH(trailingHintX, rowTop + 2.0, hintPara.longestLine + 4.0, rowH - 4.0),
           Radius.circular(_tokens.cornerRadius / 2),
         );
         canvas.drawRRect(hintRect, foldBadgePaint);
-        canvas.drawParagraph(hintPara, Offset(hintX + 2.0, rowTop + 3.0));
+        canvas.drawParagraph(hintPara, Offset(trailingHintX + 2.0, rowTop + 3.0));
+        trailingHintX += hintPara.longestLine + 10.0;
         hintPara.dispose();
+      }
+      if (row.inlayHints.isNotEmpty && row.wrapSegment == 0) {
+        for (final InlayHintSpanDto ih in row.inlayHints) {
+          final String ihText = ' ${ih.label} ';
+          final ui.Paragraph ihPara = _buildEphemeralLeftParagraph(
+            ihText,
+            _gutterMutedStyle,
+            220.0,
+          );
+          final double pillW = ihPara.longestLine + 4.0;
+          if (trailingHintX + pillW < size.width - 8.0) {
+            final RRect ihRect = RRect.fromRectAndRadius(
+              Rect.fromLTWH(trailingHintX, rowTop + 2.5, pillW, rowH - 5.0),
+              Radius.circular(_tokens.cornerRadius / 2),
+            );
+            canvas.drawRRect(ihRect, foldBadgePaint);
+            canvas.drawParagraph(ihPara, Offset(trailingHintX + 2.0, rowTop + 3.0));
+            trailingHintX += pillW + 6.0;
+          }
+          ihPara.dispose();
+        }
+      }
+
+      // 7c. Ctrl+Hover symbol underline for Ctrl+Click Go-to-Definition
+      if (_ctrlHoveredSymbol != null &&
+          _ctrlHoveredSymbol!.lineNumber == row.lineNumber &&
+          row.wrapSegment == 0) {
+        final int sCol = _ctrlHoveredSymbol!.startCol.clamp(0, row.text.length);
+        final int eCol = _ctrlHoveredSymbol!.endCol.clamp(sCol, row.text.length);
+        if (eCol > sCol) {
+          final int visStart =
+              hasTabs ? _logicalToVisualCol(row.text, sCol, _tabSize) : sCol;
+          final int visEnd =
+              hasTabs ? _logicalToVisualCol(row.text, eCol, _tabSize) : eCol;
+          final double ux1 = codeStartX + visStart * glyphW;
+          final double ux2 = codeStartX + visEnd * glyphW;
+          canvas.drawLine(
+            Offset(ux1, rowTop + rowH - 2.0),
+            Offset(ux2, rowTop + rowH - 2.0),
+            Paint()
+              ..color = _tokens.accent
+              ..strokeWidth = 1.5,
+          );
+        }
       }
 
       // 8. Multi-cursor carets & IME preedit underline

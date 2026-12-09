@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package terminal
 
@@ -11,6 +11,8 @@ import (
 type ptyHandle interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
+	PID() int
+	Wait() (int, error)
 }
 
 func startWithPTY(_ *exec.Cmd, _, _ int) (ptyHandle, error) {

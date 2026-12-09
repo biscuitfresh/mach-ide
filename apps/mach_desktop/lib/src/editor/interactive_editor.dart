@@ -43,6 +43,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onGoToLine,
     this.onFileStructure,
     this.onContextMenu,
+    this.onCtrlClickSymbol,
     this.completionOpen = false,
     this.onCompletionMove,
     this.onCompletionAccept,
@@ -71,6 +72,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final VoidCallback? onGoToLine;
   final VoidCallback? onFileStructure;
   final ValueChanged<Offset>? onContextMenu;
+  final void Function(int logicalLine, int col)? onCtrlClickSymbol;
   final bool completionOpen;
   final ValueChanged<int>? onCompletionMove;
   final VoidCallback? onCompletionAccept;
@@ -111,6 +113,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
   bool _trackpadPanZoomActive = false;
   double _trackpadZoomAccumPx = 0.0;
   GutterHoverHit? _hoveredGutter;
+  CtrlHoverSymbol? _ctrlHoveredSymbol;
   bool _gutterPressed = false;
   MouseCursor _cursor = SystemMouseCursors.text;
   Timer? _diagnosticGraceTimer;
@@ -865,6 +868,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         widget.onCompletionAccept?.call();
         return KeyEventResult.handled;
       }
+      if (!shift &&
+          widget.snapshot.selections.length == 1 &&
+          widget.snapshot.selections.first.isCollapsed) {
+        unawaited(_tryExpandLiveTemplateOrIndent());
+        return KeyEventResult.handled;
+      }
       _dispatchAndRefresh(
         'editor.indent',
         <String, dynamic>{
@@ -1226,29 +1235,63 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     return KeyEventResult.ignored;
   }
 
+  Future<void> _tryExpandLiveTemplateOrIndent() async {
+    try {
+      final dynamic res = await widget.client.dispatchCommand(
+        'editor.expandTemplate',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+      );
+      if (!mounted) return;
+      if (res is Map<String, dynamic> && res['expanded'] == true) {
+        await _refreshSnapshot(ensureCaretVisible: true);
+        widget.onBufferEdited?.call();
+        return;
+      }
+    } catch (_) {
+      // Fall through to standard Tab indentation.
+    }
+    if (!mounted) return;
+    await _dispatchAndRefresh(
+      'editor.indent',
+      <String, dynamic>{
+        'docId': widget.snapshot.docId,
+        'direction': 'indent',
+      },
+    );
+  }
+
   // ---- Pointer, Multi-Click & Scroll Interaction ----
 
   void _handleHover(PointerHoverEvent event) {
     final CodeCanvasRenderBox? box = _renderBox;
     if (box == null) return;
     final GutterHoverHit? hit = box.hitTestGutterAction(event.localPosition);
-    final MouseCursor nextCursor = hit != null
+    final bool ctrlHeld = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    final CtrlHoverSymbol? nextCtrlSym =
+        (hit == null && ctrlHeld) ? box.hitTestIdentifierSpan(event.localPosition) : null;
+    final MouseCursor nextCursor = (hit != null || nextCtrlSym != null)
         ? SystemMouseCursors.click
         : (event.localPosition.dx <= CodeCanvasRenderBox.gutterWidth
             ? SystemMouseCursors.basic
             : SystemMouseCursors.text);
-    if (hit != _hoveredGutter || nextCursor != _cursor) {
+    if (hit != _hoveredGutter || nextCtrlSym != _ctrlHoveredSymbol || nextCursor != _cursor) {
       setState(() {
         _hoveredGutter = hit;
+        _ctrlHoveredSymbol = nextCtrlSym;
         _cursor = nextCursor;
       });
     }
   }
 
   void _handleHoverExit(PointerExitEvent event) {
-    if (_hoveredGutter != null || _gutterPressed || _cursor != SystemMouseCursors.text) {
+    if (_hoveredGutter != null ||
+        _ctrlHoveredSymbol != null ||
+        _gutterPressed ||
+        _cursor != SystemMouseCursors.text) {
       setState(() {
         _hoveredGutter = null;
+        _ctrlHoveredSymbol = null;
         _gutterPressed = false;
         _cursor = SystemMouseCursors.text;
       });
@@ -1310,6 +1353,16 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
 
     final CanvasHitPosition? hit = box.hitTestPosition(details.localPosition);
     if (hit == null) return;
+
+    final bool ctrlHeld = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (ctrlHeld && widget.onCtrlClickSymbol != null) {
+      final CtrlHoverSymbol? sym = box.hitTestIdentifierSpan(details.localPosition);
+      if (sym != null) {
+        widget.onCtrlClickSymbol!(hit.logicalLine, hit.col);
+        return;
+      }
+    }
 
     final DateTime now = DateTime.now();
     final bool sameSpot = (details.localPosition - _lastTapPos).distance < 12.0;
@@ -1607,6 +1660,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                       composingText: _composingText,
                       hasFocus: _focusNode.hasFocus,
                       hoveredGutter: _hoveredGutter,
+                      ctrlHoveredSymbol: _ctrlHoveredSymbol,
                       gutterPressed: _gutterPressed,
                       gitLineChanges: widget.gitLineChanges,
                       suppressedDiagnosticLine: _suppressedDiagnosticLine,

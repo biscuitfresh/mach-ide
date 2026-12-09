@@ -109,6 +109,11 @@ func NewManager() *Manager {
 
 func defaultShell() (string, []string) {
 	if runtime.GOOS == "windows" {
+		for _, cand := range []string{"pwsh.exe", "powershell.exe"} {
+			if p, err := exec.LookPath(cand); err == nil {
+				return p, []string{"-NoLogo"}
+			}
+		}
 		if comspec := os.Getenv("COMSPEC"); comspec != "" {
 			return comspec, nil
 		}
@@ -181,10 +186,7 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 	// Prefer a real OS PTY so interactive TUIs (claude, vim, htop, fzf, bash
 	// line editing & job control) see isatty()==true and receive SIGWINCH.
 	if ptmx, ptyErr := startWithPTY(cmd, cols, rows); ptyErr == nil {
-		pid := 0
-		if cmd.Process != nil {
-			pid = cmd.Process.Pid
-		}
+		pid := ptmx.PID()
 		ls := &liveSession{
 			cmd:    cmd,
 			cancel: cancel,
@@ -212,15 +214,10 @@ func (m *Manager) Open(spec SessionSpec) (SessionInfo, error) {
 		go func() {
 			defer close(ls.done)
 			ioWG.Wait()
+			code, waitErr := ptmx.Wait()
 			_ = ptmx.Close()
-			waitErr := cmd.Wait()
-			code := 0
-			if waitErr != nil {
-				if ee, ok := waitErr.(*exec.ExitError); ok {
-					code = ee.ExitCode()
-				} else {
-					code = -1
-				}
+			if waitErr != nil && code == 0 {
+				code = -1
 			}
 			ls.mu.Lock()
 			ls.info.Running = false

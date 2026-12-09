@@ -106,6 +106,14 @@ type PublishedDiagnostic struct {
 	Message  string       `json:"message"`
 }
 
+// InlayHint models one LSP `textDocument/inlayHint` item (parameter name or inferred type).
+type InlayHint struct {
+	Line  int    `json:"line"`  // 0-based
+	Col   int    `json:"col"`   // 0-based UTF-16 character
+	Label string `json:"label"` // rendered hint text (e.g. ": string" or "ctx:")
+	Kind  string `json:"kind"`  // "type" | "parameter"
+}
+
 // PathToURI converts a filesystem path into a canonical file:// URI.
 func PathToURI(path string) string {
 	clean := filepath.ToSlash(filepath.Clean(path))
@@ -693,6 +701,65 @@ func (s *Supervisor) Completion(ctx context.Context, path string, line, utf16Col
 		return direct, nil
 	}
 	return nil, nil
+}
+
+// InlayHint queries `textDocument/inlayHint` for [startLine, endLine] (0-based inclusive).
+func (s *Supervisor) InlayHint(ctx context.Context, path string, startLine, endLine int) ([]InlayHint, error) {
+	if !s.Status().Attached {
+		return nil, errors.New("lsp: server not attached")
+	}
+	if startLine < 0 {
+		startLine = 0
+	}
+	if endLine < startLine {
+		endLine = startLine
+	}
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": PathToURI(path)},
+		"range": Range{
+			Start: Position{Line: startLine, Character: 0},
+			End:   Position{Line: endLine + 1, Character: 0},
+		},
+	}
+	var raw []struct {
+		Position Position        `json:"position"`
+		Label    json.RawMessage `json:"label"`
+		Kind     int             `json:"kind"`
+	}
+	if err := s.call(ctx, "textDocument/inlayHint", params, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]InlayHint, 0, len(raw))
+	for _, item := range raw {
+		var label string
+		if err := json.Unmarshal(item.Label, &label); err != nil {
+			var parts []struct {
+				Value string `json:"value"`
+			}
+			if err2 := json.Unmarshal(item.Label, &parts); err2 == nil {
+				var b strings.Builder
+				for _, pt := range parts {
+					b.WriteString(pt.Value)
+				}
+				label = b.String()
+			}
+		}
+		label = strings.TrimSpace(label)
+		if label == "" {
+			continue
+		}
+		kind := "type"
+		if item.Kind == 2 {
+			kind = "parameter"
+		}
+		out = append(out, InlayHint{
+			Line:  item.Position.Line,
+			Col:   item.Position.Character,
+			Label: label,
+			Kind:  kind,
+		})
+	}
+	return out, nil
 }
 
 // Diagnostics returns the latest published LSP diagnostics for path.

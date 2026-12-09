@@ -111,6 +111,33 @@ class DiagnosticSpanDto {
       };
 }
 
+/// Inline parameter or inferred-type inlay hint projected onto a [DisplayLineDto].
+class InlayHintSpanDto {
+  const InlayHintSpanDto({
+    required this.col,
+    required this.label,
+    this.kind = 'type',
+  });
+
+  final int col;
+  final String label;
+  final String kind; // 'type' | 'parameter'
+
+  factory InlayHintSpanDto.fromJson(Map<String, dynamic> json) {
+    return InlayHintSpanDto(
+      col: (json['col'] as num?)?.toInt() ?? 0,
+      label: (json['label'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? 'type',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'col': col,
+        'label': label,
+        'kind': kind,
+      };
+}
+
 /// One visual row of a virtualized [EditorDisplaySnapshotDto].
 class DisplayLineDto {
   const DisplayLineDto({
@@ -128,6 +155,7 @@ class DisplayLineDto {
     this.breakpointCondition = '',
     this.coverage = '',
     this.inlineHint = '',
+    this.inlayHints = const <InlayHintSpanDto>[],
     this.foldable = false,
     this.folded = false,
     this.foldHiddenLines = 0,
@@ -147,6 +175,7 @@ class DisplayLineDto {
   final String breakpointCondition;
   final String coverage;
   final String inlineHint;
+  final List<InlayHintSpanDto> inlayHints;
   final bool foldable;
   final bool folded;
   final int foldHiddenLines;
@@ -154,6 +183,7 @@ class DisplayLineDto {
   factory DisplayLineDto.fromJson(Map<String, dynamic> json) {
     final rawTokens = json['tokens'] as List<dynamic>? ?? const <dynamic>[];
     final rawDiags = json['diagnostics'] as List<dynamic>? ?? const <dynamic>[];
+    final rawInlays = json['inlayHints'] as List<dynamic>? ?? const <dynamic>[];
     return DisplayLineDto(
       lineNumber: (json['lineNumber'] as num?)?.toInt() ?? 1,
       wrapSegment: (json['wrapSegment'] as num?)?.toInt() ?? 0,
@@ -175,6 +205,11 @@ class DisplayLineDto {
       breakpointCondition: (json['breakpointCondition'] as String?) ?? '',
       coverage: (json['coverage'] as String?) ?? '',
       inlineHint: (json['inlineHint'] as String?) ?? '',
+      inlayHints: rawInlays
+          .whereType<Map<String, dynamic>>()
+          .map(InlayHintSpanDto.fromJson)
+          .where((InlayHintSpanDto h) => h.label.isNotEmpty)
+          .toList(growable: false),
       foldable: (json['foldable'] as bool?) ?? false,
       folded: (json['folded'] as bool?) ?? false,
       foldHiddenLines: (json['foldHiddenLines'] as num?)?.toInt() ?? 0,
@@ -196,6 +231,8 @@ class DisplayLineDto {
         'breakpointCondition': breakpointCondition,
         'coverage': coverage,
         'inlineHint': inlineHint,
+        if (inlayHints.isNotEmpty)
+          'inlayHints': inlayHints.map((InlayHintSpanDto h) => h.toJson()).toList(growable: false),
         'foldable': foldable,
         'folded': folded,
         'foldHiddenLines': foldHiddenLines,
@@ -3916,6 +3953,69 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             'running': 0,
           },
         };
+      case 'editor.expandTemplate':
+        final int caret = _selections.isNotEmpty ? _selections.first.$2.clamp(0, _buffer.length) : 0;
+        final int lineStart = _buffer.lastIndexOf('\n', math.max(0, caret - 1)) + 1;
+        final String beforeCaret = _buffer.substring(lineStart, caret);
+        final RegExpMatch? wordM = RegExp(r'([A-Za-z_][A-Za-z0-9_]*)$').firstMatch(beforeCaret);
+        final String trig = (params['trigger'] as String?) ?? (wordM?.group(1) ?? '');
+        final Map<String, (String, int)> tpls = <String, (String, int)>{
+          'iferr': ('if err != nil {\n\treturn err\n}', 24),
+          'psvm': ('public static void main(String[] args) {\n    \n}', 45),
+          'sout': ('System.out.println();', 19),
+          'fori': ('for (int i = 0; i < ; i++) {\n    \n}', 20),
+          'stless': (
+            'class MyWidget extends StatelessWidget {\n  const MyWidget({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const SizedBox();\n  }\n}',
+            6,
+          ),
+          'stful': (
+            'class MyWidget extends StatefulWidget {\n  const MyWidget({super.key});\n\n  @override\n  State<MyWidget> createState() => _MyWidgetState();\n}',
+            6,
+          ),
+        };
+        final (String, int)? match = tpls[trig];
+        if (match == null || wordM == null) {
+          return <String, dynamic>{'expanded': false};
+        }
+        final int startOff = caret - trig.length;
+        _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+        _redoStack.clear();
+        _buffer = _buffer.substring(0, startOff) + match.$1 + _buffer.substring(caret);
+        final int nextCaret = startOff + match.$2;
+        _selections = <(int, int)>[(nextCaret, nextCaret)];
+        _revision++;
+        _dirty = true;
+        return <String, dynamic>{
+          'expanded': true,
+          'docId': _activePreviewDoc,
+          'trigger': trig,
+          'revision': _revision,
+          'caretOffset': nextCaret,
+        };
+      case 'code.inlayHints':
+        final List<String> lines = _buffer.split('\n');
+        final List<Map<String, dynamic>> hints = <Map<String, dynamic>>[];
+        for (int i = 0; i < lines.length; i++) {
+          final RegExpMatch? m = RegExp(r'^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:=\s*(.+)$').firstMatch(lines[i]);
+          if (m != null) {
+            final String rhs = (m.group(2) ?? '').trim();
+            final String typ = rhs.startsWith('"') ? ': string' : (RegExp(r'^\d+$').hasMatch(rhs) ? ': int' : '');
+            if (typ.isNotEmpty) {
+              hints.add(<String, dynamic>{
+                'line': i + 1,
+                'col': lines[i].indexOf(m.group(1)!) + m.group(1)!.length,
+                'label': typ,
+                'kind': 'type',
+              });
+            }
+          }
+        }
+        return <String, dynamic>{
+          'docId': _activePreviewDoc,
+          'source': 'inferred',
+          'hints': hints,
+          'count': hints.length,
+        };
       case 'editor.displaySnapshot':
         final String reqDoc = (params['docId'] as String?) ?? '';
         if (reqDoc.isNotEmpty && reqDoc != _activePreviewDoc && _previewFiles.containsKey(reqDoc)) {
@@ -4170,6 +4270,23 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           })
           .toList(growable: false);
 
+      final List<InlayHintSpanDto> rowInlays = <InlayHintSpanDto>[];
+      final RegExpMatch? goHintM =
+          RegExp(r'^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:=\s*(.+)$').firstMatch(txt);
+      if (goHintM != null) {
+        final String ident = goHintM.group(1) ?? '';
+        final String rhs = (goHintM.group(2) ?? '').trim();
+        final String inferred = rhs.startsWith('"')
+            ? ': string'
+            : (RegExp(r'^\d+$').hasMatch(rhs) ? ': int' : '');
+        if (ident.isNotEmpty && inferred.isNotEmpty) {
+          rowInlays.add(InlayHintSpanDto(
+            col: txt.indexOf(ident) + ident.length,
+            label: inferred,
+            kind: 'type',
+          ));
+        }
+      }
       if (_softWrapColumn <= 0 || txt.length <= _softWrapColumn) {
         out.add(DisplayLineDto(
           lineNumber: ln + 1,
@@ -4184,6 +4301,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           breakpointCondition: bpCond,
           coverage: covState,
           inlineHint: profHint,
+          inlayHints: rowInlays,
           foldable: foldable,
           folded: folded,
           foldHiddenLines: hiddenCount,

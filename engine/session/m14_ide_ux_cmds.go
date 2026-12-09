@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"mach.dev/engine/doc"
+	"mach.dev/engine/editorview"
 	"mach.dev/engine/langjava"
 	"mach.dev/engine/lsp"
 	"mach.dev/engine/text"
@@ -845,6 +846,15 @@ func registerM14IDEUXCommands(reg *CommandRegistry) {
 				if qualifier == "" {
 					for _, kw := range languageFallbackKeywords(snap.Language) {
 						addCandidate(kw, 12)
+					}
+					for _, tpl := range editorview.TemplatesForLanguage(snap.Language) {
+						expanded, _ := editorview.ExpandTemplateBody(tpl, "")
+						addCandidate(CompletionCandidate{
+							Label:      tpl.Trigger,
+							Kind:       "snippet",
+							Detail:     "Live Template · " + tpl.Description,
+							InsertText: expanded,
+						}, 18)
 					}
 				}
 			}
