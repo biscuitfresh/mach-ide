@@ -301,7 +301,7 @@ func ServeMCPStdio(s *session.Session, auth *AuthorizedWorkspace, r io.Reader, w
 		case "initialize":
 			resp = protocol.NewResult(req.ID, map[string]any{
 				"protocolVersion": "2025-06-18",
-				"serverInfo":      map[string]string{"name": "mach-mcp", "version": "1.2.1"},
+				"serverInfo":      map[string]string{"name": "mach-mcp", "version": "1.3.0"},
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 			})
 		case "tools/list":

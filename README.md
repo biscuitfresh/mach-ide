@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.2.1" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.3.0" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.2.1</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.3.0</code>
 </p>
 
 ---
@@ -31,16 +31,18 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.2.1
+## Highlights in v1.3.0
 
-- **Windows ConPTY & Process-Tree Reliability:** Fixed Windows ConPTY `CreateProcess` stdio binding (`STARTF_USESTDHANDLES`) so interactive shells launched by `machd` bind cleanly to ConPTY, added Windows process-tree cancellation (`taskkill /T /F`), and achieved 100% green CI across Linux, macOS, and Windows.
-- **Live External File Watcher Sync (`fsnotify`):** Clean open buffers auto-reload in place when edited externally (e.g. by Claude Code or `git`), dirty open buffers surface a non-intrusive **Reload from Disk / Keep My Edits** banner, and the Project tree, `StubIndex`, and Git gutters stay synced live.
-- **Independent Split Editor Panes:** Open different files side-by-side (**Open to the Side** from the Project tree or editor tabs) with independent tab strips, focus highlights, cross-pane sync for shared buffers, and clean collapse when closing the secondary pane's last tab.
-- **Streaming Run / Gradle Output + Interactive Test Results Tree:** Live line-by-line streaming runner (`run.start` / `run.poll` / `run.stop`) with instant process-group cancellation, real-time `go test -v -json` nested `t.Run` subtests & Java/Gradle test parsing, clickable `↗ file:line` stack links, and **Stop / Re-run / Re-run Failed / Setup SDKs…** actions.
-- **Replace in Files (`Ctrl+Shift+R`) + Find Usages (`Alt+F7`):** Workspace-wide regex & literal search/replace with capture groups (`$1`, `$2`), per-file checkboxes, inline before/after diff preview, single-step transactional undo, and a docked **USAGES** panel backed by LSP `textDocument/references` + `StubIndex`.
-- **One-Click Language Server & Debugger Setup:** Install **`jdtls`**, **`gopls`**, and **`dlv`** alongside **Gradle**, **JDK 21**, and **Maven** straight from **Settings → SDKs & Build Tools** with automatic live LSP re-attachment.
-- **Side-by-Side Git Diff Viewer, Git Stash & Inline Blame:** Synchronized left/right diff dialog with per-hunk **Stage / Revert**, full **Stash / Pop / Drop** manager in the Git toolbar, and active-line **Inline Git Blame** in the editor breadcrumb bar.
-- **Windows ConPTY & Editor Intelligence Polish:** Pure-Go Windows ConPTY (`CreatePseudoConsole`, `CGO_ENABLED=0`), language-aware **Live Templates** (`iferr`, `psvm`, `sout`, `fori`, `stless`, `stful` on `Tab` & completion), **LSP Inlay Hints** rendered inside `CodeCanvas`, and **`Ctrl+Click` Go-to-Definition** with `Ctrl+Hover` symbol underlining.
+- **Interactive Debugger Tool Window & Java DAP:** 3-pane docked Debugger (`Call Stack / Threads`, `Variables` tree, `Watches` + `Evaluate Expression`), inline active execution-line highlight and live variable values inside `CodeCanvas`, plus Java JDWP/DAP launch support (`debug.startJava`) alongside Delve (Go) and Dart/Flutter.
+- **Live Git Gutter Bars & Inline Hunk Popover:** Line-level Added / Modified / Deleted bars in the `CodeCanvas` gutter with click-to-inspect inline hunk diff popovers supporting one-click **Stage Hunk**, **Revert Hunk**, and **Copy Old Lines**.
+- **Navigation History, Recent Files (`Ctrl+E`) & Bookmarks (`F11`):** IntelliJ-style Back/Forward cursor trail, fuzzy **Recent Files** switcher, and persistent **Bookmarks** (`F11` toggle, `Shift+F11` popup) with gutter icons.
+- **Editor Canvas Intelligence:** Live **Parameter Info / Signature Help** popup (`textDocument/signatureHelp`) with active-parameter bolding, **Sticky Scope Headers** pinned at the top of scrolled functions/classes, **active-block indent guide** highlight, an **Error & Change Overview Scrollbar** with click-to-jump markers, interactive **Quick-Fix Lightbulb (`Alt+Enter`)**, and **Multi-Cursor `Alt+J`** (*Select Next Occurrence*).
+- **Workspace Tools & Polish:**
+  - **Editor Tab Power-Ups:** Tab pinning (left-pinned, protected from bulk close), drag-to-reorder, and an expanded right-click context menu (*Close Others / Unmodified / All*, *Copy Path*, *Reveal in Project Tree*, *Split Right*).
+  - **Terminal Find-in-Buffer & Split Terminal:** Inline search across PTY scrollback & pipe buffers with match navigation, plus side-by-side **Split Terminal**.
+  - **Live Markdown Split Preview:** Pure-Flutter GFM Markdown preview pane toggled from the breadcrumb bar, updating live on unsaved buffer edits.
+  - **Visual HTTP / DB & Profiler Panels:** Mode-switched HTTP response viewer & DB table/column schema browser, plus clickable Go `pprof` flame bars and 120 Hz Dart jank timeline.
+  - **Optional Startup Update Notifier:** Non-blocking GitHub release check governed by **Settings → Check for Mach IDE Updates on Startup**, showing a clickable status bar pill when a newer release is available.
 
 ---
 
@@ -60,8 +62,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.2.1
-sudo apt install ./dist/mach-ide_1.2.1_amd64.deb
+./scripts/build-deb.sh 1.3.0
+sudo apt install ./dist/mach-ide_1.3.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
