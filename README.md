@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.1.0" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.2.0" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.1.0</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.2.0</code>
 </p>
 
 ---
@@ -24,20 +24,22 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 | **Go, Flutter & Java First** | In-process Go `go/ast` test/subtest/benchmark discovery (`t.Run`) + supervised `gopls` & Delve; `flutter daemon` Stateful Hot Reload + Dart VM Service Widget Inspector; full Java CST parsing, supervised `jdtls`, Gradle & Maven projects, Organize Imports (`Ctrl+Alt+O`), Java formatter, `Alt+Enter` quick fixes, and Java refactorings (multi-file Rename, Extract Method/Variable, Generate Getters/Setters/Constructor/`toString()`). |
 | **Cross-Workspace Refactoring & File Ops** | Moving, renaming, or copying files/classes/folders automatically updates Java `package` declarations, class/constructor names, imports, sibling imports, `pom.xml`, `build.gradle(.kts)`, Dart imports, and Go package imports across both open buffers and closed files on disk. |
 | **Context-Aware Right Dock** | Automatically adapts to the code you're editing — **Gradle / Maven** tasks & dependencies for Java, **Structure & Go Tools** for Go, **Flutter Widget Inspector** (shown only for Dart/Flutter), and a live cursor-synced **Structure** outline across Go, Java, Dart, and Markdown. |
-| **SDKs & Build Tools Manager** | Dedicated **Settings → SDKs & Build Tools** panel for `JAVA_HOME`, Gradle, Maven, Go, and Flutter — point to existing system installs or one-click download Mach-managed **Gradle 8.12.1**, **Eclipse Temurin JDK 21**, or **Maven 3.9.9** into `~/.mach/tools`. |
-| **Real Multi-Tab PTY Terminal** | Pure-Go OS PTY (`CGO_ENABLED=0`) paired with an `xterm` VT100/256-color/truecolor emulator supporting multiple independent tabs (`+` / `Ctrl+Shift+T`), interactive TUIs (`claude`, `vim`, `htop`, `fzf`, `lazygit`), bracketed paste, `SIGWINCH` resizing, and clickable Go/Dart/Java stack links. |
-| **120 Hz Custom Canvas** | Zero Electron, zero webviews, and zero Flutter `TextField` lag: `CodeCanvas` is a virtualized `LeafRenderObjectWidget` / `RenderBox` painting `EditorDisplaySnapshot` slices directly through `ui.ParagraphBuilder` with JetBrains Mono and 4 WCAG-verified themes (Islands Dark, Darcula, Islands Light, High Contrast). |
+| **SDKs, Build Tools & LSP Manager** | Dedicated **Settings → SDKs & Build Tools** panel for `JAVA_HOME`, Gradle, Maven, Go, Flutter, plus one-click managed installs for **Gradle 8.12.1**, **Eclipse Temurin JDK 21**, **Maven 3.9.9**, **`jdtls`** (Java LSP), **`gopls`** (Go LSP), and **`dlv`** (Delve) into `~/.mach/tools`. |
+| **Real Multi-Tab PTY Terminal (Linux · macOS · Windows)** | Pure-Go OS PTY (`CGO_ENABLED=0`) — Unix PTYs on Linux/macOS and native **Windows ConPTY** (`CreatePseudoConsole`) on Windows — paired with an `xterm` VT100/256-color/truecolor emulator supporting multiple independent tabs (`+` / `Ctrl+Shift+T`), interactive TUIs (`claude`, `vim`, `htop`, `fzf`, `lazygit`), bracketed paste, resizing, and clickable Go/Dart/Java stack links. |
+| **120 Hz Custom Canvas & Intelligence** | Zero Electron, zero webviews, and zero Flutter `TextField` lag: `CodeCanvas` is a virtualized `LeafRenderObjectWidget` / `RenderBox` painting `EditorDisplaySnapshot` slices directly through `ui.ParagraphBuilder` with JetBrains Mono, **independent split editor panes**, **LSP Inlay Hints**, **Live Templates** (`iferr`, `psvm`, `sout`, `fori`, `stless`, `stful`), **`Ctrl+Click` Go-to-Definition**, and 4 WCAG-verified themes. |
 | **Built for Humans & Agents** | Every IDE operation is a registered `CommandId` in `session.CommandRegistry`. The desktop UI, `mach-cli`, the Unix-socket daemon (`machd`), and the built-in **MCP server** (`mach-cli mcp`) invoke the exact same commands. |
 
 ---
 
-## Highlights in v1.1.0
+## Highlights in v1.2.0
 
-- **First-Class Java Support:** Pure-Go `gotreesitter` Java CST parsing, syntax highlighting, folding, `main()` & `@Test` gutter run icons, Gradle (Kotlin DSL & Groovy) and Maven discovery/templates, Organize Imports (`Ctrl+Alt+O`), formatting, `Alt+Enter` quick fixes, and Java refactorings.
-- **Automatic Move/Rename & Class-Aware Copy/Paste:** Full keyboard navigation in the Project tree (`↑`/`↓`/`←`/`→`, `Enter`, `F2`, `Delete`) plus `Ctrl+C`/`Ctrl+X`/`Ctrl+V` that rewrites copied/moved Java packages, class names, and cross-workspace references automatically.
-- **Settings → SDKs & Build Tools:** Inspect, browse, persist globally (`~/.mach/toolchains.json`), or one-click download managed Gradle, JDK 21, and Maven without leaving the IDE.
-- **Context-Aware Right Inspector Dock:** Hides the Flutter Widget Inspector on non-Flutter code and surfaces **Gradle**, **Maven**, **Go**, and **Structure** panels automatically.
-- **Real Multi-Tab PTY Terminal:** Full interactive `xterm` terminal with multiple tabs, 24-bit color, modern SGR normalization, and native TUI support (Claude Code, Neovim, htop, etc.).
+- **Live External File Watcher Sync (`fsnotify`):** Clean open buffers auto-reload in place when edited externally (e.g. by Claude Code or `git`), dirty open buffers surface a non-intrusive **Reload from Disk / Keep My Edits** banner, and the Project tree, `StubIndex`, and Git gutters stay synced live.
+- **Independent Split Editor Panes:** Open different files side-by-side (**Open to the Side** from the Project tree or editor tabs) with independent tab strips, focus highlights, cross-pane sync for shared buffers, and clean collapse when closing the secondary pane's last tab.
+- **Streaming Run / Gradle Output + Interactive Test Results Tree:** Live line-by-line streaming runner (`run.start` / `run.poll` / `run.stop`) with instant process-group cancellation, real-time `go test -v -json` nested `t.Run` subtests & Java/Gradle test parsing, clickable `↗ file:line` stack links, and **Stop / Re-run / Re-run Failed / Setup SDKs…** actions.
+- **Replace in Files (`Ctrl+Shift+R`) + Find Usages (`Alt+F7`):** Workspace-wide regex & literal search/replace with capture groups (`$1`, `$2`), per-file checkboxes, inline before/after diff preview, single-step transactional undo, and a docked **USAGES** panel backed by LSP `textDocument/references` + `StubIndex`.
+- **One-Click Language Server & Debugger Setup:** Install **`jdtls`**, **`gopls`**, and **`dlv`** alongside **Gradle**, **JDK 21**, and **Maven** straight from **Settings → SDKs & Build Tools** with automatic live LSP re-attachment.
+- **Side-by-Side Git Diff Viewer, Git Stash & Inline Blame:** Synchronized left/right diff dialog with per-hunk **Stage / Revert**, full **Stash / Pop / Drop** manager in the Git toolbar, and active-line **Inline Git Blame** in the editor breadcrumb bar.
+- **Windows ConPTY & Editor Intelligence Polish:** Pure-Go Windows ConPTY (`CreatePseudoConsole`, `CGO_ENABLED=0`), language-aware **Live Templates** (`iferr`, `psvm`, `sout`, `fori`, `stless`, `stful` on `Tab` & completion), **LSP Inlay Hints** rendered inside `CodeCanvas`, and **`Ctrl+Click` Go-to-Definition** with `Ctrl+Hover` symbol underlining.
 
 ---
 
@@ -57,8 +59,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.1.0
-sudo apt install ./dist/mach-ide_1.1.0_amd64.deb
+./scripts/build-deb.sh 1.2.0
+sudo apt install ./dist/mach-ide_1.2.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
