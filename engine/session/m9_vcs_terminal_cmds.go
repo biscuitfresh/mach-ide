@@ -139,6 +139,11 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 				if err := vcs.StageHunk(ctx, root, p.Path, *p.HunkIndex); err != nil {
 					return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 				}
+				absStage := p.Path
+				if !filepath.IsAbs(absStage) {
+					absStage = filepath.Join(root, filepath.FromSlash(p.Path))
+				}
+				_, _, _ = s.computeAndCacheGitGutter(root, absStage, false, "")
 				return vcs.Status(ctx, root), nil
 			}
 
@@ -210,7 +215,7 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 				}
 			}
 
-			diffRes, _ := vcs.FileDiff(ctx, root, p.Path, false)
+			diffRes, _, _ := s.computeAndCacheGitGutter(root, absPath, false, "")
 			return map[string]any{
 				"rolledBack": true,
 				"path":       p.Path,

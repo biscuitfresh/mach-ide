@@ -59,12 +59,13 @@ type StackFrame struct {
 
 // Variable holds one local, parameter, or watch variable value.
 type Variable struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
-	Type  string `json:"type,omitempty"`
+	Name               string `json:"name"`
+	Value              string `json:"value"`
+	Type               string `json:"type,omitempty"`
+	VariablesReference int64  `json:"variablesReference,omitempty"`
 }
 
-// LaunchSpec configures a Delve (`dlv dap`) or Dart DAP debug launch.
+// LaunchSpec configures a Delve (`dlv dap`), Dart DAP, or Java DAP debug launch.
 type LaunchSpec struct {
 	Adapter     AdapterKind `json:"adapter"`
 	Binary      string      `json:"binary"`
@@ -73,6 +74,8 @@ type LaunchSpec struct {
 	WorkingDir  string      `json:"workingDir"`
 	Mode        string      `json:"mode"` // "test" | "debug"
 	Program     string      `json:"program"`
+	MainClass   string      `json:"mainClass,omitempty"`
+	ClassPaths  []string    `json:"classPaths,omitempty"`
 	TestFilter  string      `json:"testFilter,omitempty"` // e.g. "^TestFoo$/^subtest$"
 	InstallHint string      `json:"installHint,omitempty"`
 }
@@ -233,6 +236,13 @@ func (c *Client) Status() SessionStatus {
 }
 
 // StoppedChan yields thread IDs whenever the debuggee pauses on a breakpoint or step.
+// LastSpec returns the most recent LaunchSpec passed to Start.
+func (c *Client) LastSpec() LaunchSpec {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.spec
+}
+
 func (c *Client) StoppedChan() <-chan int64 { return c.stoppedCh }
 
 // Start spawns the DAP adapter binary, runs `initialize` + `launch` +
@@ -311,6 +321,17 @@ func (c *Client) Start(ctx context.Context, spec LaunchSpec, breakpoints []Break
 		"request": "launch",
 		"mode":    spec.Mode,
 		"program": spec.Program,
+	}
+	if spec.WorkingDir != "" {
+		launchArgs["cwd"] = spec.WorkingDir
+	}
+	if spec.Adapter == AdapterJava {
+		if spec.MainClass != "" {
+			launchArgs["mainClass"] = spec.MainClass
+		}
+		if len(spec.ClassPaths) > 0 {
+			launchArgs["classPaths"] = spec.ClassPaths
+		}
 	}
 	if spec.Mode == "test" && spec.TestFilter != "" {
 		launchArgs["args"] = []string{"-test.run", spec.TestFilter}
@@ -479,6 +500,32 @@ func (c *Client) Locals(ctx context.Context, frameID int64) ([]Variable, error) 
 	return vars, nil
 }
 
+// ChildVariables queries DAP `variables` for an expandable parent variable reference.
+func (c *Client) ChildVariables(ctx context.Context, variablesReference int64) ([]Variable, error) {
+	if !c.Status().Attached {
+		return nil, errors.New("dap: not attached")
+	}
+	if variablesReference <= 0 {
+		return []Variable{}, nil
+	}
+	vBody, err := c.request(ctx, "variables", map[string]any{
+		"variablesReference": variablesReference,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var vResp struct {
+		Variables []Variable `json:"variables"`
+	}
+	if err := json.Unmarshal(vBody, &vResp); err != nil {
+		return nil, err
+	}
+	if vResp.Variables == nil {
+		return []Variable{}, nil
+	}
+	return vResp.Variables, nil
+}
+
 // Evaluate evaluates a watch/hover expression in frameID.
 func (c *Client) Evaluate(ctx context.Context, frameID int64, expr string) (Variable, error) {
 	if !c.Status().Attached {
@@ -493,13 +540,19 @@ func (c *Client) Evaluate(ctx context.Context, frameID int64, expr string) (Vari
 		return Variable{}, err
 	}
 	var resp struct {
-		Result string `json:"result"`
-		Type   string `json:"type"`
+		Result             string `json:"result"`
+		Type               string `json:"type"`
+		VariablesReference int64  `json:"variablesReference"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return Variable{}, err
 	}
-	return Variable{Name: expr, Value: resp.Result, Type: resp.Type}, nil
+	return Variable{
+		Name:               expr,
+		Value:              resp.Result,
+		Type:               resp.Type,
+		VariablesReference: resp.VariablesReference,
+	}, nil
 }
 
 // Step issues one of `continue`, `next`, `stepIn`, `stepOut`, or `pause`.
@@ -569,8 +622,17 @@ func (c *Client) Stop(ctx context.Context) error {
 func (c *Client) failNotInstalled(spec LaunchSpec) (SessionStatus, error) {
 	c.mu.Lock()
 	c.attached = false
-	c.status = "delve_not_installed"
-	c.lastErr = fmt.Sprintf("debugger binary %q not found in PATH or GOPATH/bin", spec.Binary)
+	switch spec.Adapter {
+	case AdapterJava:
+		c.status = "java_dap_not_installed"
+		c.lastErr = fmt.Sprintf("Java debug adapter %q not found on PATH or in ~/.mach/tools", spec.Binary)
+	case AdapterDart:
+		c.status = "dart_not_installed"
+		c.lastErr = fmt.Sprintf("Dart debug adapter %q not found on PATH", spec.Binary)
+	default:
+		c.status = "delve_not_installed"
+		c.lastErr = fmt.Sprintf("debugger binary %q not found in PATH or GOPATH/bin", spec.Binary)
+	}
 	c.mu.Unlock()
 	return c.Status(), nil
 }

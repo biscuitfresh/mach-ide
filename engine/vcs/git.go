@@ -26,8 +26,9 @@ type RepoStatus struct {
 
 // GutterChange marks one line in the editor gutter for inline Git diff indicators.
 type GutterChange struct {
-	Line int    `json:"line"` // 1-based line in current file
-	Kind string `json:"kind"` // "added" | "modified" | "deleted"
+	Line      int    `json:"line"`                // 1-based line in current file
+	Kind      string `json:"kind"`                // "added" | "modified" | "deleted"
+	HunkIndex int    `json:"hunkIndex,omitempty"` // 0-based index into FileDiffResult.Hunks
 }
 
 // FileDiffResult holds structured hunks and gutter markers for a file.
@@ -227,6 +228,25 @@ func porcelainKind(b byte) StatusKind {
 	}
 }
 
+func buildGutterChanges(hunks []DiffHunk) []GutterChange {
+	gutter := make([]GutterChange, 0, len(hunks)*2)
+	for idx, h := range hunks {
+		switch {
+		case h.OldLines == 0 && h.NewLines > 0:
+			for ln := h.NewStartLine; ln < h.NewStartLine+h.NewLines; ln++ {
+				gutter = append(gutter, GutterChange{Line: max(1, ln), Kind: "added", HunkIndex: idx})
+			}
+		case h.NewLines == 0 && h.OldLines > 0:
+			gutter = append(gutter, GutterChange{Line: max(1, h.NewStartLine), Kind: "deleted", HunkIndex: idx})
+		default:
+			for ln := h.NewStartLine; ln < h.NewStartLine+h.NewLines; ln++ {
+				gutter = append(gutter, GutterChange{Line: max(1, ln), Kind: "modified", HunkIndex: idx})
+			}
+		}
+	}
+	return gutter
+}
+
 // FileDiff returns Myers DiffHunks and gutter markers for relPath comparing
 // HEAD vs index (when staged=true) or index/HEAD vs working tree (staged=false).
 func FileDiff(ctx context.Context, rootDir, relPath string, staged bool) (FileDiffResult, error) {
@@ -254,26 +274,34 @@ func FileDiff(ctx context.Context, rootDir, relPath string, staged bool) (FileDi
 	if hunks == nil {
 		hunks = []DiffHunk{}
 	}
-	gutter := make([]GutterChange, 0, len(hunks)*2)
-	for _, h := range hunks {
-		switch {
-		case h.OldLines == 0 && h.NewLines > 0:
-			for ln := h.NewStartLine; ln < h.NewStartLine+h.NewLines; ln++ {
-				gutter = append(gutter, GutterChange{Line: max(1, ln), Kind: "added"})
-			}
-		case h.NewLines == 0 && h.OldLines > 0:
-			gutter = append(gutter, GutterChange{Line: max(1, h.NewStartLine), Kind: "deleted"})
-		default:
-			for ln := h.NewStartLine; ln < h.NewStartLine+h.NewLines; ln++ {
-				gutter = append(gutter, GutterChange{Line: max(1, ln), Kind: "modified"})
-			}
-		}
-	}
 	return FileDiffResult{
 		Path:   cleanRel,
 		Staged: staged,
 		Hunks:  hunks,
-		Gutter: gutter,
+		Gutter: buildGutterChanges(hunks),
+	}, nil
+}
+
+// FileDiffWithText diffs an in-memory buffer string against the Git index (falling back to HEAD)
+// so editor gutter markers update live even before saving to disk.
+func FileDiffWithText(ctx context.Context, rootDir, relPath, currentText string) (FileDiffResult, error) {
+	cleanRel, err := sanitizeRelPath(rootDir, relPath)
+	if err != nil {
+		return FileDiffResult{}, err
+	}
+	oldText, _, indexErr := runGit(ctx, rootDir, nil, "show", ":"+cleanRel)
+	if indexErr != nil {
+		oldText, _, _ = runGit(ctx, rootDir, nil, "show", "HEAD:"+cleanRel)
+	}
+	hunks := DiffLines(oldText, currentText)
+	if hunks == nil {
+		hunks = []DiffHunk{}
+	}
+	return FileDiffResult{
+		Path:   cleanRel,
+		Staged: false,
+		Hunks:  hunks,
+		Gutter: buildGutterChanges(hunks),
 	}, nil
 }
 

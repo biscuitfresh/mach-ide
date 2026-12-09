@@ -48,6 +48,12 @@ type DiagnosticSpan struct {
 	Message  string `json:"message"`
 }
 
+// GitGutterMark identifies a Git working-tree diff marker on one 1-based line.
+type GitGutterMark struct {
+	Kind      string `json:"kind"`      // "added" | "modified" | "deleted"
+	HunkIndex int    `json:"hunkIndex"` // 0-based hunk index in vcs.FileDiffResult.Hunks
+}
+
 // DisplayLine contains everything a frontend needs to paint a single visible
 // visual row without holding a syntax tree or full text buffer in UI memory.
 type DisplayLine struct {
@@ -63,6 +69,12 @@ type DisplayLine struct {
 	HasError            bool               `json:"hasError,omitempty"`
 	HasBreakpoint       bool               `json:"hasBreakpoint,omitempty"`
 	BreakpointCondition string             `json:"breakpointCondition,omitempty"`
+	IsDebugActiveLine   bool               `json:"isDebugActiveLine,omitempty"`
+	DebugInlineValues   string             `json:"debugInlineValues,omitempty"`
+	GitChangeKind       string             `json:"gitChangeKind,omitempty"`
+	GitHunkIndex        int                `json:"gitHunkIndex,omitempty"`
+	HasBookmark         bool               `json:"hasBookmark,omitempty"`
+	BookmarkMnemonic    string             `json:"bookmarkMnemonic,omitempty"`
 	Coverage            string             `json:"coverage,omitempty"`   // "covered" | "uncovered"
 	InlineHint          string             `json:"inlineHint,omitempty"` // e.g. pprof CPU/alloc hint
 	InlayHints          []InlayHintSpan    `json:"inlayHints,omitempty"` // LSP or inferred parameter/type hints
@@ -86,13 +98,17 @@ type EditorDisplaySnapshot struct {
 	Lines          []DisplayLine   `json:"lines"`
 }
 
-// Options configures optional display planning features (soft-wrap width, breakpoints, coverage & pprof hints).
+// Options configures optional display planning features (soft-wrap width, breakpoints, debug frame, git gutter, bookmarks, coverage & pprof hints).
 type Options struct {
-	SoftWrapColumn  int
-	BreakpointLines map[int]string // 1-based line -> condition ("" if unconditional)
-	CoverageLines   map[int]string // 1-based line -> "covered" | "uncovered"
-	ProfileHints    map[int]string // 1-based line -> inline CPU/alloc annotation label
-	InlayHints      map[int][]InlayHintSpan // 1-based line -> LSP / inferred inline hints
+	SoftWrapColumn    int
+	BreakpointLines   map[int]string        // 1-based line -> condition ("" if unconditional)
+	DebugActiveLine   int                   // 1-based line currently paused in debugger (0 if none)
+	DebugInlineValues map[int]string        // 1-based line -> inline debug variable annotations
+	GitGutterLines    map[int]GitGutterMark // 1-based line -> Git diff marker + hunk index
+	BookmarkLines     map[int]string        // 1-based line -> mnemonic ("0".."9" or "" for unmarked)
+	CoverageLines     map[int]string        // 1-based line -> "covered" | "uncovered"
+	ProfileHints      map[int]string        // 1-based line -> inline CPU/alloc annotation label
+	InlayHints        map[int][]InlayHintSpan // 1-based line -> LSP / inferred inline hints
 
 	// Cache, when non-nil, memoizes whole-buffer gutter inspection and the
 	// foldable-node list across snapshots of an unchanged document.
@@ -243,6 +259,10 @@ func BuildSnapshotWithOptions(
 		}
 
 		bpCond, hasBP := opts.BreakpointLines[ln+1]
+		isDebugActive := opts.DebugActiveLine > 0 && opts.DebugActiveLine == ln+1
+		debugInline := opts.DebugInlineValues[ln+1]
+		gitMark := opts.GitGutterLines[ln+1]
+		bmMnemonic, hasBookmark := opts.BookmarkLines[ln+1]
 		covState := opts.CoverageLines[ln+1]
 		profHint := opts.ProfileHints[ln+1]
 
@@ -271,6 +291,12 @@ func BuildSnapshotWithOptions(
 				HasError:            errLines[ln],
 				HasBreakpoint:       hasBP,
 				BreakpointCondition: bpCond,
+				IsDebugActiveLine:   isDebugActive,
+				DebugInlineValues:   debugInline,
+				GitChangeKind:       gitMark.Kind,
+				GitHunkIndex:        gitMark.HunkIndex,
+				HasBookmark:         hasBookmark,
+				BookmarkMnemonic:    bmMnemonic,
 				Coverage:            covState,
 				InlineHint:          profHint,
 				InlayHints:          lineInlays,
@@ -301,20 +327,26 @@ func BuildSnapshotWithOptions(
 					}
 				}
 				row := DisplayLine{
-					LineNumber:      ln + 1,
-					WrapSegment:     segIdx,
-					ByteOffsetStart: lineByteStart + seg.colStart,
-					ColOffsetStart:  seg.colStart,
-					Text:            seg.text,
-					Tokens:          seg.tokens,
-					Diagnostics:     segDiags,
-					HasError:        errLines[ln],
+					LineNumber:        ln + 1,
+					WrapSegment:       segIdx,
+					ByteOffsetStart:   lineByteStart + seg.colStart,
+					ColOffsetStart:    seg.colStart,
+					Text:              seg.text,
+					Tokens:            seg.tokens,
+					Diagnostics:       segDiags,
+					HasError:          errLines[ln],
+					IsDebugActiveLine: isDebugActive,
 				}
 				if segIdx == 0 {
 					row.GutterIcon = g.icon
 					row.GutterTarget = g.name
 					row.HasBreakpoint = hasBP
 					row.BreakpointCondition = bpCond
+					row.DebugInlineValues = debugInline
+					row.GitChangeKind = gitMark.Kind
+					row.GitHunkIndex = gitMark.HunkIndex
+					row.HasBookmark = hasBookmark
+					row.BookmarkMnemonic = bmMnemonic
 					row.Coverage = covState
 					row.InlineHint = profHint
 					row.InlayHints = lineInlays

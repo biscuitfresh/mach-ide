@@ -14,6 +14,7 @@ import '../editor/interactive_editor.dart';
 import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
+import 'debug_panel.dart';
 import 'dock_splitter.dart';
 import 'find_in_files_dialog.dart';
 import 'folder_picker_dialog.dart';
@@ -22,6 +23,7 @@ import 'keymap_dialog.dart';
 import 'local_history_dialog.dart';
 import 'new_project_dialog.dart';
 import 'plugins_ai_dialog.dart';
+import 'recent_files_dialog.dart';
 import 'right_inspector_dock.dart';
 import 'run_configs_dialog.dart';
 import 'run_output_panel.dart';
@@ -87,7 +89,22 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
-  String _debugSummary = 'Delve / Dart DAP: idle (click Debug to launch adapter)';
+  String _debugSummary = 'Debugger: idle (click Go, Flutter, or Java to launch adapter)';
+  bool _debugAttached = false;
+  String _debugAdapter = '';
+  String _debugStatusLabel = 'idle';
+  String _debugInstallHint = '';
+  List<Map<String, dynamic>> _debugGoroutines = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _debugFrames = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _debugLocals = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _debugWatches = const <Map<String, dynamic>>[];
+  int _debugActiveThreadId = 0;
+  int _debugActiveFrameId = 0;
+  final FocusNode _debugEvalFocusNode = FocusNode();
+  bool _gitHunkPopoverOpen = false;
+  Map<String, dynamic>? _gitHunkPopoverData;
+  Offset _gitHunkPopoverAnchor = const Offset(96, 32);
+  Timer? _gitGutterDebounceTimer;
   String _polyglotSummary = 'API Bridge: click BRIDGE to inspect Go <-> Flutter links';
   List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
   String _gitBranch = '';
@@ -416,6 +433,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           }
           await _refreshWorkspaceTree();
           await _refreshGitBranchHeader();
+          await _refreshGitGutterForActiveDoc();
         } finally {
           _bootstrapFinished = true;
           _tryDismissStartupSplash();
@@ -470,6 +488,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     _splashMaxTimer?.cancel();
     _splashUnmountTimer?.cancel();
     _autoSaveTimer?.cancel();
+    _gitGutterDebounceTimer?.cancel();
+    _debugEvalFocusNode.dispose();
     _outputCopiedTimer?.cancel();
     _treeHoverExpandTimer?.cancel();
     _logPollTimer?.cancel();
@@ -730,6 +750,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   void _scheduleIdleAutoSave() {
+    _gitGutterDebounceTimer?.cancel();
+    _gitGutterDebounceTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted) return;
+      unawaited(_refreshGitGutterForActiveDoc());
+    });
     if (!_autoSaveEnabled) return;
     _autoSaveTimer?.cancel();
     _autoSaveTimer = Timer(const Duration(milliseconds: 1500), () {
@@ -770,11 +795,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
   Future<void> _refreshGitGutterForActiveDoc() async {
     final String path = _activeSnapshot.path;
+    final String docId = _activeSnapshot.docId;
     if (path.isEmpty) return;
     try {
       final dynamic raw = await widget.client.dispatchCommand(
-        'vcs.diff',
-        <String, dynamic>{'path': path},
+        'vcs.gutterDiff',
+        <String, dynamic>{
+          if (docId.isNotEmpty) 'docId': docId,
+          'path': path,
+        },
       );
       if (!mounted || raw is! Map<String, dynamic>) return;
       final Map<int, String> next = <int, String>{};
@@ -828,10 +857,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     final String p = _activeSnapshot.path;
     if (p.isEmpty) return;
     final int line1 = _activeSnapshot.activeLine + 1;
-    final int col1 = (_activeSnapshot.selections.isNotEmpty
-            ? _activeSnapshot.selections.first.headCol
-            : 0) +
-        1;
+    final int col0 = _activeSnapshot.selections.isNotEmpty
+        ? _activeSnapshot.selections.first.headCol
+        : 0;
+    final int col1 = col0 + 1;
     final (String, int, int) cur = (p, line1, col1);
     if (_navBackStack.isNotEmpty && _navBackStack.last == cur) return;
     _navBackStack.add(cur);
@@ -839,6 +868,202 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _navBackStack.removeAt(0);
     }
     _navForwardStack.clear();
+    unawaited(
+      widget.client.dispatchCommand(
+        'navigate.record',
+        <String, dynamic>{
+          'path': p,
+          if (_activeSnapshot.docId.isNotEmpty) 'docId': _activeSnapshot.docId,
+          'line': line1,
+          'col': col0,
+        },
+      ).catchError((_) => null),
+    );
+  }
+
+  Future<void> _openRecentFilesDialog() async {
+    final List<MachToolWindowEntry> toolWindows = <MachToolWindowEntry>[
+      const MachToolWindowEntry(id: 'project', label: 'Project', icon: Icons.folder_outlined, shortcut: 'Alt+1'),
+      const MachToolWindowEntry(id: 'run', label: 'Run', icon: Icons.play_circle_outline, shortcut: 'Alt+4'),
+      const MachToolWindowEntry(id: 'debug', label: 'Debug', icon: Icons.bug_report_outlined, shortcut: 'Shift+F9'),
+      const MachToolWindowEntry(id: 'problems', label: 'Problems', icon: Icons.error_outline, shortcut: 'Alt+6'),
+      const MachToolWindowEntry(id: 'git', label: 'Git', icon: Icons.account_tree_outlined),
+      const MachToolWindowEntry(id: 'terminal', label: 'Terminal', icon: Icons.terminal, shortcut: 'Alt+F12'),
+      const MachToolWindowEntry(id: 'usages', label: 'Usages', icon: Icons.manage_search, shortcut: 'Alt+F7'),
+      const MachToolWindowEntry(id: 'profiler', label: 'Profiler', icon: Icons.speed),
+      const MachToolWindowEntry(id: 'tools', label: 'HTTP / DB', icon: Icons.storage),
+    ];
+    final MachRecentSwitcherResult? res = await showDialog<MachRecentSwitcherResult>(
+      context: context,
+      builder: (BuildContext _) => MachRecentFilesDialog(
+        client: widget.client,
+        toolWindows: toolWindows,
+      ),
+    );
+    if (!mounted || res == null) return;
+    if (res.toolWindowId != null) {
+      final String id = res.toolWindowId!;
+      if (id == 'project') {
+        await _updateLayout(_layout.copyWith(showProject: true));
+      } else {
+        setState(() => _bottomTab = id);
+        await _updateLayout(_layout.copyWith(showBottom: true));
+      }
+      return;
+    }
+    if (res.filePath != null && res.filePath!.isNotEmpty) {
+      _recordNavLocation();
+      await _jumpToProblem(<String, dynamic>{
+        'path': res.filePath!,
+        'line': res.line,
+        'col': 1,
+      });
+    }
+  }
+
+  Future<void> _toggleBookmarkOnActiveLine({String mnemonic = ''}) async {
+    final EditorDisplaySnapshotDto focusedSnap =
+        (_layout.editorSplitMode == 'vertical' &&
+                _focusedEditorPane == 1 &&
+                _secondarySnapshotNotifier.value != null)
+            ? _secondarySnapshotNotifier.value!
+            : _activeSnapshot;
+    if (focusedSnap.docId.isEmpty && focusedSnap.path.isEmpty) return;
+    final int line1 = focusedSnap.activeLine + 1;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'navigate.toggleBookmark',
+        <String, dynamic>{
+          if (focusedSnap.docId.isNotEmpty) 'docId': focusedSnap.docId,
+          if (focusedSnap.path.isNotEmpty) 'path': focusedSnap.path,
+          'line': line1,
+          if (mnemonic.isNotEmpty) 'mnemonic': mnemonic,
+        },
+      );
+      await _refreshActiveSnapshot();
+      if (!mounted) return;
+      final String act = raw is Map<String, dynamic>
+          ? ((raw['action'] as String?) ?? 'toggled')
+          : 'toggled';
+      setState(() {
+        _statusMessage = 'Bookmark $act at line $line1${mnemonic.isNotEmpty ? ' [$mnemonic]' : ''}';
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'navigate.toggleBookmark failed: $err');
+      }
+    }
+  }
+
+  Future<void> _openBookmarksDialog() async {
+    final Map<String, dynamic>? chosen = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (BuildContext _) => MachBookmarksDialog(
+        client: widget.client,
+        onBookmarksChanged: () => unawaited(_refreshActiveSnapshot()),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    final String path = (chosen['path'] as String?) ?? '';
+    final int line = (chosen['line'] as num?)?.toInt() ?? 1;
+    if (path.isNotEmpty) {
+      _recordNavLocation();
+      await _jumpToProblem(<String, dynamic>{'path': path, 'line': line, 'col': 1});
+    }
+  }
+
+  Future<void> _openGitHunkPopover(
+    String docId,
+    String path,
+    int lineNumber,
+    Offset localAnchor,
+  ) async {
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'vcs.hunkAtLine',
+        <String, dynamic>{
+          if (docId.isNotEmpty) 'docId': docId,
+          if (path.isNotEmpty) 'path': path,
+          'line': lineNumber,
+        },
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      if ((raw['found'] as bool?) != true) {
+        setState(() => _gitHunkPopoverOpen = false);
+        return;
+      }
+      setState(() {
+        _completionOpen = false;
+        _hoverOpen = false;
+        _gitHunkPopoverOpen = true;
+        _gitHunkPopoverData = raw;
+        _gitHunkPopoverAnchor = Offset(localAnchor.dx + 12.0, localAnchor.dy + 4.0);
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.hunkAtLine failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stageGitPopoverHunk() async {
+    final Map<String, dynamic>? hunk = _gitHunkPopoverData;
+    if (hunk == null) return;
+    final String path = (hunk['path'] as String?) ?? _activeSnapshot.path;
+    final int idx = (hunk['hunkIndex'] as num?)?.toInt() ?? 0;
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.stage',
+        <String, dynamic>{'path': path, 'hunkIndex': idx},
+      );
+      if (!mounted) return;
+      setState(() {
+        _gitHunkPopoverOpen = false;
+        _statusMessage = 'Staged hunk #${idx + 1} in $path';
+      });
+      await _refreshGitGutterForActiveDoc();
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.stage hunk failed: $err');
+      }
+    }
+  }
+
+  Future<void> _rollbackGitPopoverHunk() async {
+    final Map<String, dynamic>? hunk = _gitHunkPopoverData;
+    if (hunk == null) return;
+    final String path = (hunk['path'] as String?) ?? _activeSnapshot.path;
+    final int idx = (hunk['hunkIndex'] as num?)?.toInt() ?? 0;
+    try {
+      await widget.client.dispatchCommand(
+        'vcs.rollbackHunk',
+        <String, dynamic>{'path': path, 'hunkIndex': idx},
+      );
+      if (!mounted) return;
+      setState(() {
+        _gitHunkPopoverOpen = false;
+        _statusMessage = 'Rolled back hunk #${idx + 1} in $path';
+      });
+      await _refreshGitGutterForActiveDoc();
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'vcs.rollbackHunk failed: $err');
+      }
+    }
+  }
+
+  Future<void> _copyGitPopoverOldLines() async {
+    final String oldText = (_gitHunkPopoverData?['oldText'] as String?) ?? '';
+    if (oldText.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: oldText));
+    if (mounted) {
+      setState(() {
+        _gitHunkPopoverOpen = false;
+        _statusMessage = 'Copied previous hunk lines to clipboard';
+      });
+    }
   }
 
   Future<void> _navigateBack() async {
@@ -4230,6 +4455,50 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           return;
         }
         break;
+      case 'navigate.back':
+        if (params == null) {
+          await _navigateBack();
+          return;
+        }
+        break;
+      case 'navigate.forward':
+        if (params == null) {
+          await _navigateForward();
+          return;
+        }
+        break;
+      case 'navigate.recentFiles':
+        if (params == null) {
+          await _openRecentFilesDialog();
+          return;
+        }
+        break;
+      case 'navigate.toggleBookmark':
+        if (params == null) {
+          await _toggleBookmarkOnActiveLine();
+          return;
+        }
+        break;
+      case 'navigate.listBookmarks':
+        if (params == null) {
+          await _openBookmarksDialog();
+          return;
+        }
+        break;
+      case 'debug.startJava':
+        if (params == null) {
+          await _startJavaDebugAndInspect();
+          return;
+        }
+        break;
+      case 'debug.eval':
+        if (params == null) {
+          setState(() => _bottomTab = 'debug');
+          await _updateLayout(_layout.copyWith(showBottom: true));
+          _debugEvalFocusNode.requestFocus();
+          return;
+        }
+        break;
       case 'prefs.set':
         if (params == null) {
           await _openSettingsDialog();
@@ -4653,9 +4922,32 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         const SingleActivator(LogicalKeyboardKey.keyT, control: true, shift: true):
             _reopenClosedTab,
         const SingleActivator(LogicalKeyboardKey.keyG, control: true): _openGoToLineDialog,
+        const SingleActivator(LogicalKeyboardKey.keyE, control: true): _openRecentFilesDialog,
+        const SingleActivator(LogicalKeyboardKey.f11): () =>
+            unawaited(_toggleBookmarkOnActiveLine()),
+        const SingleActivator(LogicalKeyboardKey.f11, shift: true): _openBookmarksDialog,
         const SingleActivator(LogicalKeyboardKey.f12, control: true): _openFileStructureDialog,
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): _navigateBack,
         const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): _navigateForward,
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true, alt: true): _navigateBack,
+        const SingleActivator(LogicalKeyboardKey.arrowRight, control: true, alt: true): _navigateForward,
+        const SingleActivator(LogicalKeyboardKey.f9): () {
+          if (_debugAttached) unawaited(_stepDebugger('continue'));
+        },
+        const SingleActivator(LogicalKeyboardKey.f8): () {
+          if (_debugAttached) unawaited(_stepDebugger('next'));
+        },
+        const SingleActivator(LogicalKeyboardKey.f7): () {
+          if (_debugAttached) unawaited(_stepDebugger('stepIn'));
+        },
+        const SingleActivator(LogicalKeyboardKey.f8, shift: true): () {
+          if (_debugAttached) unawaited(_stepDebugger('stepOut'));
+        },
+        const SingleActivator(LogicalKeyboardKey.f8, alt: true): () {
+          setState(() => _bottomTab = 'debug');
+          unawaited(_updateLayout(_layout.copyWith(showBottom: true)));
+          _debugEvalFocusNode.requestFocus();
+        },
         const SingleActivator(LogicalKeyboardKey.f6, shift: true): _openRenameSymbolDialog,
         const SingleActivator(LogicalKeyboardKey.tab, control: true): _cycleNextTab,
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
@@ -4666,6 +4958,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _triggerHover(const Offset(110, 44)),
       },
       child: FocusScope(
+        autofocus: true,
         child: Scaffold(
           backgroundColor: tokens.headerBg,
           body: Stack(
@@ -4970,10 +5263,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   void _dismissEditorOverlays() {
-    if (_completionOpen || _hoverOpen) {
+    if (_completionOpen || _hoverOpen || _gitHunkPopoverOpen) {
       setState(() {
         _completionOpen = false;
         _hoverOpen = false;
+        _gitHunkPopoverOpen = false;
       });
     }
   }
@@ -5351,6 +5645,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 onContextMenu: _showEditorContextMenu,
                 onCtrlClickSymbol: (int logicalLine, int col) =>
                     unawaited(_ctrlClickJumpToDeclaration(snap.docId, logicalLine, col)),
+                onClickGitGutter: (int lineNumber, Offset localAnchor) =>
+                    unawaited(_openGitHunkPopover(snap.docId, snap.path, lineNumber, localAnchor)),
+                onNavigateBack: () => unawaited(_navigateBack()),
+                onNavigateForward: () => unawaited(_navigateForward()),
                 completionOpen: _completionOpen && paneIndex == _focusedEditorPane,
                 onCompletionMove: _moveCompletionSelection,
                 onCompletionAccept: _acceptCompletion,
@@ -5418,10 +5716,24 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         final double compTop = _completionAnchor.dy.clamp(8.0, (maxH - 238.0).clamp(8.0, double.infinity));
         final double hoverLeft = _hoverAnchor.dx.clamp(12.0, (maxW - 392.0).clamp(12.0, double.infinity));
         final double hoverTop = _hoverAnchor.dy.clamp(8.0, (maxH - 180.0).clamp(8.0, double.infinity));
+        final double gitPopLeft = _gitHunkPopoverAnchor.dx.clamp(12.0, (maxW - 452.0).clamp(12.0, double.infinity));
+        final double gitPopTop = _gitHunkPopoverAnchor.dy.clamp(8.0, (maxH - 270.0).clamp(8.0, double.infinity));
 
         return Stack(
           children: <Widget>[
             Positioned.fill(child: editorBody),
+            if (_gitHunkPopoverOpen && _gitHunkPopoverData != null)
+              Positioned(
+                left: gitPopLeft,
+                top: gitPopTop,
+                child: MachGitHunkPopover(
+                  hunk: _gitHunkPopoverData!,
+                  onStageHunk: () => unawaited(_stageGitPopoverHunk()),
+                  onRollbackHunk: () => unawaited(_rollbackGitPopoverHunk()),
+                  onCopyOldLines: () => unawaited(_copyGitPopoverOldLines()),
+                  onClose: () => setState(() => _gitHunkPopoverOpen = false),
+                ),
+              ),
             if (_completionOpen)
               Positioned(
                 left: compLeft,
@@ -6481,6 +6793,43 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       padding: const EdgeInsets.symmetric(horizontal: 10),
       child: Row(
         children: <Widget>[
+          Tooltip(
+            message: 'Navigate Back (Ctrl+Alt+Left)',
+            child: InkWell(
+              key: const Key('mach_nav_back_btn'),
+              borderRadius: BorderRadius.circular(3),
+              onTap: _navBackStack.isNotEmpty ? () => unawaited(_navigateBack()) : null,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                child: Icon(
+                  Icons.arrow_back,
+                  size: 13,
+                  color: _navBackStack.isNotEmpty
+                      ? tokens.textPrimary
+                      : tokens.textSecondary.withValues(alpha: 0.35),
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Navigate Forward (Ctrl+Alt+Right)',
+            child: InkWell(
+              key: const Key('mach_nav_forward_btn'),
+              borderRadius: BorderRadius.circular(3),
+              onTap: _navForwardStack.isNotEmpty ? () => unawaited(_navigateForward()) : null,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                child: Icon(
+                  Icons.arrow_forward,
+                  size: 13,
+                  color: _navForwardStack.isNotEmpty
+                      ? tokens.textPrimary
+                      : tokens.textSecondary.withValues(alpha: 0.35),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -6576,6 +6925,30 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 6),
           ],
+          Tooltip(
+            message: 'Recent Files (Ctrl+E)',
+            child: InkWell(
+              key: const Key('mach_breadcrumb_recent_btn'),
+              onTap: _openRecentFilesDialog,
+              borderRadius: BorderRadius.circular(3),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Icon(Icons.history, size: 13, color: tokens.textSecondary),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Bookmarks (Shift+F11 · F11 to toggle)',
+            child: InkWell(
+              key: const Key('mach_breadcrumb_bookmarks_btn'),
+              onTap: _openBookmarksDialog,
+              borderRadius: BorderRadius.circular(3),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Icon(Icons.bookmark_border, size: 13, color: tokens.textSecondary),
+              ),
+            ),
+          ),
           Tooltip(
             message: 'File Structure (Ctrl+F12)',
             child: InkWell(
@@ -7084,8 +7457,114 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  void _applyDebugInspectResult(dynamic inspRes, {dynamic startRes}) {
+    final Map<String, dynamic>? startMap =
+        startRes is Map<String, dynamic> ? startRes : null;
+    final Map<String, dynamic>? inspMap =
+        inspRes is Map<String, dynamic> ? inspRes : null;
+    final Map<String, dynamic>? statusMap =
+        (inspMap?['status'] is Map<String, dynamic>)
+            ? inspMap!['status'] as Map<String, dynamic>
+            : startMap;
+
+    final bool attached = (inspMap?['attached'] as bool?) ??
+        (startMap?['attached'] as bool?) ??
+        (statusMap?['attached'] as bool?) ??
+        false;
+    final String adapter = (startMap?['adapter'] as String?) ??
+        (statusMap?['adapter'] as String?) ??
+        _debugAdapter;
+    final String status = (startMap?['status'] as String?) ??
+        (statusMap?['status'] as String?) ??
+        (attached ? 'running' : 'idle');
+    final String hint = (startMap?['installHint'] as String?) ??
+        (statusMap?['installHint'] as String?) ??
+        (startMap?['lastError'] as String?) ??
+        '';
+    final List<Map<String, dynamic>> goroutines =
+        (inspMap?['goroutines'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+    final List<Map<String, dynamic>> frames =
+        (inspMap?['frames'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+    final List<Map<String, dynamic>> locals =
+        (inspMap?['locals'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+    final List<Map<String, dynamic>> watches =
+        (inspMap?['watches'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+    final int activeTid = (inspMap?['activeThreadId'] as num?)?.toInt() ?? 0;
+    final int activeFid = (inspMap?['activeFrameId'] as num?)?.toInt() ?? 0;
+
+    setState(() {
+      _debugAttached = attached;
+      _debugAdapter = adapter;
+      _debugStatusLabel = status;
+      _debugInstallHint = hint;
+      _debugGoroutines = goroutines;
+      _debugFrames = frames;
+      _debugLocals = locals;
+      if (inspMap != null && inspMap.containsKey('watches')) {
+        _debugWatches = watches;
+      }
+      _debugActiveThreadId = activeTid;
+      _debugActiveFrameId = activeFid;
+      _debugSummary = attached
+          ? '$adapter: $status · ${goroutines.length} threads · ${frames.length} frames · ${locals.length} locals'
+          : '$adapter: $status (attached: false)${hint.isNotEmpty ? ' · $hint' : ''}';
+    });
+  }
+
+  Future<void> _refreshDebugState({int? threadId, int? frameId}) async {
+    try {
+      final dynamic inspRes = await widget.client.dispatchCommand(
+        'debug.inspect',
+        <String, dynamic>{
+          if (threadId != null && threadId > 0) 'threadId': threadId,
+          if (frameId != null && frameId > 0) 'frameId': frameId,
+        },
+      );
+      if (!mounted) return;
+      _applyDebugInspectResult(inspRes);
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _debugSummary = 'debug.inspect failed: $err');
+      }
+    }
+  }
+
+  Future<void> _stepDebugger(String action) async {
+    try {
+      final dynamic stepRes = await widget.client.dispatchCommand(
+        'debug.step',
+        <String, dynamic>{
+          'action': action,
+          if (_debugActiveThreadId > 0) 'threadId': _debugActiveThreadId,
+        },
+      );
+      if (!mounted) return;
+      final dynamic inspRes = await widget.client.dispatchCommand(
+        'debug.inspect',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      _applyDebugInspectResult(inspRes, startRes: stepRes);
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _statusMessage = 'debug.step($action) failed: $err');
+      }
+    }
+  }
+
   Future<void> _startDelveAndInspect() async {
     setState(() => _bottomTab = 'debug');
+    await _updateLayout(_layout.copyWith(showBottom: true));
     try {
       final dynamic startRes = await widget.client.dispatchCommand(
         'debug.startDelve',
@@ -7100,26 +7579,62 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         const <String, dynamic>{},
       );
       if (!mounted) return;
-      final bool attached =
-          startRes is Map<String, dynamic> && (startRes['attached'] as bool? ?? false);
-      final String status =
-          startRes is Map<String, dynamic> ? (startRes['status'] as String? ?? 'idle') : 'idle';
-      final String hint =
-          startRes is Map<String, dynamic> ? (startRes['installHint'] as String? ?? '') : '';
-      final List<dynamic> goroutines = inspRes is Map<String, dynamic>
-          ? (inspRes['goroutines'] as List<dynamic>? ?? const <dynamic>[])
-          : const <dynamic>[];
-      final List<dynamic> locals = inspRes is Map<String, dynamic>
-          ? (inspRes['locals'] as List<dynamic>? ?? const <dynamic>[])
-          : const <dynamic>[];
-      setState(() {
-        _debugSummary = attached
-            ? 'Delve DAP: $status · ${goroutines.length} goroutines · ${locals.length} locals'
-            : 'Delve DAP: $status (attached: false)${hint.isNotEmpty ? ' · install: $hint' : ''}';
-      });
+      _applyDebugInspectResult(inspRes, startRes: startRes);
+      await _refreshActiveSnapshot();
     } catch (err) {
       if (mounted) {
         setState(() => _debugSummary = 'debug.startDelve failed: $err');
+      }
+    }
+  }
+
+  Future<void> _startFlutterDebugAndInspect() async {
+    setState(() => _bottomTab = 'debug');
+    await _updateLayout(_layout.copyWith(showBottom: true));
+    try {
+      final dynamic startRes = await widget.client.dispatchCommand(
+        'debug.startDart',
+        <String, dynamic>{
+          if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+            'workingDir': _currentWorkspaceDir,
+        },
+      );
+      final dynamic inspRes = await widget.client.dispatchCommand(
+        'debug.inspect',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      _applyDebugInspectResult(inspRes, startRes: startRes);
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _debugSummary = 'debug.startDart failed: $err');
+      }
+    }
+  }
+
+  Future<void> _startJavaDebugAndInspect() async {
+    setState(() => _bottomTab = 'debug');
+    await _updateLayout(_layout.copyWith(showBottom: true));
+    try {
+      final dynamic startRes = await widget.client.dispatchCommand(
+        'debug.startJava',
+        <String, dynamic>{
+          'mode': 'debug',
+          if (_currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty)
+            'workingDir': _currentWorkspaceDir,
+        },
+      );
+      final dynamic inspRes = await widget.client.dispatchCommand(
+        'debug.inspect',
+        const <String, dynamic>{},
+      );
+      if (!mounted) return;
+      _applyDebugInspectResult(inspRes, startRes: startRes);
+      await _refreshActiveSnapshot();
+    } catch (err) {
+      if (mounted) {
+        setState(() => _debugSummary = 'debug.startJava failed: $err');
       }
     }
   }
@@ -9195,7 +9710,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       InkWell(
                         onTap: () => setState(() => _bottomTab = 'debug'),
                         child: Text(
-                          'DEBUG (DELVE)',
+                          'DEBUG',
                           style: TextStyle(
                             color: _bottomTab == 'debug' ? tokens.accent : tokens.textSecondary,
                             fontSize: 11,
@@ -9417,33 +9932,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                   icon: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
                   onPressed: _restartTerminalSession,
-                ),
-              ],
-              if (_bottomTab == 'debug') ...<Widget>[
-                IconButton(
-                  tooltip: 'Debug Go Target (Delve)',
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(24, 24),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                  icon: Icon(Icons.bug_report_outlined, size: 15, color: tokens.runGreen),
-                  onPressed: _startDelveAndInspect,
-                ),
-                IconButton(
-                  tooltip: 'Step Over (F8)',
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(24, 24),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                  icon: Icon(Icons.redo, size: 14, color: tokens.textSecondary),
-                  onPressed: () => _invokeCommand(
-                    'debug.step',
-                    const <String, dynamic>{'action': 'next'},
-                  ),
                 ),
               ],
               if (_bottomTab == 'run' &&
@@ -9853,6 +10341,38 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         onJumpToStackLink: (String path, int line, int col) =>
             unawaited(_jumpToRunStackLink(path, line, col)),
         onOpenSdkSettings: () => unawaited(_openSettingsDialog(initialSection: 'sdks')),
+      );
+    }
+    if (_bottomTab == 'debug') {
+      return MachDebugPanel(
+        client: widget.client,
+        attached: _debugAttached,
+        adapter: _debugAdapter,
+        statusLabel: _debugStatusLabel,
+        installHint: _debugInstallHint,
+        goroutines: _debugGoroutines,
+        frames: _debugFrames,
+        locals: _debugLocals,
+        watches: _debugWatches,
+        activeThreadId: _debugActiveThreadId,
+        activeFrameId: _debugActiveFrameId,
+        evalFocusNode: _debugEvalFocusNode,
+        onStartGo: () => unawaited(_startDelveAndInspect()),
+        onStartFlutter: () => unawaited(_startFlutterDebugAndInspect()),
+        onStartJava: () => unawaited(_startJavaDebugAndInspect()),
+        onStep: (String action) => unawaited(_stepDebugger(action)),
+        onRefresh: () => unawaited(_refreshDebugState()),
+        onSelectThread: (int tid) => unawaited(_refreshDebugState(threadId: tid)),
+        onSelectFrame: (int fid) => unawaited(
+          _refreshDebugState(threadId: _debugActiveThreadId, frameId: fid),
+        ),
+        onJumpToLocation: (String path, int line) {
+          _recordNavLocation();
+          unawaited(_jumpToProblem(<String, dynamic>{'path': path, 'line': line, 'col': 1}));
+        },
+        onWatchesChanged: (List<Map<String, dynamic>> next) {
+          setState(() => _debugWatches = next);
+        },
       );
     }
     final String bodyText = _debugSummary;

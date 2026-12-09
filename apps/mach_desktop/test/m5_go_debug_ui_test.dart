@@ -40,8 +40,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.dispatchedCommands, contains('navigate.goToDeclaration'));
 
-    // 4. Switch bottom dock to `DEBUG (DELVE)` and launch Delve -> honest unattached status.
-    await tester.tap(find.text('DEBUG (DELVE)'));
+    // 4. Switch bottom dock to `DEBUG` and launch Delve -> honest unattached status.
+    await tester.tap(find.text('DEBUG'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Debug Go Target (Delve)'));
     await tester.pumpAndSettle();

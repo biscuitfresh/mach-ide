@@ -488,13 +488,16 @@ class CodeCanvasRenderBox extends RenderBox {
   }
 
   /// Returns a [GutterHoverHit] when [localPosition] hovers over a clickable
-  /// gutter control (run play icon, fold chevron, or breakpoint margin).
+  /// gutter control (git diff bar, run play icon, fold chevron, or breakpoint margin).
   GutterHoverHit? hitTestGutterAction(Offset localPosition) {
     final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
     if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
       return null;
     }
     final DisplayLineDto row = _snapshot.lines[rowIdx];
+    if (hitTestGitGutter(localPosition) != null) {
+      return GutterHoverHit(kind: 'git', lineNumber: row.lineNumber);
+    }
     if (hitTestRunGutter(localPosition) != null) {
       return GutterHoverHit(kind: 'run', lineNumber: row.lineNumber);
     }
@@ -505,6 +508,40 @@ class CodeCanvasRenderBox extends RenderBox {
       return GutterHoverHit(kind: 'breakpoint', lineNumber: row.lineNumber);
     }
     return null;
+  }
+
+  String _effectiveGitKindForRow(DisplayLineDto row) {
+    if (row.gitChangeKind.isNotEmpty) return row.gitChangeKind;
+    if (_gitLineChanges.isEmpty) return '';
+    return _gitLineChanges[row.lineNumber] ?? '';
+  }
+
+  String _effectiveGitKindForLine(int lineNumber) {
+    for (final DisplayLineDto r in _snapshot.lines) {
+      if (r.lineNumber == lineNumber && r.gitChangeKind.isNotEmpty) {
+        return r.gitChangeKind;
+      }
+    }
+    return _gitLineChanges[lineNumber] ?? '';
+  }
+
+  /// Returns 1-based line number if [localPosition] hits a Git diff marker on the gutter edge.
+  int? hitTestGitGutter(Offset localPosition) {
+    if (localPosition.dx < gutterWidth - 6.0 || localPosition.dx > gutterWidth + 3.0) {
+      return null;
+    }
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    if (row.gutterIcon.isNotEmpty && localPosition.dx < gutterWidth - 2.5) {
+      return null;
+    }
+    if (_effectiveGitKindForRow(row).isEmpty) {
+      return null;
+    }
+    return row.lineNumber;
   }
 
   /// Returns 0-based logical line if [localPosition] hits a foldable gutter chevron.
@@ -715,7 +752,21 @@ class CodeCanvasRenderBox extends RenderBox {
       final int rowByteLen = isAscii ? row.text.length : utf8.encode(row.text).length;
       final int rowByteEnd = row.byteOffsetStart + rowByteLen;
 
-      if (isActive) {
+      if (row.isDebugActiveLine) {
+        canvas.drawRect(
+          Rect.fromLTWH(
+            offset.dx + gutterWidth + 1.0,
+            rowTop,
+            size.width - gutterWidth - 1.0,
+            rowH,
+          ),
+          Paint()..color = _tokens.accent.withValues(alpha: 0.18),
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(offset.dx + gutterWidth + 1.0, rowTop, 2.5, rowH),
+          Paint()..color = _tokens.accent,
+        );
+      } else if (isActive) {
         canvas.drawRect(
           Rect.fromLTWH(
             offset.dx + gutterWidth + 1.0,
@@ -810,7 +861,8 @@ class CodeCanvasRenderBox extends RenderBox {
       }
 
       // 2b. Coverage gutter stripe (`covered` -> runGreen, `uncovered` -> errorRed)
-      //     or subtle, seamlessly-joined Git gutter change bars.
+      //     or subtle, seamlessly-joined Git gutter change bars (clickable for inline hunk popover).
+      final String gitKind = _effectiveGitKindForRow(row);
       if (row.coverage.isNotEmpty && row.wrapSegment == 0) {
         final Color covColor =
             row.coverage == 'covered' ? _tokens.runGreen : _tokens.errorRed;
@@ -818,17 +870,18 @@ class CodeCanvasRenderBox extends RenderBox {
           Rect.fromLTWH(offset.dx + 1.0, rowTop + 1.0, 3.0, rowH - 2.0),
           Paint()..color = covColor,
         );
-      } else if (_gitLineChanges.isNotEmpty) {
-        final String? gitKind = _gitLineChanges[row.lineNumber];
+      } else if (gitKind.isNotEmpty) {
+        final bool gitHovered = _hoveredGutter?.kind == 'git' &&
+            _hoveredGutter?.lineNumber == row.lineNumber;
         if (gitKind == 'deleted') {
           if (row.wrapSegment == 0) {
             final double tipX = offset.dx + gutterWidth - 0.5;
-            final double baseX = tipX - 4.0;
+            final double baseX = tipX - (gitHovered ? 5.5 : 4.0);
             final double midY = rowTop + rowH - 2.5;
             final Path notch = Path()
-              ..moveTo(baseX, midY - 2.5)
+              ..moveTo(baseX, midY - (gitHovered ? 3.5 : 2.5))
               ..lineTo(tipX, midY)
-              ..lineTo(baseX, midY + 2.5)
+              ..lineTo(baseX, midY + (gitHovered ? 3.5 : 2.5))
               ..close();
             canvas.drawPath(notch, _gitDeletedPaint);
           }
@@ -837,32 +890,33 @@ class CodeCanvasRenderBox extends RenderBox {
           final bool prevVisibleSame = i > 0 &&
               (visibleRows[i - 1].lineNumber == row.lineNumber ||
                   (visibleRows[i - 1].lineNumber == row.lineNumber - 1 &&
-                      _gitLineChanges[visibleRows[i - 1].lineNumber] == gitKind));
+                      _effectiveGitKindForRow(visibleRows[i - 1]) == gitKind));
           if (!prevVisibleSame) {
             int endIdx = i;
             while (endIdx + 1 < visibleRows.length) {
               final int curLine = visibleRows[endIdx].lineNumber;
               final int nextLine = visibleRows[endIdx + 1].lineNumber;
               if (nextLine == curLine ||
-                  (nextLine == curLine + 1 && _gitLineChanges[nextLine] == gitKind)) {
+                  (nextLine == curLine + 1 && _effectiveGitKindForRow(visibleRows[endIdx + 1]) == gitKind)) {
                 endIdx++;
               } else {
                 break;
               }
             }
             final bool continuesAbove =
-                row.wrapSegment > 0 || _gitLineChanges[row.lineNumber - 1] == gitKind;
+                row.wrapSegment > 0 || _effectiveGitKindForLine(row.lineNumber - 1) == gitKind;
             final int endLine = visibleRows[endIdx].lineNumber;
-            final bool continuesBelow = _gitLineChanges[endLine + 1] == gitKind;
-            final double barLeft = offset.dx + gutterWidth - 2.5;
-            final double barRight = barLeft + 2.0;
+            final bool continuesBelow = _effectiveGitKindForLine(endLine + 1) == gitKind;
+            final double barWidth = gitHovered ? 3.5 : 2.5;
+            final double barLeft = offset.dx + gutterWidth - barWidth - 0.5;
+            final double barRight = barLeft + barWidth;
             final double barTop = continuesAbove ? rowTop : rowTop + 2.0;
             final double endRowBottom = offset.dy + topPadding + (endIdx + 1) * rowH;
             final double barBottom = continuesBelow ? endRowBottom : endRowBottom - 2.0;
             final Paint barPaint =
                 gitKind == 'added' ? _gitAddedPaint : _gitModifiedPaint;
-            final Radius topR = continuesAbove ? Radius.zero : const Radius.circular(1.0);
-            final Radius botR = continuesBelow ? Radius.zero : const Radius.circular(1.0);
+            final Radius topR = continuesAbove ? Radius.zero : const Radius.circular(1.2);
+            final Radius botR = continuesBelow ? Radius.zero : const Radius.circular(1.2);
             canvas.drawRRect(
               RRect.fromLTRBAndCorners(
                 barLeft,
@@ -880,7 +934,7 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
-      // 3. Breakpoint dot in left gutter margin (with subtle hover ghost/ring)
+      // 3. Breakpoint dot, Debug execution arrow, and Bookmark ribbon in left gutter margin
       final bool bpHovered = row.wrapSegment == 0 &&
           _hoveredGutter?.kind == 'breakpoint' &&
           _hoveredGutter?.lineNumber == row.lineNumber;
@@ -904,6 +958,41 @@ class CodeCanvasRenderBox extends RenderBox {
             4.0,
             Paint()..color = _tokens.errorRed.withValues(alpha: 0.45),
           );
+        }
+      }
+      if (row.isDebugActiveLine && row.wrapSegment == 0) {
+        final double ax = offset.dx + (row.hasBreakpoint ? 17.0 : 8.0);
+        final double cy = rowTop + rowH / 2;
+        final Path arrow = Path()
+          ..moveTo(ax, cy - 4.0)
+          ..lineTo(ax + 6.5, cy)
+          ..lineTo(ax, cy + 4.0)
+          ..close();
+        canvas.drawPath(arrow, Paint()..color = _tokens.accent);
+      } else if (row.hasBookmark && row.wrapSegment == 0) {
+        final double bx = offset.dx + (row.hasBreakpoint ? 17.5 : 7.0);
+        final double by = rowTop + (rowH - 10.0) / 2;
+        final Path ribbon = Path()
+          ..moveTo(bx, by)
+          ..lineTo(bx + 7.0, by)
+          ..lineTo(bx + 7.0, by + 10.0)
+          ..lineTo(bx + 3.5, by + 7.2)
+          ..lineTo(bx, by + 10.0)
+          ..close();
+        canvas.drawPath(ribbon, Paint()..color = _tokens.syntaxFunction);
+        if (row.bookmarkMnemonic.isNotEmpty) {
+          final ui.Paragraph mnemPara = _buildEphemeralLeftParagraph(
+            row.bookmarkMnemonic,
+            ui.TextStyle(
+              color: _tokens.canvasBg,
+              fontFamily: 'JetBrainsMono',
+              fontSize: 7.5,
+              fontWeight: FontWeight.w700,
+            ),
+            12.0,
+          );
+          canvas.drawParagraph(mnemPara, Offset(bx + 1.4, by + 0.2));
+          mnemPara.dispose();
         }
       }
 
@@ -1027,8 +1116,31 @@ class CodeCanvasRenderBox extends RenderBox {
         badgePara.dispose();
       }
 
-      // 7b. Inline pprof CPU/allocation hint pill & LSP Inlay Hints
+      // 7b. Inline debug values, pprof CPU/allocation hint pill & LSP Inlay Hints
       double trailingHintX = codeStartX + codePara.longestLine + 14.0;
+      if (row.debugInlineValues.isNotEmpty && row.wrapSegment == 0) {
+        final String dbgText = '  ${row.debugInlineValues}  ';
+        final ui.Paragraph dbgPara = _buildEphemeralLeftParagraph(
+          dbgText,
+          ui.TextStyle(
+            color: _tokens.accent,
+            fontFamily: 'JetBrainsMono',
+            fontSize: math.max(10.0, _fontSize - 2.0),
+          ),
+          420.0,
+        );
+        final double pillW = dbgPara.longestLine + 4.0;
+        if (trailingHintX + pillW < size.width - 8.0) {
+          final RRect dbgRect = RRect.fromRectAndRadius(
+            Rect.fromLTWH(trailingHintX, rowTop + 2.0, pillW, rowH - 4.0),
+            Radius.circular(_tokens.cornerRadius / 2),
+          );
+          canvas.drawRRect(dbgRect, Paint()..color = _tokens.accent.withValues(alpha: 0.14));
+          canvas.drawParagraph(dbgPara, Offset(trailingHintX + 2.0, rowTop + 3.0));
+          trailingHintX += pillW + 8.0;
+        }
+        dbgPara.dispose();
+      }
       if (row.inlineHint.isNotEmpty && row.wrapSegment == 0) {
         final String hintText = ' ${row.inlineHint} ';
         final ui.Paragraph hintPara = _buildEphemeralLeftParagraph(
