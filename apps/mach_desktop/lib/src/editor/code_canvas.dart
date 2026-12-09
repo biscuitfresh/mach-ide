@@ -198,6 +198,7 @@ class CodeCanvasRenderBox extends RenderBox {
   late Paint _foldExpandedPaint;
   late Paint _foldCollapsedPaint;
   late Paint _indentGuidePaint;
+  late Paint _activeIndentGuidePaint;
   late Paint _wordOccurPaint;
   late Paint _bracketFillPaint;
   late Paint _bracketStrokePaint;
@@ -315,6 +316,9 @@ class CodeCanvasRenderBox extends RenderBox {
     _indentGuidePaint = Paint()
       ..color = _tokens.borderSubtle.withValues(alpha: isLight ? 0.65 : 0.45)
       ..strokeWidth = 1.0;
+    _activeIndentGuidePaint = Paint()
+      ..color = _tokens.accent.withValues(alpha: 0.45)
+      ..strokeWidth = 1.2;
     _wordOccurPaint = Paint()..color = _tokens.foldBadgeBg;
     _bracketFillPaint = Paint()..color = _tokens.selectionBg;
     _bracketStrokePaint = Paint()
@@ -498,6 +502,9 @@ class CodeCanvasRenderBox extends RenderBox {
     if (hitTestGitGutter(localPosition) != null) {
       return GutterHoverHit(kind: 'git', lineNumber: row.lineNumber);
     }
+    if (hitTestQuickFixLightbulb(localPosition) != null) {
+      return GutterHoverHit(kind: 'quickfix', lineNumber: row.lineNumber);
+    }
     if (hitTestRunGutter(localPosition) != null) {
       return GutterHoverHit(kind: 'run', lineNumber: row.lineNumber);
     }
@@ -523,6 +530,22 @@ class CodeCanvasRenderBox extends RenderBox {
       }
     }
     return _gitLineChanges[lineNumber] ?? '';
+  }
+
+  /// Returns 1-based line number if [localPosition] hits the active-line Quick-Fix Lightbulb.
+  int? hitTestQuickFixLightbulb(Offset localPosition) {
+    if (localPosition.dx < 14.0 || localPosition.dx > 28.0) {
+      return null;
+    }
+    final int rowIdx = ((localPosition.dy - topPadding) / lineHeight).floor();
+    if (rowIdx < 0 || rowIdx >= _snapshot.lines.length) {
+      return null;
+    }
+    final DisplayLineDto row = _snapshot.lines[rowIdx];
+    final bool isActive = (row.lineNumber - 1) == _snapshot.activeLine;
+    if (!isActive || row.wrapSegment != 0) return null;
+    if (!row.hasError && row.diagnostics.isEmpty) return null;
+    return row.lineNumber;
   }
 
   /// Returns 1-based line number if [localPosition] hits a Git diff marker on the gutter edge.
@@ -732,13 +755,24 @@ class CodeCanvasRenderBox extends RenderBox {
     final Paint foldExpandedPaint = _foldExpandedPaint;
     final Paint foldCollapsedPaint = _foldCollapsedPaint;
     final Paint indentGuidePaint = _indentGuidePaint;
+    final Paint activeIndentGuidePaint = _activeIndentGuidePaint;
     final Paint wordOccurPaint = _wordOccurPaint;
     final Paint bracketFillPaint = _bracketFillPaint;
     final Paint bracketStrokePaint = _bracketStrokePaint;
     final Paint errorPaint = _errorPaint;
 
-    // Fast O(visible rows) bracket match & caret-word occurrence detection.
+    // Fast O(visible rows) bracket match, active indent level, & caret-word occurrence detection.
     final ((int, int), (int, int))? bracketPair = _findVisibleBracketPair();
+    int activeIndentStop = 0;
+    for (final DisplayLineDto r in _snapshot.lines) {
+      if ((r.lineNumber - 1) == _snapshot.activeLine && r.wrapSegment == 0) {
+        final int lead = _leadingVisualIndentCols(r.text, _tabSize);
+        if (lead >= _tabSize) {
+          activeIndentStop = (lead ~/ _tabSize) * _tabSize;
+        }
+        break;
+      }
+    }
     final String? caretWord = _extractCaretWord();
 
     for (int i = 0; i < _snapshot.lines.length; i++) {
@@ -806,14 +840,18 @@ class CodeCanvasRenderBox extends RenderBox {
         }
       }
 
-      // 2a. Subtle vertical indent guides at each leading tab stop
+      // 2a. Subtle vertical indent guides at each leading tab stop (active block guide highlighted)
       if (row.text.isNotEmpty) {
         final int firstCu = row.text.codeUnitAt(0);
         if (firstCu == 0x20 || firstCu == 0x09) {
           final int leadVisCols = _leadingVisualIndentCols(row.text, _tabSize);
           for (int gCol = _tabSize; gCol <= leadVisCols; gCol += _tabSize) {
             final double gx = codeStartX + gCol * glyphW;
-            canvas.drawLine(Offset(gx, rowTop), Offset(gx, rowTop + rowH), indentGuidePaint);
+            final Paint gPaint =
+                (activeIndentStop > 0 && gCol == activeIndentStop)
+                    ? activeIndentGuidePaint
+                    : indentGuidePaint;
+            canvas.drawLine(Offset(gx, rowTop), Offset(gx, rowTop + rowH), gPaint);
           }
         }
       }
@@ -994,6 +1032,37 @@ class CodeCanvasRenderBox extends RenderBox {
           canvas.drawParagraph(mnemPara, Offset(bx + 1.4, by + 0.2));
           mnemPara.dispose();
         }
+      }
+
+      // 3b. Active-line Quick-Fix Lightbulb (`Alt+Enter`) on lines with diagnostics
+      final bool suppressQuickFixOnRow = _suppressedDiagnosticLine != null &&
+          (row.lineNumber == _suppressedDiagnosticLine ||
+              row.lineNumber == _suppressedDiagnosticLine! + 1);
+      if (isActive &&
+          row.wrapSegment == 0 &&
+          !suppressQuickFixOnRow &&
+          (row.hasError || row.diagnostics.isNotEmpty)) {
+        final bool qfHovered = _hoveredGutter?.kind == 'quickfix' &&
+            _hoveredGutter?.lineNumber == row.lineNumber;
+        final Offset bulbCenter = Offset(offset.dx + 20.5, rowTop + rowH / 2 - 1.0);
+        final Color bulbColor =
+            row.hasError ? _tokens.errorRed : _tokens.syntaxFunction;
+        if (qfHovered) {
+          canvas.drawCircle(
+            bulbCenter,
+            7.0,
+            Paint()..color = _tokens.foldBadgeBg,
+          );
+        }
+        canvas.drawCircle(bulbCenter, 3.6, Paint()..color = bulbColor);
+        canvas.drawRect(
+          Rect.fromCenter(
+            center: Offset(bulbCenter.dx, bulbCenter.dy + 4.3),
+            width: 3.6,
+            height: 2.0,
+          ),
+          Paint()..color = bulbColor.withValues(alpha: 0.85),
+        );
       }
 
       // 4. Line number (or wrap continuation glyph `↳`) in gutter (LRU-cached)

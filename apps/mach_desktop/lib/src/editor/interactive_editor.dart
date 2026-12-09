@@ -37,6 +37,8 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onTriggerCompletion,
     this.onAutoCompletionRefresh,
     this.onTriggerHover,
+    this.onTriggerSignatureHelp,
+    this.onDismissSignatureHelp,
     this.onEditBreakpointCondition,
     this.onBufferEdited,
     this.onRenameSymbol,
@@ -69,6 +71,8 @@ class InteractiveCodeEditor extends StatefulWidget {
   final ValueChanged<Offset>? onTriggerCompletion;
   final ValueChanged<Offset>? onAutoCompletionRefresh;
   final ValueChanged<Offset>? onTriggerHover;
+  final ValueChanged<Offset>? onTriggerSignatureHelp;
+  final VoidCallback? onDismissSignatureHelp;
   final void Function(int line, String existingCondition)? onEditBreakpointCondition;
   final VoidCallback? onBufferEdited;
   final VoidCallback? onRenameSymbol;
@@ -656,6 +660,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
           );
           await _refreshSnapshot(ensureCaretVisible: true);
           widget.onBufferEdited?.call();
+          if (ch == '(' && mounted) {
+            widget.onTriggerSignatureHelp?.call(
+              _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+            );
+          }
         } catch (err) {
           widget.onStatusMessage?.call('editor.typeText failed: $err');
         }
@@ -669,6 +678,13 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     );
 
     if (!mounted) return;
+    if (ch == '(' || ch == ',') {
+      widget.onTriggerSignatureHelp?.call(
+        _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
+      );
+    } else if (ch == ')') {
+      widget.onDismissSignatureHelp?.call();
+    }
     if (ch == '.') {
       widget.onAutoCompletionRefresh?.call(
         _renderBox?.caretLocalOffset() ?? const Offset(96, 32),
@@ -890,6 +906,14 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
+      if (widget.snapshot.selections.length > 1) {
+        _dispatchAndRefresh(
+          'editor.selectNextOccurrence',
+          <String, dynamic>{'docId': widget.snapshot.docId, 'collapse': true},
+          ensureCaretVisible: false,
+        );
+        return KeyEventResult.handled;
+      }
       if (widget.completionOpen) {
         widget.onDismissOverlays?.call();
         return KeyEventResult.handled;
@@ -916,6 +940,19 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
     if (ctrl && !alt && key == LogicalKeyboardKey.space && widget.onTriggerCompletion != null) {
       widget.onTriggerCompletion!(_renderBox?.caretLocalOffset() ?? const Offset(96, 32));
+      return KeyEventResult.handled;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyP &&
+        widget.onTriggerSignatureHelp != null) {
+      widget.onTriggerSignatureHelp!(_renderBox?.caretLocalOffset() ?? const Offset(96, 32));
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && alt && !shift && key == LogicalKeyboardKey.keyJ) {
+      _dispatchAndRefresh(
+        'editor.selectNextOccurrence',
+        <String, dynamic>{'docId': widget.snapshot.docId},
+        ensureCaretVisible: false,
+      );
       return KeyEventResult.handled;
     }
     if (((ctrl && !alt && !shift && key == LogicalKeyboardKey.keyQ) ||
@@ -1323,6 +1360,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       });
     }
 
+    final int? qfLine = box.hitTestQuickFixLightbulb(details.localPosition);
+    if (qfLine != null && widget.onContextActions != null) {
+      widget.onContextActions!();
+      return;
+    }
+
     final int? bpLine = box.hitTestBreakpointGutter(details.localPosition);
     if (bpLine != null) {
       if (HardwareKeyboard.instance.isShiftPressed &&
@@ -1556,10 +1599,93 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
     }
   }
 
+  Widget _buildStickyScopeHeaders(MachTokens tokens) {
+    final List<StickyScopeDto> scopes = widget.snapshot.stickyScopes;
+    if (scopes.isEmpty) return const SizedBox.shrink();
+    return Container(
+      key: const Key('mach_sticky_scroll_bar'),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final StickyScopeDto scope in scopes)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: Key('mach_sticky_scope_${scope.lineNumber}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _scrollToLine(math.max(0, scope.lineNumber - 1)),
+                child: Container(
+                  height: 20,
+                  padding: const EdgeInsets.only(left: 14, right: 12),
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: CodeCanvasRenderBox.gutterWidth - 20.0,
+                        child: Text(
+                          scope.lineNumber.toString().padLeft(4),
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontFamily: kMachCodeFontFamily,
+                            fontFamilyFallback: kMachCodeFontFallback,
+                            fontSize: math.max(10.0, widget.fontSize - 2.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          scope.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: kMachCodeFontFamily,
+                            fontFamilyFallback: kMachCodeFontFallback,
+                            fontSize: math.max(11.0, widget.fontSize - 1.5),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Color _overviewMarkerColor(String kind, MachTokens tokens) {
+    switch (kind) {
+      case 'error':
+      case 'breakpoint':
+      case 'git_deleted':
+        return tokens.errorRed;
+      case 'warning':
+      case 'bookmark':
+        return tokens.syntaxFunction;
+      case 'git_added':
+        return tokens.runGreen;
+      case 'git_modified':
+      case 'debug':
+      default:
+        return tokens.accent;
+    }
+  }
+
   Widget _buildVerticalScrollbar(MachTokens tokens) {
     final int total = math.max(1, widget.snapshot.totalLines);
     final int visible = math.max(1, _visibleLines);
     final int maxStart = math.max(1, _maxStartLine);
+    final List<OverviewMarkerDto> markers = widget.snapshot.overviewMarkers;
 
     return LayoutBuilder(
       builder: (BuildContext ctx, BoxConstraints constraints) {
@@ -1582,17 +1708,19 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
         return MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
+            key: const Key('mach_overview_ruler'),
             behavior: HitTestBehavior.opaque,
             onTapDown: (TapDownDetails d) => jumpToOffset(d.localPosition.dy),
             onVerticalDragUpdate: (DragUpdateDetails d) => jumpToOffset(d.localPosition.dy),
             child: Container(
-              width: 12.0,
+              width: 14.0,
               decoration: BoxDecoration(
                 color: tokens.panelBg,
                 border: Border(left: BorderSide(color: tokens.borderSubtle)),
               ),
               child: Stack(
                 children: <Widget>[
+                  // Scrollbar thumb underneath overview ticks
                   Positioned(
                     top: thumbTop,
                     left: 2.0,
@@ -1600,11 +1728,25 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                     height: thumbH,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: tokens.borderSubtle,
+                        color: tokens.borderSubtle.withValues(alpha: 0.75),
                         borderRadius: BorderRadius.circular(4.0),
                       ),
                     ),
                   ),
+                  // IntelliJ-style Error, Git, Breakpoint & Bookmark ticks
+                  for (final OverviewMarkerDto mk in markers)
+                    Positioned(
+                      top: (((mk.line - 1) / total).clamp(0.0, 1.0) * math.max(0.0, trackH - 3.0)),
+                      left: mk.kind.startsWith('git_') ? 1.5 : 3.5,
+                      right: mk.kind.startsWith('git_') ? 7.5 : 1.5,
+                      height: mk.kind == 'error' || mk.kind == 'debug' ? 3.0 : 2.5,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: _overviewMarkerColor(mk.kind, tokens),
+                          borderRadius: BorderRadius.circular(1.0),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1623,7 +1765,11 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
       child: Row(
         children: <Widget>[
           Expanded(
-            child: MouseRegion(
+            child: Column(
+              children: <Widget>[
+                _buildStickyScopeHeaders(tokens),
+                Expanded(
+                  child: MouseRegion(
               cursor: _cursor,
               onHover: _handleHover,
               onExit: _handleHoverExit,
@@ -1684,9 +1830,12 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                       gitLineChanges: widget.gitLineChanges,
                       suppressedDiagnosticLine: _suppressedDiagnosticLine,
                     ),
+                    ),
                   ),
                 ),
               ),
+                ),
+              ],
             ),
           ),
           _buildVerticalScrollbar(tokens),

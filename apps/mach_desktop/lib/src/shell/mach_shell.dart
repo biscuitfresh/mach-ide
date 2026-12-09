@@ -11,6 +11,7 @@ import 'package:xterm/xterm.dart';
 import '../editor/completion_popup.dart';
 import '../editor/find_replace_bar.dart';
 import '../editor/interactive_editor.dart';
+import '../editor/signature_help_popup.dart';
 import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
@@ -105,6 +106,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   Map<String, dynamic>? _gitHunkPopoverData;
   Offset _gitHunkPopoverAnchor = const Offset(96, 32);
   Timer? _gitGutterDebounceTimer;
+  bool _sigHelpOpen = false;
+  List<Map<String, dynamic>> _sigHelpSignatures = const <Map<String, dynamic>>[];
+  int _sigHelpActiveSignature = 0;
+  int _sigHelpActiveParameter = 0;
+  String _sigHelpSource = 'stub-index';
+  bool _sigHelpLspAttached = false;
+  Offset _sigHelpAnchor = const Offset(96, 32);
   String _polyglotSummary = 'API Bridge: click BRIDGE to inspect Go <-> Flutter links';
   List<Map<String, dynamic>> _polyglotEdges = const <Map<String, dynamic>>[];
   String _gitBranch = '';
@@ -4499,6 +4507,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           return;
         }
         break;
+      case 'code.signatureHelp':
+        if (params == null) {
+          await _triggerSignatureHelp(const Offset(110, 44));
+          return;
+        }
+        break;
       case 'prefs.set':
         if (params == null) {
           await _openSettingsDialog();
@@ -4954,6 +4968,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _triggerCompletion(const Offset(110, 44)),
         const SingleActivator(LogicalKeyboardKey.keyQ, control: true): () =>
             _triggerHover(const Offset(110, 44)),
+        const SingleActivator(LogicalKeyboardKey.keyP, control: true): () =>
+            _triggerSignatureHelp(const Offset(110, 44)),
         const SingleActivator(LogicalKeyboardKey.f1): () =>
             _triggerHover(const Offset(110, 44)),
       },
@@ -5262,12 +5278,54 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _triggerSignatureHelp(Offset anchor) async {
+    final EditorDisplaySnapshotDto focusedSnap =
+        (_layout.editorSplitMode == 'vertical' &&
+                _focusedEditorPane == 1 &&
+                _secondarySnapshotNotifier.value != null)
+            ? _secondarySnapshotNotifier.value!
+            : _activeSnapshot;
+    if (focusedSnap.docId.isEmpty) return;
+    final int col = focusedSnap.selections.isNotEmpty
+        ? focusedSnap.selections.first.headCol
+        : 0;
+    try {
+      final dynamic raw = await widget.client.dispatchCommand(
+        'code.signatureHelp',
+        <String, dynamic>{
+          'docId': focusedSnap.docId,
+          'line': focusedSnap.activeLine,
+          'col': col,
+        },
+      );
+      if (!mounted || raw is! Map<String, dynamic>) return;
+      final List<Map<String, dynamic>> sigs =
+          (raw['signatures'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+      if (sigs.isEmpty) {
+        if (_sigHelpOpen) setState(() => _sigHelpOpen = false);
+        return;
+      }
+      setState(() {
+        _sigHelpOpen = true;
+        _sigHelpSignatures = sigs;
+        _sigHelpActiveSignature = (raw['activeSignature'] as num?)?.toInt() ?? 0;
+        _sigHelpActiveParameter = (raw['activeParameter'] as num?)?.toInt() ?? 0;
+        _sigHelpSource = (raw['source'] as String?) ?? 'stub-index';
+        _sigHelpLspAttached = (raw['lspAttached'] as bool?) ?? false;
+        _sigHelpAnchor = anchor;
+      });
+    } catch (_) {}
+  }
+
   void _dismissEditorOverlays() {
-    if (_completionOpen || _hoverOpen || _gitHunkPopoverOpen) {
+    if (_completionOpen || _hoverOpen || _gitHunkPopoverOpen || _sigHelpOpen) {
       setState(() {
         _completionOpen = false;
         _hoverOpen = false;
         _gitHunkPopoverOpen = false;
+        _sigHelpOpen = false;
       });
     }
   }
@@ -5637,6 +5695,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 onTriggerCompletion: _triggerCompletion,
                 onAutoCompletionRefresh: (Offset anchor) => _triggerCompletion(anchor, auto: true),
                 onTriggerHover: _triggerHover,
+                onTriggerSignatureHelp: _triggerSignatureHelp,
+                onDismissSignatureHelp: () {
+                  if (_sigHelpOpen) setState(() => _sigHelpOpen = false);
+                },
                 onEditBreakpointCondition: _editBreakpointCondition,
                 onBufferEdited: _scheduleIdleAutoSave,
                 onRenameSymbol: _openRenameSymbolDialog,
@@ -5718,10 +5780,25 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         final double hoverTop = _hoverAnchor.dy.clamp(8.0, (maxH - 180.0).clamp(8.0, double.infinity));
         final double gitPopLeft = _gitHunkPopoverAnchor.dx.clamp(12.0, (maxW - 452.0).clamp(12.0, double.infinity));
         final double gitPopTop = _gitHunkPopoverAnchor.dy.clamp(8.0, (maxH - 270.0).clamp(8.0, double.infinity));
+        final double sigLeft = _sigHelpAnchor.dx.clamp(12.0, (maxW - 532.0).clamp(12.0, double.infinity));
+        final double sigTop = (_sigHelpAnchor.dy - 58.0).clamp(8.0, (maxH - 110.0).clamp(8.0, double.infinity));
 
         return Stack(
           children: <Widget>[
             Positioned.fill(child: editorBody),
+            if (_sigHelpOpen && _sigHelpSignatures.isNotEmpty)
+              Positioned(
+                left: sigLeft,
+                top: sigTop,
+                child: SignatureHelpPopup(
+                  signatures: _sigHelpSignatures,
+                  activeSignature: _sigHelpActiveSignature,
+                  activeParameter: _sigHelpActiveParameter,
+                  source: _sigHelpSource,
+                  lspAttached: _sigHelpLspAttached,
+                  onDismiss: () => setState(() => _sigHelpOpen = false),
+                ),
+              ),
             if (_gitHunkPopoverOpen && _gitHunkPopoverData != null)
               Positioned(
                 left: gitPopLeft,

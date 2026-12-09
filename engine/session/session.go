@@ -1438,6 +1438,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerTier3EditorIntelCommands(reg)
 	registerTier1DebugCommands(reg)
 	registerTier1GitAndNavCommands(reg)
+	registerTier2CanvasIntelCommands(reg)
 
 	return reg
 }
