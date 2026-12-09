@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.2.0" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.2.1" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.2.0</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.2.1</code>
 </p>
 
 ---
@@ -31,8 +31,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.2.0
+## Highlights in v1.2.1
 
+- **Windows ConPTY & Process-Tree Reliability:** Fixed Windows ConPTY `CreateProcess` stdio binding (`STARTF_USESTDHANDLES`) so interactive shells launched by `machd` bind cleanly to ConPTY, added Windows process-tree cancellation (`taskkill /T /F`), and achieved 100% green CI across Linux, macOS, and Windows.
 - **Live External File Watcher Sync (`fsnotify`):** Clean open buffers auto-reload in place when edited externally (e.g. by Claude Code or `git`), dirty open buffers surface a non-intrusive **Reload from Disk / Keep My Edits** banner, and the Project tree, `StubIndex`, and Git gutters stay synced live.
 - **Independent Split Editor Panes:** Open different files side-by-side (**Open to the Side** from the Project tree or editor tabs) with independent tab strips, focus highlights, cross-pane sync for shared buffers, and clean collapse when closing the secondary pane's last tab.
 - **Streaming Run / Gradle Output + Interactive Test Results Tree:** Live line-by-line streaming runner (`run.start` / `run.poll` / `run.stop`) with instant process-group cancellation, real-time `go test -v -json` nested `t.Run` subtests & Java/Gradle test parsing, clickable `↗ file:line` stack links, and **Stop / Re-run / Re-run Failed / Setup SDKs…** actions.
@@ -59,8 +60,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.2.0
-sudo apt install ./dist/mach-ide_1.2.0_amd64.deb
+./scripts/build-deb.sh 1.2.1
+sudo apt install ./dist/mach-ide_1.2.1_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
