@@ -795,6 +795,10 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   final Map<String, String> _previewDiskContents = <String, String>{};
   int _previewStreamSeq = 0;
   final Map<String, Map<String, dynamic>> _previewStreamRuns = <String, Map<String, dynamic>>{};
+  String _previewJdtlsPath = '';
+  String _previewGoplsPath = '';
+  String _previewDlvPath = '';
+  final List<Map<String, dynamic>> _previewStashes = <Map<String, dynamic>>[];
 
   /// Test helper: simulate an external tool (e.g. Claude Code / git) modifying files on disk.
   void simulateExternalFileChange({
@@ -2388,23 +2392,42 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         return _previewToolchainsPayload();
       case 'toolchains.install':
         final String tool = ((params['tool'] as String?) ?? '').trim().toLowerCase();
-        if (tool != 'gradle' && tool != 'maven' && tool != 'java') {
-          throw Exception('tool must be one of gradle, maven, java');
+        if (tool != 'gradle' &&
+            tool != 'maven' &&
+            tool != 'java' &&
+            tool != 'jdtls' &&
+            tool != 'gopls' &&
+            tool != 'dlv') {
+          throw Exception('tool must be one of gradle, maven, java, jdtls, gopls, dlv');
         }
-        final String ver = tool == 'gradle'
-            ? '8.12.1'
-            : (tool == 'maven' ? '3.9.9' : '21');
-        final String home = tool == 'gradle'
-            ? '/managed/mach/tools/gradle-$ver'
-            : (tool == 'maven'
-                ? '/managed/mach/tools/apache-maven-$ver'
-                : '/managed/mach/tools/jdk-$ver');
-        final String bin = tool == 'gradle'
-            ? '$home/bin/gradle'
-            : (tool == 'maven' ? '$home/bin/mvn' : '$home/bin/java');
+        final String ver = switch (tool) {
+          'gradle' => '8.12.1',
+          'maven' => '3.9.9',
+          'java' => '21',
+          'jdtls' => '1.43.0',
+          _ => 'latest',
+        };
+        final String home = switch (tool) {
+          'gradle' => '/managed/mach/tools/gradle-$ver',
+          'maven' => '/managed/mach/tools/apache-maven-$ver',
+          'java' => '/managed/mach/tools/jdk-$ver',
+          'jdtls' => '/managed/mach/tools/jdtls-$ver',
+          _ => '/managed/mach/tools/bin',
+        };
+        final String bin = switch (tool) {
+          'gradle' => '$home/bin/gradle',
+          'maven' => '$home/bin/mvn',
+          'java' => '$home/bin/java',
+          'jdtls' => '$home/bin/jdtls',
+          'gopls' => '$home/gopls',
+          _ => '$home/dlv',
+        };
         if (tool == 'gradle') _previewGradlePath = home;
         if (tool == 'maven') _previewMavenPath = home;
         if (tool == 'java') _previewJavaHome = home;
+        if (tool == 'jdtls') _previewJdtlsPath = bin;
+        if (tool == 'gopls') _previewGoplsPath = bin;
+        if (tool == 'dlv') _previewDlvPath = bin;
         final Map<String, dynamic> inspected = _previewToolchainsPayload();
         return <String, dynamic>{
           'installed': <String, dynamic>{
@@ -2447,6 +2470,233 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'activePath': (params['activePath'] as String?) ?? '',
         };
         return Map<String, dynamic>.from(_previewWorkspaceState);
+      case 'navigate.replaceInFiles':
+        final String rQuery = (params['query'] as String?) ?? '';
+        final String rReplacement = (params['replacement'] as String?) ?? '';
+        final bool rCase = (params['caseSensitive'] as bool?) ?? false;
+        final bool rWord = (params['wholeWord'] as bool?) ?? false;
+        final bool rRegex = (params['regex'] as bool?) ?? false;
+        final bool rPreview = (params['previewOnly'] as bool?) ?? false;
+        final Set<String> allow =
+            (params['paths'] as List<dynamic>? ?? const <dynamic>[]).whereType<String>().toSet();
+        _previewFiles[_activePreviewDoc] = _buffer;
+        final String pat = rWord
+            ? '\\b(?:${rRegex ? rQuery : RegExp.escape(rQuery)})\\b'
+            : (rRegex ? rQuery : RegExp.escape(rQuery));
+        final RegExp re = RegExp(pat, caseSensitive: rCase);
+        final List<Map<String, dynamic>> filesOut = <Map<String, dynamic>>[];
+        int totalReps = 0;
+        for (final MapEntry<String, String> entry in _previewFiles.entries.toList()) {
+          if (allow.isNotEmpty && !allow.contains(entry.key)) continue;
+          final List<String> lines = entry.value.split('\n');
+          final List<Map<String, dynamic>> fMatches = <Map<String, dynamic>>[];
+          final List<String> nextLines = <String>[];
+          bool changed = false;
+          for (int i = 0; i < lines.length; i++) {
+            final String line = lines[i];
+            final List<RegExpMatch> hits = re.allMatches(line).toList();
+            if (hits.isEmpty) {
+              nextLines.add(line);
+              continue;
+            }
+            final String after = rRegex
+                ? line.replaceAllMapped(re, (Match m) {
+                    String out = rReplacement;
+                    for (int g = 1; g <= m.groupCount; g++) {
+                      out = out.replaceAll('\$$g', m.group(g) ?? '');
+                    }
+                    return out;
+                  })
+                : line.replaceAll(re, rReplacement);
+            if (after != line) changed = true;
+            nextLines.add(after);
+            totalReps += hits.length;
+            fMatches.add(<String, dynamic>{
+              'line': i + 1,
+              'column': hits.first.start + 1,
+              'matchText': hits.first.group(0) ?? '',
+              'beforeLine': line,
+              'afterLine': after,
+            });
+          }
+          if (fMatches.isNotEmpty) {
+            filesOut.add(<String, dynamic>{
+              'path': entry.key,
+              'relPath': entry.key,
+              'matchCount': fMatches.length,
+              'matches': fMatches,
+            });
+            if (!rPreview && changed) {
+              final String nextText = nextLines.join('\n');
+              _previewFiles[entry.key] = nextText;
+              if (entry.key == _activePreviewDoc) {
+                _undoStack.add((_buffer, List<(int, int)>.from(_selections)));
+                _buffer = nextText;
+                _revision++;
+              }
+            }
+          }
+        }
+        return <String, dynamic>{
+          'query': rQuery,
+          'replacement': rReplacement,
+          'previewOnly': rPreview,
+          'applied': !rPreview && totalReps > 0,
+          'fileCount': filesOut.length,
+          'replacementCount': totalReps,
+          'files': filesOut,
+        };
+      case 'navigate.findUsages':
+        _previewFiles[_activePreviewDoc] = _buffer;
+        String sym = ((params['symbol'] as String?) ?? '').trim();
+        if (sym.isEmpty) {
+          sym = 'Session';
+        }
+        final RegExp symRe = RegExp('\\b${RegExp.escape(sym)}\\b');
+        final List<Map<String, dynamic>> usages = <Map<String, dynamic>>[];
+        final List<Map<String, dynamic>> groups = <Map<String, dynamic>>[];
+        for (final MapEntry<String, String> entry in _previewFiles.entries) {
+          final List<String> lines = entry.value.split('\n');
+          final List<Map<String, dynamic>> fileUsages = <Map<String, dynamic>>[];
+          for (int i = 0; i < lines.length; i++) {
+            final RegExpMatch? m = symRe.firstMatch(lines[i]);
+            if (m != null) {
+              final bool isDef = lines[i].contains('type $sym') || lines[i].contains('func $sym');
+              final Map<String, dynamic> u = <String, dynamic>{
+                'path': entry.key,
+                'relPath': entry.key,
+                'line': i + 1,
+                'column': m.start + 1,
+                'preview': lines[i].trim(),
+                'kind': isDef ? 'definition' : 'usage',
+                'source': 'stub-index',
+              };
+              usages.add(u);
+              fileUsages.add(u);
+            }
+          }
+          if (fileUsages.isNotEmpty) {
+            groups.add(<String, dynamic>{
+              'path': entry.key,
+              'relPath': entry.key,
+              'count': fileUsages.length,
+              'usages': fileUsages,
+            });
+          }
+        }
+        return <String, dynamic>{
+          'symbol': sym,
+          'source': 'stub-index',
+          'count': usages.length,
+          'fileCount': groups.length,
+          'usages': usages,
+          'fileGroups': groups,
+        };
+      case 'vcs.stashList':
+        return <String, dynamic>{
+          'stashes': List<Map<String, dynamic>>.from(_previewStashes),
+          'count': _previewStashes.length,
+        };
+      case 'vcs.stashSave':
+        final String msg = ((params['message'] as String?) ?? '').trim();
+        _previewStashes.insert(0, <String, dynamic>{
+          'ref': 'stash@{0}',
+          'index': 0,
+          'branch': _previewBranch,
+          'message': msg.isNotEmpty ? 'On $_previewBranch: $msg' : 'WIP on $_previewBranch',
+          'date': '2026-12-09',
+        });
+        for (int i = 0; i < _previewStashes.length; i++) {
+          _previewStashes[i]['index'] = i;
+          _previewStashes[i]['ref'] = 'stash@{$i}';
+        }
+        return <String, dynamic>{
+          'saved': true,
+          'output': 'Saved working directory and index state',
+          'stashes': List<Map<String, dynamic>>.from(_previewStashes),
+          'count': _previewStashes.length,
+        };
+      case 'vcs.stashPop':
+        if (_previewStashes.isNotEmpty) {
+          _previewStashes.removeAt(0);
+        }
+        return <String, dynamic>{
+          'popped': true,
+          'output': 'Dropped refs/stash@{0}',
+          'stashes': List<Map<String, dynamic>>.from(_previewStashes),
+          'count': _previewStashes.length,
+        };
+      case 'vcs.stashDrop':
+        if (_previewStashes.isNotEmpty) {
+          _previewStashes.removeAt(0);
+        }
+        return <String, dynamic>{
+          'dropped': true,
+          'output': 'Dropped stash@{0}',
+          'stashes': List<Map<String, dynamic>>.from(_previewStashes),
+          'count': _previewStashes.length,
+        };
+      case 'vcs.blame':
+        final String blamePath = (params['path'] as String?) ?? _activePreviewDoc;
+        final List<String> bLines = (_previewFiles[blamePath] ?? _buffer).split('\n');
+        final List<Map<String, dynamic>> blameEntries = <Map<String, dynamic>>[
+          for (int i = 0; i < bLines.length; i++)
+            <String, dynamic>{
+              'line': i + 1,
+              'hash': '9b861e8000000000000000000000000000000000',
+              'shortHash': '9b861e8',
+              'author': 'Mach Maintainer',
+              'date': '2026-12-09',
+              'summary': 'Tier 1 daily-driver upgrades',
+              'committed': true,
+            },
+        ];
+        return <String, dynamic>{
+          'path': blamePath,
+          'lines': blameEntries,
+          'count': blameEntries.length,
+        };
+      case 'vcs.sideBySideDiff':
+        final String sbsPath = (params['path'] as String?) ?? 'engine/session/session.go';
+        final bool sbsStaged = (params['staged'] as bool?) ?? false;
+        return <String, dynamic>{
+          'path': sbsPath,
+          'staged': sbsStaged,
+          'leftLabel': sbsStaged ? 'HEAD' : 'HEAD / Index',
+          'rightLabel': sbsStaged ? 'Staged (Index)' : 'Working Tree',
+          'rows': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'leftLine': 1,
+              'rightLine': 1,
+              'leftText': 'package session',
+              'rightText': 'package session',
+              'kind': 'equal',
+            },
+            <String, dynamic>{
+              'leftLine': 2,
+              'rightLine': 2,
+              'leftText': 'const timeout = 15',
+              'rightText': 'const timeout = 30',
+              'kind': 'modified',
+            },
+            <String, dynamic>{
+              'leftLine': 0,
+              'rightLine': 3,
+              'leftText': '',
+              'rightText': '// added side-by-side preview line',
+              'kind': 'added',
+            },
+          ],
+          'hunks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'oldStartLine': 1,
+              'oldLines': 2,
+              'newStartLine': 1,
+              'newLines': 3,
+              'patchText': '@@ -1,2 +1,3 @@\n package session\n-const timeout = 15\n+const timeout = 30\n+// added side-by-side preview line\n',
+            },
+          ],
+        };
       case 'navigate.findInFiles':
         final String query = ((params['query'] as String?) ?? '').trim();
         final bool caseSensitive = (params['caseSensitive'] as bool?) ?? false;
@@ -4154,6 +4404,45 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'found': true,
           'source': _previewFlutterPath.isNotEmpty ? 'configured' : 'system',
           'canDownload': false,
+        },
+        <String, dynamic>{
+          'id': 'jdtls',
+          'label': 'Java Language Server (jdtls)',
+          'configuredPath': '',
+          'resolvedPath': _previewJdtlsPath,
+          'homeDir': _previewJdtlsPath.isNotEmpty ? '/managed/mach/tools/jdtls-1.43.0' : '',
+          'version': _previewJdtlsPath.isNotEmpty ? '1.43.0' : '',
+          'found': _previewJdtlsPath.isNotEmpty,
+          'source': _previewJdtlsPath.isNotEmpty ? 'managed' : 'missing',
+          'canDownload': true,
+          'defaultVersion': '1.43.0',
+          'downloadLabel': 'Download jdtls 1.43',
+        },
+        <String, dynamic>{
+          'id': 'gopls',
+          'label': 'Go Language Server (gopls)',
+          'configuredPath': '',
+          'resolvedPath': _previewGoplsPath,
+          'homeDir': _previewGoplsPath.isNotEmpty ? '/managed/mach/tools/bin' : '',
+          'version': _previewGoplsPath.isNotEmpty ? 'latest' : '',
+          'found': _previewGoplsPath.isNotEmpty,
+          'source': _previewGoplsPath.isNotEmpty ? 'managed' : 'missing',
+          'canDownload': true,
+          'defaultVersion': 'latest',
+          'downloadLabel': 'Install gopls',
+        },
+        <String, dynamic>{
+          'id': 'dlv',
+          'label': 'Go Debugger (Delve / dlv)',
+          'configuredPath': '',
+          'resolvedPath': _previewDlvPath,
+          'homeDir': _previewDlvPath.isNotEmpty ? '/managed/mach/tools/bin' : '',
+          'version': _previewDlvPath.isNotEmpty ? 'latest' : '',
+          'found': _previewDlvPath.isNotEmpty,
+          'source': _previewDlvPath.isNotEmpty ? 'managed' : 'missing',
+          'canDownload': true,
+          'defaultVersion': 'latest',
+          'downloadLabel': 'Install Delve (dlv)',
         },
       ],
       'preferences': <String, dynamic>{

@@ -225,6 +225,85 @@ func (s *Session) applyToolchainPreferencesLocked() {
 	} else {
 		s.javaToolchain.MavenPath = ""
 	}
+
+	if _, jdtlsBin := langjava.FindManagedTool("jdtls"); jdtlsBin != "" {
+		s.javaToolchain.JdtlsPath = jdtlsBin
+	} else if p, err := exec.LookPath("jdtls"); err == nil {
+		s.javaToolchain.JdtlsPath = p
+	}
+	if _, goplsBin := langjava.FindManagedTool("gopls"); goplsBin != "" {
+		s.goToolchain.GoplsPath = goplsBin
+	} else if p, err := exec.LookPath("gopls"); err == nil {
+		s.goToolchain.GoplsPath = p
+	}
+	if _, dlvBin := langjava.FindManagedTool("dlv"); dlvBin != "" {
+		s.goToolchain.DlvPath = dlvBin
+	} else if p, err := exec.LookPath("dlv"); err == nil {
+		s.goToolchain.DlvPath = p
+	}
+}
+
+func installManagedGoTool(ctx context.Context, goBin, tool, version, destRoot string) (langjava.InstallResult, error) {
+	root := strings.TrimSpace(destRoot)
+	if root == "" {
+		root = langjava.ManagedToolsDir()
+	}
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return langjava.InstallResult{}, err
+	}
+	exe := tool
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	targetBin := filepath.Join(binDir, exe)
+	ver := strings.TrimSpace(version)
+	if ver == "" {
+		ver = "latest"
+	}
+	if st, err := os.Stat(targetBin); err == nil && !st.IsDir() {
+		return langjava.InstallResult{
+			Tool:       tool,
+			Version:    ver,
+			HomeDir:    binDir,
+			BinaryPath: targetBin,
+			AlreadyHad: true,
+		}, nil
+	}
+	var pkg string
+	switch tool {
+	case "gopls":
+		pkg = "golang.org/x/tools/gopls@" + ver
+	case "dlv":
+		pkg = "github.com/go-delve/delve/cmd/dlv@" + ver
+	default:
+		return langjava.InstallResult{}, fmt.Errorf("unsupported Go tool %q", tool)
+	}
+	resolvedGo := strings.TrimSpace(goBin)
+	if resolvedGo == "" {
+		if p, err := exec.LookPath("go"); err == nil {
+			resolvedGo = p
+		} else {
+			return langjava.InstallResult{}, fmt.Errorf("Go SDK is required to install %s — configure Go SDK path first", tool)
+		}
+	}
+	cmd := exec.CommandContext(ctx, resolvedGo, "install", pkg)
+	cmd.Env = append(os.Environ(), "GOBIN="+binDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return langjava.InstallResult{}, fmt.Errorf("go install %s failed: %v (%s)", pkg, err, strings.TrimSpace(string(out)))
+	}
+	if _, statErr := os.Stat(targetBin); statErr != nil {
+		return langjava.InstallResult{}, fmt.Errorf("go install %s completed, but %s was not found", pkg, targetBin)
+	}
+	_ = os.Chmod(targetBin, 0o755)
+	return langjava.InstallResult{
+		Tool:       tool,
+		Version:    ver,
+		HomeDir:    binDir,
+		BinaryPath: targetBin,
+		SourceURL:  pkg,
+	}, nil
 }
 
 var versionInPathRe = regexp.MustCompile(`(?i)(?:gradle|maven|jdk|temurin|openjdk)[-_]?([0-9]+(?:\.[0-9]+)*)`)
@@ -422,6 +501,70 @@ func (s *Session) inspectAllToolchains() map[string]any {
 		}
 	}
 
+	// 6. Eclipse JDT Language Server (jdtls)
+	jdtlsEntry := ToolchainEntry{
+		ID:             "jdtls",
+		Label:          "Java Language Server (jdtls)",
+		Source:         "missing",
+		CanDownload:    true,
+		DefaultVersion: langjava.DefaultJdtlsVersion,
+		DownloadLabel:  "Download jdtls 1.43",
+	}
+	if home, bin := langjava.FindManagedTool("jdtls"); bin != "" {
+		jdtlsEntry.Found = true
+		jdtlsEntry.HomeDir = home
+		jdtlsEntry.ResolvedPath = bin
+		jdtlsEntry.Source = "managed"
+		jdtlsEntry.Version = inferVersionFromPath(home)
+	} else if p, err := exec.LookPath("jdtls"); err == nil {
+		jdtlsEntry.Found = true
+		jdtlsEntry.ResolvedPath = p
+		jdtlsEntry.HomeDir = filepath.Dir(filepath.Dir(p))
+		jdtlsEntry.Source = "system"
+	}
+
+	// 7. Go Language Server (gopls)
+	goplsEntry := ToolchainEntry{
+		ID:             "gopls",
+		Label:          "Go Language Server (gopls)",
+		Source:         "missing",
+		CanDownload:    true,
+		DefaultVersion: "latest",
+		DownloadLabel:  "Install gopls",
+	}
+	if home, bin := langjava.FindManagedTool("gopls"); bin != "" {
+		goplsEntry.Found = true
+		goplsEntry.HomeDir = home
+		goplsEntry.ResolvedPath = bin
+		goplsEntry.Source = "managed"
+	} else if p, err := exec.LookPath("gopls"); err == nil {
+		goplsEntry.Found = true
+		goplsEntry.ResolvedPath = p
+		goplsEntry.HomeDir = filepath.Dir(p)
+		goplsEntry.Source = "system"
+	}
+
+	// 8. Delve Go Debugger (dlv)
+	dlvEntry := ToolchainEntry{
+		ID:             "dlv",
+		Label:          "Go Debugger (Delve / dlv)",
+		Source:         "missing",
+		CanDownload:    true,
+		DefaultVersion: "latest",
+		DownloadLabel:  "Install Delve (dlv)",
+	}
+	if home, bin := langjava.FindManagedTool("dlv"); bin != "" {
+		dlvEntry.Found = true
+		dlvEntry.HomeDir = home
+		dlvEntry.ResolvedPath = bin
+		dlvEntry.Source = "managed"
+	} else if p, err := exec.LookPath("dlv"); err == nil {
+		dlvEntry.Found = true
+		dlvEntry.ResolvedPath = p
+		dlvEntry.HomeDir = filepath.Dir(p)
+		dlvEntry.Source = "system"
+	}
+
 	return map[string]any{
 		"managedDir": managedDir,
 		"toolchains": []ToolchainEntry{
@@ -430,6 +573,9 @@ func (s *Session) inspectAllToolchains() map[string]any {
 			mavenEntry,
 			goEntry,
 			flutterEntry,
+			jdtlsEntry,
+			goplsEntry,
+			dlvEntry,
 		},
 		"preferences": map[string]string{
 			"javaHome":    prefs.JavaHome,
@@ -457,8 +603,8 @@ func registerToolchainCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "toolchains.install",
-		Summary:     "Download and configure a Mach-managed SDK or build tool (gradle, maven, or java) into ~/.mach/tools",
-		ParamSchema: `{"tool": "gradle|maven|java", "version": "optional string", "downloadUrl": "optional string"}`,
+		Summary:     "Download and configure a Mach-managed SDK, build tool, language server, or debugger (gradle, maven, java, jdtls, gopls, dlv) into ~/.mach/tools",
+		ParamSchema: `{"tool": "gradle|maven|java|jdtls|gopls|dlv", "version": "optional string", "downloadUrl": "optional string"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				Tool        string `json:"tool"`
@@ -470,13 +616,18 @@ func registerToolchainCommands(reg *CommandRegistry) {
 			}
 			tool := strings.ToLower(strings.TrimSpace(p.Tool))
 			switch tool {
-			case "gradle", "maven", "java":
+			case "gradle", "maven", "java", "jdtls", "gopls", "dlv":
 			default:
-				return nil, fmt.Errorf("%w: tool must be one of gradle, maven, java", ErrInvalidParams)
+				return nil, fmt.Errorf("%w: tool must be one of gradle, maven, java, jdtls, gopls, dlv", ErrInvalidParams)
 			}
 			if strings.ContainsRune(p.Version, '\x00') || strings.ContainsRune(p.DownloadURL, '\x00') {
 				return nil, fmt.Errorf("%w: version and downloadUrl must not contain NUL bytes", ErrInvalidParams)
 			}
+
+			s.mu.RLock()
+			goBin := s.goToolchain.GoBinary
+			wsRoot := s.workspace.RootDir
+			s.mu.RUnlock()
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
@@ -490,6 +641,10 @@ func registerToolchainCommands(reg *CommandRegistry) {
 				res, err = langjava.InstallMaven(ctx, p.Version, "", p.DownloadURL)
 			case "java":
 				res, err = langjava.InstallJDK(ctx, p.Version, "", p.DownloadURL)
+			case "jdtls":
+				res, err = langjava.InstallJdtls(ctx, p.Version, "", p.DownloadURL)
+			case "gopls", "dlv":
+				res, err = installManagedGoTool(ctx, goBin, tool, p.Version, "")
 			}
 			if err != nil {
 				return nil, err
@@ -503,10 +658,25 @@ func registerToolchainCommands(reg *CommandRegistry) {
 				s.prefs.MavenPath = res.HomeDir
 			case "java":
 				s.prefs.JavaHome = res.HomeDir
+			case "jdtls":
+				s.javaToolchain.JdtlsPath = res.BinaryPath
+			case "gopls":
+				s.goToolchain.GoplsPath = res.BinaryPath
+			case "dlv":
+				s.goToolchain.DlvPath = res.BinaryPath
 			}
 			s.applyToolchainPreferencesLocked()
 			s.savePrefsToDiskLocked()
 			s.saveGlobalToolchainsLocked()
+			if wsRoot != "" {
+				if _, isOSFS := s.fsys.(*vfs.OSFS); isOSFS {
+					if tool == "jdtls" {
+						s.initJavaLSPLocked(wsRoot)
+					} else if tool == "gopls" {
+						s.initGoLSPLocked(wsRoot)
+					}
+				}
+			}
 			updatedPrefs := s.prefs
 			s.mu.Unlock()
 

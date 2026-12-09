@@ -59,8 +59,8 @@ func TestToolchainsInspectAndPrefsApplyAndGlobalPersist(t *testing.T) {
 		t.Fatalf("expected map result, got %T", res)
 	}
 	entries, ok := m["toolchains"].([]ToolchainEntry)
-	if !ok || len(entries) != 5 {
-		t.Fatalf("expected 5 ToolchainEntry items, got %#v", m["toolchains"])
+	if !ok || len(entries) != 8 {
+		t.Fatalf("expected 8 ToolchainEntry items, got %#v", m["toolchains"])
 	}
 	var gradleEntry *ToolchainEntry
 	for i := range entries {

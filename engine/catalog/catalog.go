@@ -110,6 +110,8 @@ func Items() []Item {
 		// Navigate
 		{ID: "navigate.searchEverywhere", Menu: "Navigate", MenuPath: []string{"Navigate", "Search Everywhere…"}, Label: "Search Everywhere…", DefaultShortcut: "Double Shift", ExpectedReach: ReachEngine},
 		{ID: "navigate.findInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Find in Files…"}, Label: "Find in Files…", DefaultShortcut: "Ctrl+Shift+F", ExpectedReach: ReachEngine},
+		{ID: "navigate.replaceInFiles", Menu: "Navigate", MenuPath: []string{"Navigate", "Replace in Files…"}, Label: "Replace in Files…", DefaultShortcut: "Ctrl+Shift+R", ExpectedReach: ReachEngine},
+		{ID: "navigate.findUsages", Menu: "Navigate", MenuPath: []string{"Navigate", "Find Usages"}, Label: "Find Usages", DefaultShortcut: "Alt+F7", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToDeclaration", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Declaration or Usages"}, Label: "Go to Declaration or Usages", DefaultShortcut: "Ctrl+B", ExpectedReach: ReachEngine},
 		{ID: "navigate.goToImplementation", Menu: "Navigate", MenuPath: []string{"Navigate", "Go to Implementation(s)"}, Label: "Go to Implementation(s)", DefaultShortcut: "Ctrl+Alt+B", ExpectedReach: ReachEngine},
 		{ID: "polyglot.graph", Menu: "Navigate", MenuPath: []string{"Navigate", "Go <-> Flutter API Graph"}, Label: "Go <-> Flutter API Graph", ExpectedReach: ReachEngine},
@@ -171,6 +173,12 @@ func Items() []Item {
 		// VCS & Tools & Help
 		{ID: "vcs.status", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Status"}, Label: "Git Status", ExpectedReach: ReachEngine},
 		{ID: "vcs.diff", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Show Diff"}, Label: "Show Inline Diff", DefaultShortcut: "Ctrl+D", ExpectedReach: ReachEngine},
+		{ID: "vcs.sideBySideDiff", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Side-by-Side Diff"}, Label: "Show Side-by-Side Diff", ExpectedReach: ReachEngine},
+		{ID: "vcs.blame", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Annotate with Git Blame"}, Label: "Annotate with Git Blame", ExpectedReach: ReachEngine},
+		{ID: "vcs.stashList", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Stashes…"}, Label: "List Git Stashes", ExpectedReach: ReachEngine},
+		{ID: "vcs.stashSave", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Stash Changes…"}, Label: "Stash Working Changes…", ExpectedReach: ReachEngine},
+		{ID: "vcs.stashPop", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Pop Stash"}, Label: "Pop Latest Git Stash", ExpectedReach: ReachEngine},
+		{ID: "vcs.stashDrop", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Drop Stash"}, Label: "Drop Git Stash", ExpectedReach: ReachEngine},
 		{ID: "vcs.stage", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Stage / Unstage"}, Label: "Stage File or Hunk", ExpectedReach: ReachEngine},
 		{ID: "vcs.rollbackHunk", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Rollback Hunk"}, Label: "Rollback Git Hunk", DefaultShortcut: "Ctrl+Alt+Z", ExpectedReach: ReachEngine},
 		{ID: "vcs.commit", Menu: "VCS", MenuPath: []string{"VCS", "Git", "Commit…"}, Label: "Commit Staged Changes…", DefaultShortcut: "Ctrl+K", ExpectedReach: ReachEngine},

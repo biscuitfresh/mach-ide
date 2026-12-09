@@ -47,6 +47,8 @@ type keymapActionMeta struct {
 var canonicalKeymapActions = []keymapActionMeta{
 	{ActionID: "navigate.searchEverywhere", Label: "Search Everywhere", IntelliJ: "Ctrl+Shift+A", VSCode: "Ctrl+Shift+P", MacOS: "Meta+Shift+A", Eclipse: "Ctrl+3"},
 	{ActionID: "navigate.findInFiles", Label: "Find in Files", IntelliJ: "Ctrl+Shift+F", VSCode: "Ctrl+Shift+F", MacOS: "Meta+Shift+F", Eclipse: "Ctrl+H"},
+	{ActionID: "navigate.replaceInFiles", Label: "Replace in Files", IntelliJ: "Ctrl+Shift+R", VSCode: "Ctrl+Shift+H", MacOS: "Meta+Shift+R", Eclipse: "Ctrl+Shift+H"},
+	{ActionID: "navigate.findUsages", Label: "Find Usages", IntelliJ: "Alt+F7", VSCode: "Shift+F12", MacOS: "Alt+F7", Eclipse: "Ctrl+Shift+G"},
 	{ActionID: "navigate.goToDeclaration", Label: "Go to Declaration", IntelliJ: "Ctrl+B", VSCode: "F12", MacOS: "Meta+B", Eclipse: "F3"},
 	{ActionID: "code.contextActions", Label: "Quick Fix / Context Actions", IntelliJ: "Alt+Enter", VSCode: "Ctrl+.", MacOS: "Alt+Enter", Eclipse: "Ctrl+1"},
 	{ActionID: "refactor.rename", Label: "Rename Symbol", IntelliJ: "Shift+F6", VSCode: "F2", MacOS: "Shift+F6", Eclipse: "Alt+Shift+R"},

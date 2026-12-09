@@ -45,6 +45,11 @@ class MachVcsPanel extends StatefulWidget {
     this.onPush,
     this.onPull,
     this.onFetch,
+    this.stashes = const <Map<String, dynamic>>[],
+    this.onStashSave,
+    this.onStashPop,
+    this.onStashDrop,
+    this.onOpenSideBySideDiff,
   });
 
   final String branch;
@@ -80,6 +85,11 @@ class MachVcsPanel extends StatefulWidget {
   final VoidCallback? onPush;
   final VoidCallback? onPull;
   final VoidCallback? onFetch;
+  final List<Map<String, dynamic>> stashes;
+  final Future<void> Function(String message)? onStashSave;
+  final Future<void> Function(String ref)? onStashPop;
+  final Future<void> Function(String ref)? onStashDrop;
+  final void Function(String path, bool staged)? onOpenSideBySideDiff;
 
   @override
   State<MachVcsPanel> createState() => _MachVcsPanelState();
@@ -111,6 +121,18 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
         _commitCtrl.clear();
       }
     });
+  }
+
+  Future<void> _openStashManagerDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogCtx) => _MachStashManagerDialog(
+        stashes: widget.stashes,
+        onStashSave: widget.onStashSave,
+        onStashPop: widget.onStashPop,
+        onStashDrop: widget.onStashDrop,
+      ),
+    );
   }
 
   Future<void> _openBranchManagerDialog() async {
@@ -404,9 +426,16 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
           ),
           child: Row(
             children: <Widget>[
-              // Branch Selector Chip
-              Flexible(
-                child: InkWell(
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      // Branch Selector Chip
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: InkWell(
                   borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
                   onTap: widget.isRepo ? _openBranchManagerDialog : null,
                   child: Padding(
@@ -483,7 +512,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   ),
                 ),
               ],
-              const Spacer(),
+              const SizedBox(width: 8),
               // Remote sync controls (Remotes / Fetch / Pull / Push)
               if (widget.isRepo) ...<Widget>[
                 if (widget.onManageRemotes != null)
@@ -609,35 +638,69 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                     ),
                   ),
                 ],
-                const SizedBox(width: 6),
-              ],
-              // View switcher: Changes | Log Graph
-              _viewTabButton(
-                tokens,
-                id: 'changes',
-                label: 'Changes (${widget.files.length})',
-                icon: Icons.difference_outlined,
+                    const SizedBox(width: 6),
+                  ],
+                ],
               ),
-              const SizedBox(width: 4),
-              _viewTabButton(
-                tokens,
-                id: 'log',
-                label: 'Log Graph (${widget.commits.length})',
-                icon: Icons.timeline,
-              ),
-              const SizedBox(width: 4),
-              InkWell(
+            ),
+          ),
+          if (widget.isRepo && (widget.onStashSave != null || widget.onStashPop != null)) ...<Widget>[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Git Stash (Save / Pop)',
+              child: InkWell(
+                key: const Key('mach_vcs_stash_btn'),
                 borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                onTap: widget.onRefresh,
+                onTap: _openStashManagerDialog,
                 child: Padding(
-                  padding: const EdgeInsets.all(3),
-                  child: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.inventory_2_outlined, size: 12.5, color: tokens.textSecondary),
+                      const SizedBox(width: 3),
+                      Text(
+                        widget.stashes.isNotEmpty ? 'Stash (${widget.stashes.length})' : 'Stash',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ],
+            ),
+          ],
+          const SizedBox(width: 4),
+          // View switcher: Changes | Log Graph (always pinned right & visible)
+          _viewTabButton(
+            tokens,
+            id: 'changes',
+            label: 'Changes (${widget.files.length})',
+            icon: Icons.difference_outlined,
           ),
-        ),
-        const SizedBox(height: 4),
+          const SizedBox(width: 4),
+          _viewTabButton(
+            tokens,
+            id: 'log',
+            label: 'Log Graph (${widget.commits.length})',
+            icon: Icons.timeline,
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+            onTap: widget.onRefresh,
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: Icon(Icons.refresh, size: 14, color: tokens.textSecondary),
+            ),
+          ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 4),
 
         // ── Main Content: Changes Split Pane OR Visual Log Graph ─────────
         Expanded(
@@ -1109,6 +1172,32 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   ),
                 ),
               ),
+              if (widget.onOpenSideBySideDiff != null) ...<Widget>[
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const Key('mach_vcs_side_by_side_btn'),
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  onTap: () => widget.onOpenSideBySideDiff!(selPath, widget.selectedFileStaged),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.compare_arrows, size: 12, color: tokens.accent),
+                        const SizedBox(width: 3),
+                        Text(
+                          'Side-by-Side',
+                          style: TextStyle(
+                            color: tokens.accent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 6),
               InkWell(
                 onTap: () => widget.onOpenFile(selPath),
@@ -1624,5 +1713,184 @@ class _CommitLanePainter extends CustomPainter {
         oldDelegate.isFirst != isFirst ||
         oldDelegate.isLast != isLast ||
         oldDelegate.tokens.id != tokens.id;
+  }
+}
+
+class _MachStashManagerDialog extends StatefulWidget {
+  const _MachStashManagerDialog({
+    required this.stashes,
+    this.onStashSave,
+    this.onStashPop,
+    this.onStashDrop,
+  });
+
+  final List<Map<String, dynamic>> stashes;
+  final Future<void> Function(String message)? onStashSave;
+  final Future<void> Function(String ref)? onStashPop;
+  final Future<void> Function(String ref)? onStashDrop;
+
+  @override
+  State<_MachStashManagerDialog> createState() => _MachStashManagerDialogState();
+}
+
+class _MachStashManagerDialogState extends State<_MachStashManagerDialog> {
+  final TextEditingController _msgCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MachTokens tokens = MachTokens.of(context);
+    return Dialog(
+      key: const Key('mach_vcs_stash_dialog'),
+      backgroundColor: tokens.panelBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cornerRadius),
+        side: BorderSide(color: tokens.borderSubtle),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(Icons.inventory_2_outlined, size: 17, color: tokens.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Git Stash (${widget.stashes.length})',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close, size: 16, color: tokens.textSecondary),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (widget.onStashSave != null)
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        key: const Key('mach_vcs_stash_msg_input'),
+                        controller: _msgCtrl,
+                        style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: tokens.canvasBg,
+                          hintText: 'Optional stash message…',
+                          hintStyle: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                            borderSide: BorderSide(color: tokens.borderSubtle),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      key: const Key('mach_vcs_stash_save_btn'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: tokens.accent,
+                        foregroundColor: tokens.canvasBg,
+                      ),
+                      onPressed: () async {
+                        final String msg = _msgCtrl.text.trim();
+                        Navigator.of(context).pop();
+                        await widget.onStashSave!(msg);
+                      },
+                      child: const Text('Stash Changes'),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: widget.stashes.isEmpty
+                    ? Center(
+                        child: Text(
+                          'No saved stashes.',
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: widget.stashes.length,
+                        separatorBuilder: (_, _) => Divider(height: 1, color: tokens.borderSubtle),
+                        itemBuilder: (BuildContext ctx, int idx) {
+                          final Map<String, dynamic> st = widget.stashes[idx];
+                          final String ref = (st['ref'] as String?) ?? 'stash@{$idx}';
+                          final String msg = (st['message'] as String?) ?? ref;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        ref,
+                                        style: TextStyle(
+                                          color: tokens.accent,
+                                          fontFamily: kMachCodeFontFamily,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        msg,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: tokens.textPrimary,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (widget.onStashPop != null)
+                                  TextButton(
+                                    key: Key('mach_vcs_stash_pop_$idx'),
+                                    onPressed: () async {
+                                      Navigator.of(context).pop();
+                                      await widget.onStashPop!(ref);
+                                    },
+                                    child: Text('Pop', style: TextStyle(color: tokens.runGreen)),
+                                  ),
+                                if (widget.onStashDrop != null)
+                                  TextButton(
+                                    key: Key('mach_vcs_stash_drop_$idx'),
+                                    onPressed: () async {
+                                      Navigator.of(context).pop();
+                                      await widget.onStashDrop!(ref);
+                                    },
+                                    child: Text('Drop', style: TextStyle(color: tokens.errorRed)),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

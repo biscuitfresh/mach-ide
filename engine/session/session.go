@@ -1414,6 +1414,8 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerToolchainCommands(reg)
 	registerWorkspaceWatchCommands(reg)
 	registerStreamingRunCommands(reg)
+	registerTier2SearchAndUsagesCommands(reg)
+	registerTier2VCSCommands(reg)
 
 	return reg
 }
