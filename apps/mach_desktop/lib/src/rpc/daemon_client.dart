@@ -263,6 +263,56 @@ class DisplayLineDto {
       };
 }
 
+/// One enclosing declaration header pinned at the top of the viewport during Sticky Scroll.
+class StickyScopeDto {
+  const StickyScopeDto({
+    required this.lineNumber,
+    required this.text,
+    this.kind = 'scope',
+  });
+
+  final int lineNumber; // 1-based line number
+  final String text;
+  final String kind;
+
+  factory StickyScopeDto.fromJson(Map<String, dynamic> json) {
+    return StickyScopeDto(
+      lineNumber: (json['lineNumber'] as num?)?.toInt() ?? 1,
+      text: (json['text'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? 'scope',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'lineNumber': lineNumber,
+        'text': text,
+        'kind': kind,
+      };
+}
+
+/// One marker tick on the right-edge Error & Change Stripe overview scrollbar.
+class OverviewMarkerDto {
+  const OverviewMarkerDto({
+    required this.line,
+    required this.kind,
+  });
+
+  final int line; // 1-based logical line
+  final String kind; // error | warning | breakpoint | bookmark | git_added | git_modified | git_deleted | debug
+
+  factory OverviewMarkerDto.fromJson(Map<String, dynamic> json) {
+    return OverviewMarkerDto(
+      line: (json['line'] as num?)?.toInt() ?? 1,
+      kind: (json['kind'] as String?) ?? 'warning',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'line': line,
+        'kind': kind,
+      };
+}
+
 /// Toolkit-agnostic viewport snapshot produced by `engine/editorview`.
 class EditorDisplaySnapshotDto {
   const EditorDisplaySnapshotDto({
@@ -277,6 +327,8 @@ class EditorDisplaySnapshotDto {
     required this.lines,
     this.softWrapColumn = 0,
     this.selections = const <SelectionViewDto>[],
+    this.stickyScopes = const <StickyScopeDto>[],
+    this.overviewMarkers = const <OverviewMarkerDto>[],
   });
 
   final String docId;
@@ -289,11 +341,15 @@ class EditorDisplaySnapshotDto {
   final int activeLine;
   final int softWrapColumn;
   final List<SelectionViewDto> selections;
+  final List<StickyScopeDto> stickyScopes;
+  final List<OverviewMarkerDto> overviewMarkers;
   final List<DisplayLineDto> lines;
 
   factory EditorDisplaySnapshotDto.fromJson(Map<String, dynamic> json) {
     final rawLines = json['lines'] as List<dynamic>? ?? const <dynamic>[];
     final rawSels = json['selections'] as List<dynamic>? ?? const <dynamic>[];
+    final rawSticky = json['stickyScopes'] as List<dynamic>? ?? const <dynamic>[];
+    final rawMarkers = json['overviewMarkers'] as List<dynamic>? ?? const <dynamic>[];
     return EditorDisplaySnapshotDto(
       docId: (json['docId'] as String?) ?? '',
       path: (json['path'] as String?) ?? '',
@@ -307,6 +363,15 @@ class EditorDisplaySnapshotDto {
       selections: rawSels
           .whereType<Map<String, dynamic>>()
           .map(SelectionViewDto.fromJson)
+          .toList(growable: false),
+      stickyScopes: rawSticky
+          .whereType<Map<String, dynamic>>()
+          .map(StickyScopeDto.fromJson)
+          .where((StickyScopeDto s) => s.text.isNotEmpty)
+          .toList(growable: false),
+      overviewMarkers: rawMarkers
+          .whereType<Map<String, dynamic>>()
+          .map(OverviewMarkerDto.fromJson)
           .toList(growable: false),
       lines: rawLines
           .whereType<Map<String, dynamic>>()
@@ -2570,6 +2635,71 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         final int cleared = _previewBookmarks.length;
         _previewBookmarks.clear();
         return <String, dynamic>{'cleared': cleared};
+      case 'code.signatureHelp':
+        return <String, dynamic>{
+          'signatures': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'label': 'func Printf(format string, a ...any) (n int, err error)',
+              'documentation': 'Formats according to a format specifier and writes to standard output.',
+              'parameters': <Map<String, dynamic>>[
+                <String, dynamic>{'label': 'format string'},
+                <String, dynamic>{'label': 'a ...any'},
+              ],
+            },
+          ],
+          'activeSignature': 0,
+          'activeParameter': 0,
+          'callee': 'fmt.Printf',
+          'source': 'stub-index',
+          'lspAttached': false,
+        };
+      case 'editor.selectNextOccurrence':
+        final bool collapse = (params['collapse'] as bool?) ?? false;
+        if (collapse && _selections.length > 1) {
+          _selections = <(int, int)>[_selections.first];
+          return <String, dynamic>{'count': _selections.length, 'added': false};
+        }
+        final (int, int) lastSel = _selections.isNotEmpty ? _selections.last : (0, 0);
+        final int lo = math.min(lastSel.$1, lastSel.$2).clamp(0, _buffer.length);
+        final int hi = math.max(lastSel.$1, lastSel.$2).clamp(0, _buffer.length);
+        if (lo == hi) {
+          int wLo = lo;
+          int wHi = hi;
+          final RegExp wRe = RegExp(r'[A-Za-z0-9_]');
+          while (wLo > 0 && wRe.hasMatch(_buffer[wLo - 1])) {
+            wLo--;
+          }
+          while (wHi < _buffer.length && wRe.hasMatch(_buffer[wHi])) {
+            wHi++;
+          }
+          if (wHi > wLo) {
+            _selections = List<(int, int)>.from(_selections);
+            _selections[_selections.length - 1] = (wLo, wHi);
+            return <String, dynamic>{
+              'count': _selections.length,
+              'needle': _buffer.substring(wLo, wHi),
+              'added': true,
+            };
+          }
+          return <String, dynamic>{'count': _selections.length, 'added': false};
+        }
+        final String needle = _buffer.substring(lo, hi);
+        int nextIdx = _buffer.indexOf(needle, hi);
+        if (nextIdx < 0) {
+          nextIdx = _buffer.indexOf(needle, 0);
+        }
+        if (nextIdx >= 0 &&
+            !_selections.any(((int, int) s) =>
+                math.min(s.$1, s.$2) == nextIdx &&
+                math.max(s.$1, s.$2) == nextIdx + needle.length)) {
+          _selections = <(int, int)>[..._selections, (nextIdx, nextIdx + needle.length)];
+          return <String, dynamic>{
+            'count': _selections.length,
+            'needle': needle,
+            'added': true,
+          };
+        }
+        return <String, dynamic>{'count': _selections.length, 'needle': needle, 'added': false};
       case 'go.toolchains':
         return <String, dynamic>{
           'active': <String, dynamic>{'goBinary': 'go', 'version': 'go1.26.5'},
@@ -4643,6 +4773,38 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       }
     }
 
+    final List<StickyScopeDto> sticky = <StickyScopeDto>[];
+    if (clampedStart > 0) {
+      for (int ln = clampedStart - 1; ln >= 0; ln--) {
+        final String trimmed = rawLines[ln].trim();
+        if (trimmed.startsWith('func ') ||
+            trimmed.startsWith('class ') ||
+            trimmed.startsWith('type ')) {
+          sticky.add(StickyScopeDto(
+            lineNumber: ln + 1,
+            text: trimmed,
+            kind: trimmed.startsWith('func ') ? 'func' : 'class',
+          ));
+          break;
+        }
+      }
+    }
+    final List<OverviewMarkerDto> overview = <OverviewMarkerDto>[];
+    if (!_previewHunkRolledBack) {
+      overview.add(const OverviewMarkerDto(line: 2, kind: 'git_modified'));
+    }
+    for (final int bpLine in _breakpoints.keys) {
+      overview.add(OverviewMarkerDto(line: bpLine, kind: 'breakpoint'));
+    }
+    for (final Map<String, dynamic> bm in _previewBookmarks) {
+      if (bm['path'] == _activePreviewDoc) {
+        overview.add(OverviewMarkerDto(
+          line: (bm['line'] as num?)?.toInt() ?? 1,
+          kind: 'bookmark',
+        ));
+      }
+    }
+
     return EditorDisplaySnapshotDto(
       docId: _activePreviewDoc,
       path: _activePreviewDoc,
@@ -4654,6 +4816,8 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       activeLine: activeLine,
       softWrapColumn: _softWrapColumn,
       selections: selViews,
+      stickyScopes: sticky,
+      overviewMarkers: overview,
       lines: out,
     );
   }

@@ -114,6 +114,27 @@ type InlayHint struct {
 	Kind  string `json:"kind"`  // "type" | "parameter"
 }
 
+// ParameterInfo describes one parameter inside an LSP SignatureInformation.
+type ParameterInfo struct {
+	Label         string `json:"label"`
+	Documentation string `json:"documentation,omitempty"`
+}
+
+// SignatureInfo describes one callable overload returned by `textDocument/signatureHelp`.
+type SignatureInfo struct {
+	Label         string          `json:"label"`
+	Documentation string          `json:"documentation,omitempty"`
+	Parameters    []ParameterInfo `json:"parameters,omitempty"`
+}
+
+// SignatureHelpResult is the normalized output of `textDocument/signatureHelp`.
+type SignatureHelpResult struct {
+	Signatures      []SignatureInfo `json:"signatures"`
+	ActiveSignature int             `json:"activeSignature"`
+	ActiveParameter int             `json:"activeParameter"`
+	Source          string          `json:"source,omitempty"`
+}
+
 // PathToURI converts a filesystem path into a canonical file:// URI.
 func PathToURI(path string) string {
 	clean := filepath.ToSlash(filepath.Clean(path))
@@ -758,6 +779,92 @@ func (s *Supervisor) InlayHint(ctx context.Context, path string, startLine, endL
 			Label: label,
 			Kind:  kind,
 		})
+	}
+	return out, nil
+}
+
+// SignatureHelp queries `textDocument/signatureHelp` at a 0-based (line, utf16Col).
+func (s *Supervisor) SignatureHelp(ctx context.Context, path string, line, utf16Col int) (SignatureHelpResult, error) {
+	if !s.Status().Attached {
+		return SignatureHelpResult{}, errors.New("lsp: server not attached")
+	}
+	if line < 0 {
+		line = 0
+	}
+	if utf16Col < 0 {
+		utf16Col = 0
+	}
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": PathToURI(path)},
+		"position":     Position{Line: line, Character: utf16Col},
+	}
+	var raw struct {
+		Signatures []struct {
+			Label         string          `json:"label"`
+			Documentation json.RawMessage `json:"documentation"`
+			Parameters    []struct {
+				Label         json.RawMessage `json:"label"`
+				Documentation json.RawMessage `json:"documentation"`
+			} `json:"parameters"`
+		} `json:"signatures"`
+		ActiveSignature int `json:"activeSignature"`
+		ActiveParameter int `json:"activeParameter"`
+	}
+	if err := s.call(ctx, "textDocument/signatureHelp", params, &raw); err != nil {
+		return SignatureHelpResult{}, err
+	}
+	parseDoc := func(m json.RawMessage) string {
+		if len(m) == 0 {
+			return ""
+		}
+		var str string
+		if json.Unmarshal(m, &str) == nil {
+			return strings.TrimSpace(str)
+		}
+		var mc struct {
+			Value string `json:"value"`
+		}
+		if json.Unmarshal(m, &mc) == nil {
+			return strings.TrimSpace(mc.Value)
+		}
+		return ""
+	}
+	out := SignatureHelpResult{
+		Signatures:      make([]SignatureInfo, 0, len(raw.Signatures)),
+		ActiveSignature: raw.ActiveSignature,
+		ActiveParameter: raw.ActiveParameter,
+		Source:          "lsp:" + s.spec.Name,
+	}
+	for _, sig := range raw.Signatures {
+		info := SignatureInfo{
+			Label:         strings.TrimSpace(sig.Label),
+			Documentation: parseDoc(sig.Documentation),
+			Parameters:    make([]ParameterInfo, 0, len(sig.Parameters)),
+		}
+		for _, prm := range sig.Parameters {
+			var pLabel string
+			if err := json.Unmarshal(prm.Label, &pLabel); err != nil {
+				var span [2]int
+				if err2 := json.Unmarshal(prm.Label, &span); err2 == nil {
+					if span[0] >= 0 && span[1] > span[0] && span[1] <= len(sig.Label) {
+						pLabel = sig.Label[span[0]:span[1]]
+					}
+				}
+			}
+			info.Parameters = append(info.Parameters, ParameterInfo{
+				Label:         strings.TrimSpace(pLabel),
+				Documentation: parseDoc(prm.Documentation),
+			})
+		}
+		if info.Label != "" {
+			out.Signatures = append(out.Signatures, info)
+		}
+	}
+	if out.ActiveSignature < 0 || out.ActiveSignature >= len(out.Signatures) {
+		out.ActiveSignature = 0
+	}
+	if out.ActiveParameter < 0 {
+		out.ActiveParameter = 0
 	}
 	return out, nil
 }

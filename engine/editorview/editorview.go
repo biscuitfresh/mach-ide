@@ -85,17 +85,19 @@ type DisplayLine struct {
 
 // EditorDisplaySnapshot is the toolkit-agnostic viewport slice sent over RPC.
 type EditorDisplaySnapshot struct {
-	DocID          doc.DocID       `json:"docId"`
-	Path           string          `json:"path"`
-	Language       doc.LanguageID  `json:"language"`
-	Revision       uint64          `json:"revision"`
-	Dirty          bool            `json:"dirty"`
-	TotalLines     int             `json:"totalLines"`
-	StartLine      int             `json:"startLine"` // 0-based start logical line
-	ActiveLine     int             `json:"activeLine"`
-	SoftWrapColumn int             `json:"softWrapColumn,omitempty"`
-	Selections     []SelectionView `json:"selections,omitempty"`
-	Lines          []DisplayLine   `json:"lines"`
+	DocID           doc.DocID        `json:"docId"`
+	Path            string           `json:"path"`
+	Language        doc.LanguageID   `json:"language"`
+	Revision        uint64           `json:"revision"`
+	Dirty           bool             `json:"dirty"`
+	TotalLines      int              `json:"totalLines"`
+	StartLine       int              `json:"startLine"` // 0-based start logical line
+	ActiveLine      int              `json:"activeLine"`
+	SoftWrapColumn  int              `json:"softWrapColumn,omitempty"`
+	Selections      []SelectionView  `json:"selections,omitempty"`
+	StickyScopes    []StickyScope    `json:"stickyScopes,omitempty"`
+	OverviewMarkers []OverviewMarker `json:"overviewMarkers,omitempty"`
+	Lines           []DisplayLine    `json:"lines"`
 }
 
 // Options configures optional display planning features (soft-wrap width, breakpoints, debug frame, git gutter, bookmarks, coverage & pprof hints).
@@ -364,17 +366,19 @@ func BuildSnapshotWithOptions(
 	}
 
 	return EditorDisplaySnapshot{
-		DocID:          snap.ID,
-		Path:           snap.Path,
-		Language:       snap.Language,
-		Revision:       snap.Revision,
-		Dirty:          snap.Dirty,
-		TotalLines:     total,
-		StartLine:      startLine,
-		ActiveLine:     activeLine,
-		SoftWrapColumn: opts.SoftWrapColumn,
-		Selections:     selViews,
-		Lines:          lines,
+		DocID:           snap.ID,
+		Path:            snap.Path,
+		Language:        snap.Language,
+		Revision:        snap.Revision,
+		Dirty:           snap.Dirty,
+		TotalLines:      total,
+		StartLine:       startLine,
+		ActiveLine:      activeLine,
+		SoftWrapColumn:  opts.SoftWrapColumn,
+		Selections:      selViews,
+		StickyScopes:    computeStickyScopes(snap.Rope, snap.Language, startLine),
+		OverviewMarkers: collectOverviewMarkers(snap, opts),
+		Lines:           lines,
 	}
 }
 
