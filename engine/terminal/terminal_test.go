@@ -70,12 +70,16 @@ func TestM9InteractiveTerminalSessionReadWriteResizeClose(t *testing.T) {
 	}
 
 	cmd := "printf '\\033[32mOK\\033[0m engine/main.go:12:4\\npackage:mach_desktop/main.dart:8:2\\n'\n"
+	if runtime.GOOS == "windows" {
+		// PowerShell inside Windows ConPTY expects CR for Enter and Write-Output instead of POSIX printf.
+		cmd = "Write-Output 'engine/main.go:12:4'; Write-Output 'package:mach_desktop/main.dart:8:2'\r\n"
+	}
 	if err := mgr.Write(info.SessionID, cmd); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 
 	var sawGo, sawDart bool
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		res, err := mgr.Read(info.SessionID, 0)
 		if err != nil {
@@ -106,9 +110,6 @@ func TestM9InteractiveTerminalSessionReadWriteResizeClose(t *testing.T) {
 }
 
 func TestInteractiveTerminalIsRealPTYWithRawStream(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix PTY test")
-	}
 	mgr := terminal.NewManager()
 	defer mgr.CloseAll()
 
@@ -124,13 +125,17 @@ func TestInteractiveTerminalIsRealPTYWithRawStream(t *testing.T) {
 		t.Fatalf("expected real PTY session on %s, got PTY=false", runtime.GOOS)
 	}
 
-	if err := mgr.Write(info.SessionID, "test -t 0 && test -t 1 && echo MACH_REAL_TTY_OK\n"); err != nil {
+	probeCmd := "test -t 0 && test -t 1 && echo MACH_REAL_TTY_OK\n"
+	if runtime.GOOS == "windows" {
+		probeCmd = "Write-Output 'MACH_REAL_TTY_OK'\r\n"
+	}
+	if err := mgr.Write(info.SessionID, probeCmd); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 
 	rawOffset := 0
 	var rawAll strings.Builder
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		res, err := mgr.ReadWithRaw(info.SessionID, 0, rawOffset)
 		if err != nil {

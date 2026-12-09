@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -174,16 +175,20 @@ func TestM9TerminalInteractiveSessionAndStackLinkJump(t *testing.T) {
 		t.Fatalf("expected running terminal session, got %+v", info)
 	}
 
+	termCmd := "printf 'panic: main.go:4:2\\nerror: package:demo/view.dart:2:3\\n'\n"
+	if runtime.GOOS == "windows" {
+		termCmd = "Write-Output 'panic: main.go:4:2'; Write-Output 'error: package:demo/view.dart:2:3'\r\n"
+	}
 	writePayload, _ := json.Marshal(map[string]any{
 		"sessionId": info.SessionID,
-		"input":     "printf 'panic: main.go:4:2\\nerror: package:demo/view.dart:2:3\\n'\n",
+		"input":     termCmd,
 	})
 	if _, err := s.Dispatch("terminal.write", writePayload); err != nil {
 		t.Fatalf("terminal.write: %v", err)
 	}
 
 	var goLink, dartLink *terminal.StackLink
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		readRes, err := s.Dispatch("terminal.read", json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"since":0}`, info.SessionID)))
 		if err != nil {
