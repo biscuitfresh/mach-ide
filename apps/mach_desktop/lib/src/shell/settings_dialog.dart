@@ -51,6 +51,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
   late bool _formatOnSave;
   late bool _autoSave;
   late bool _hotReloadOnSave;
+  late bool _checkForUpdates;
   late int _historyMaxDepth;
   late int _viewportMaxLines;
   late bool _vimMode;
@@ -90,6 +91,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
     _formatOnSave = (p['formatOnSave'] as bool?) ?? true;
     _autoSave = (p['autoSave'] as bool?) ?? true;
     _hotReloadOnSave = (p['hotReloadOnSave'] as bool?) ?? true;
+    _checkForUpdates = (p['checkForUpdates'] as bool?) ?? true;
     _historyMaxDepth = ((p['historyMaxDepth'] as num?)?.toInt() ?? 500).clamp(10, 5000);
     _viewportMaxLines = ((p['viewportMaxLines'] as num?)?.toInt() ?? 80).clamp(20, 500);
     _vimMode = (p['vimMode'] as bool?) ?? false;
@@ -265,6 +267,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
       'formatOnSave': _formatOnSave,
       'autoSave': _autoSave,
       'hotReloadOnSave': _hotReloadOnSave,
+      'checkForUpdates': _checkForUpdates,
       'historyMaxDepth': _historyMaxDepth,
       'viewportMaxLines': _viewportMaxLines,
       'vimMode': _vimMode,
@@ -625,6 +628,22 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
           ),
           value: _hotReloadOnSave,
           onChanged: (bool v) => setState(() => _hotReloadOnSave = v),
+        ),
+        SwitchListTile(
+          key: const Key('mach_settings_check_updates_switch'),
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          activeThumbColor: tokens.accent,
+          title: Text(
+            'Check for Mach IDE Updates on Startup',
+            style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+          ),
+          subtitle: Text(
+            'Non-blocking check against GitHub Releases for newer installers',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          ),
+          value: _checkForUpdates,
+          onChanged: (bool v) => setState(() => _checkForUpdates = v),
         ),
         _stepperRow(
           tokens,

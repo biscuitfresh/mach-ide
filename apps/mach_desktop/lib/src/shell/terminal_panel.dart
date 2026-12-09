@@ -123,6 +123,7 @@ class TerminalTabSession {
   int lastRows;
   Terminal? ptyTerminal;
   final TerminalController ptyController = TerminalController();
+  final ScrollController scrollController = ScrollController();
   final TextEditingController inputController = TextEditingController();
   final FocusNode focusNode = FocusNode();
   final List<String> history = <String>[];
@@ -130,6 +131,7 @@ class TerminalTabSession {
 
   void dispose() {
     ptyController.dispose();
+    scrollController.dispose();
     inputController.dispose();
     focusNode.dispose();
   }
@@ -146,9 +148,12 @@ class MachTerminalPanel extends StatefulWidget {
     super.key,
     required this.tabs,
     required this.activeIndex,
+    this.splitIndex,
     required this.onSelectTab,
     required this.onNewTab,
     required this.onCloseTab,
+    this.onSplitTerminal,
+    this.onCloseSplitTerminal,
     required this.onSubmitCommand,
     required this.onOpenStackLink,
     required this.onClear,
@@ -158,9 +163,12 @@ class MachTerminalPanel extends StatefulWidget {
 
   final List<TerminalTabSession> tabs;
   final int activeIndex;
+  final int? splitIndex;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onNewTab;
   final ValueChanged<int> onCloseTab;
+  final VoidCallback? onSplitTerminal;
+  final VoidCallback? onCloseSplitTerminal;
   final VoidCallback onSubmitCommand;
   final ValueChanged<Map<String, dynamic>> onOpenStackLink;
   final VoidCallback onClear;
@@ -172,7 +180,11 @@ class MachTerminalPanel extends StatefulWidget {
 }
 
 class _MachTerminalPanelState extends State<MachTerminalPanel> {
-  final ScrollController _scrollController = ScrollController();
+  final TextEditingController _findController = TextEditingController();
+  final FocusNode _findFocus = FocusNode();
+  bool _findOpen = false;
+  List<int> _findMatchRows = const <int>[];
+  int _findCurrentIdx = 0;
   int _historyIndex = -1; // -1 = editing new command
   String _draftCommand = '';
   FocusNode? _boundPromptFocus;
@@ -181,6 +193,54 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
     if (widget.tabs.isEmpty) return null;
     final int idx = widget.activeIndex.clamp(0, widget.tabs.length - 1);
     return widget.tabs[idx];
+  }
+
+  TerminalTabSession? get _splitTab {
+    final int? si = widget.splitIndex;
+    if (si == null || si < 0 || si >= widget.tabs.length) return null;
+    if (si == widget.activeIndex) return null;
+    return widget.tabs[si];
+  }
+
+  void _runTerminalFind(String rawQuery) {
+    final String q = rawQuery.trim().toLowerCase();
+    final TerminalTabSession? tab = _activeTab;
+    if (q.isEmpty || tab == null) {
+      setState(() {
+        _findMatchRows = const <int>[];
+        _findCurrentIdx = 0;
+      });
+      return;
+    }
+    final List<int> hits = <int>[];
+    if (tab.isPty && tab.ptyTerminal != null) {
+      final buffer = tab.ptyTerminal!.buffer;
+      for (int row = 0; row < buffer.lines.length; row++) {
+        final String text = buffer.lines[row].getText().toLowerCase();
+        if (text.contains(q)) {
+          hits.add(row);
+        }
+      }
+    } else {
+      for (int i = 0; i < tab.lines.length; i++) {
+        final String text = ((tab.lines[i]['text'] as String?) ?? '').toLowerCase();
+        if (text.contains(q)) {
+          hits.add(i);
+        }
+      }
+    }
+    setState(() {
+      _findMatchRows = hits;
+      _findCurrentIdx = hits.isEmpty ? 0 : hits.length - 1;
+    });
+  }
+
+  void _stepTerminalFind(int delta) {
+    if (_findMatchRows.isEmpty) return;
+    setState(() {
+      _findCurrentIdx =
+          (_findCurrentIdx + delta + _findMatchRows.length) % _findMatchRows.length;
+    });
   }
 
   @override
@@ -220,7 +280,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
     if (_boundPromptFocus != null && _boundPromptFocus!.onKeyEvent == _handlePromptKeyEvent) {
       _boundPromptFocus!.onKeyEvent = null;
     }
-    _scrollController.dispose();
+    _findController.dispose();
+    _findFocus.dispose();
     super.dispose();
   }
 
@@ -228,10 +289,10 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
     final TerminalTabSession? tab = _activeTab;
     if (tab == null || tab.isPty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final double maxExtent = _scrollController.position.maxScrollExtent;
+      if (!mounted || !tab.scrollController.hasClients) return;
+      final double maxExtent = tab.scrollController.position.maxScrollExtent;
       if (maxExtent > 0) {
-        _scrollController.jumpTo(maxExtent);
+        tab.scrollController.jumpTo(maxExtent);
       }
     });
   }
@@ -539,6 +600,64 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
           ),
           const SizedBox(width: 4),
           Tooltip(
+            message: 'Find in Terminal (Ctrl+Shift+F)',
+            child: InkWell(
+              key: const Key('mach_terminal_find_toggle_btn'),
+              borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+              onTap: () {
+                setState(() => _findOpen = !_findOpen);
+                if (_findOpen) {
+                  _findFocus.requestFocus();
+                  _runTerminalFind(_findController.text);
+                }
+              },
+              child: Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _findOpen ? tokens.selectionBg : tokens.canvasBg,
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  border: Border.all(
+                    color: _findOpen ? tokens.accent : tokens.borderSubtle,
+                  ),
+                ),
+                child: Icon(Icons.search, size: 13, color: tokens.textPrimary),
+              ),
+            ),
+          ),
+          if (widget.onSplitTerminal != null) ...<Widget>[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: _splitTab != null ? 'Close Split Terminal' : 'Split Terminal Side-by-Side',
+              child: InkWell(
+                key: const Key('mach_terminal_split_btn'),
+                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                onTap: _splitTab != null
+                    ? widget.onCloseSplitTerminal
+                    : widget.onSplitTerminal,
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _splitTab != null ? tokens.selectionBg : tokens.canvasBg,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    border: Border.all(
+                      color: _splitTab != null ? tokens.accent : tokens.borderSubtle,
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.vertical_split,
+                    size: 13,
+                    color: _splitTab != null ? tokens.accent : tokens.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 4),
+          Tooltip(
             message: 'New Terminal (Ctrl+Shift+T)',
             child: InkWell(
               key: const Key('mach_terminal_new_tab_btn'),
@@ -678,9 +797,9 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
           ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Scrollbar(
-            controller: _scrollController,
+            controller: tab.scrollController,
             child: ListView.builder(
-              controller: _scrollController,
+              controller: tab.scrollController,
               itemCount: tab.lines.length + 2,
               itemBuilder: (BuildContext ctx, int idx) {
                 if (idx == 0) {
@@ -817,15 +936,98 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
     );
   }
 
+  Widget _buildFindBar(MachTokens tokens) {
+    final String countLabel = _findController.text.trim().isEmpty
+        ? ''
+        : (_findMatchRows.isEmpty
+            ? '0 matches'
+            : '${_findCurrentIdx + 1}/${_findMatchRows.length} (line ${_findMatchRows[_findCurrentIdx] + 1})');
+    return Container(
+      key: const Key('mach_terminal_find_bar'),
+      height: 28,
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.search, size: 13, color: tokens.textSecondary),
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              key: const Key('mach_terminal_find_input'),
+              controller: _findController,
+              focusNode: _findFocus,
+              onChanged: _runTerminalFind,
+              onSubmitted: (_) => _stepTerminalFind(1),
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 11.5,
+                fontFamily: kMachCodeFontFamily,
+                fontFamilyFallback: kMachCodeFontFallback,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                hintText: 'Find in terminal output…',
+                hintStyle: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+              ),
+            ),
+          ),
+          if (countLabel.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                countLabel,
+                style: TextStyle(
+                  color: _findMatchRows.isEmpty ? tokens.errorRed : tokens.textSecondary,
+                  fontSize: 10.5,
+                  fontFamily: kMachCodeFontFamily,
+                  fontFamilyFallback: kMachCodeFontFallback,
+                ),
+              ),
+            ),
+          InkWell(
+            key: const Key('mach_terminal_find_prev'),
+            onTap: () => _stepTerminalFind(-1),
+            child: Icon(Icons.keyboard_arrow_up, size: 15, color: tokens.textSecondary),
+          ),
+          InkWell(
+            key: const Key('mach_terminal_find_next'),
+            onTap: () => _stepTerminalFind(1),
+            child: Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            key: const Key('mach_terminal_find_close'),
+            onTap: () => setState(() => _findOpen = false),
+            child: Icon(Icons.close, size: 14, color: tokens.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingleTerminalBody(MachTokens tokens, TerminalTabSession tab) {
+    return tab.isPty && tab.ptyTerminal != null
+        ? _buildPtyTerminal(tokens, tab)
+        : _buildPipeTerminal(tokens, tab);
+  }
+
   @override
   Widget build(BuildContext context) {
     final MachTokens tokens = MachTokens.of(context);
     final TerminalTabSession? tab = _activeTab;
+    final TerminalTabSession? splitTab = _splitTab;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _buildTabStrip(tokens),
+        if (_findOpen) _buildFindBar(tokens),
         Expanded(
           child: tab == null
               ? Container(
@@ -846,9 +1048,16 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                     label: const Text('New Terminal'),
                   ),
                 )
-              : (tab.isPty && tab.ptyTerminal != null
-                  ? _buildPtyTerminal(tokens, tab)
-                  : _buildPipeTerminal(tokens, tab)),
+              : (splitTab != null
+                  ? Row(
+                      key: const Key('mach_terminal_split_view'),
+                      children: <Widget>[
+                        Expanded(child: _buildSingleTerminalBody(tokens, tab)),
+                        Container(width: 4, color: Colors.transparent),
+                        Expanded(child: _buildSingleTerminalBody(tokens, splitTab)),
+                      ],
+                    )
+                  : _buildSingleTerminalBody(tokens, tab)),
         ),
       ],
     );

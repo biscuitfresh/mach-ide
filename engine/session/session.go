@@ -1439,6 +1439,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerTier1DebugCommands(reg)
 	registerTier1GitAndNavCommands(reg)
 	registerTier2CanvasIntelCommands(reg)
+	registerTier3WorkspaceToolsCommands(reg)
 
 	return reg
 }
