@@ -537,6 +537,8 @@ class WidgetInspectorNodeDto {
 /// and read snapshots without holding semantic or compiler state locally.
 abstract class MachEngineClient {
   bool get isConnectedToDaemon;
+  bool get supportsStreamingRun => isConnectedToDaemon;
+  bool get supportsLiveFileWatch => isConnectedToDaemon;
   Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params);
 }
 
@@ -580,6 +582,12 @@ class UnixSocketEngineClient implements MachEngineClient {
 
   @override
   bool get isConnectedToDaemon => _connected;
+
+  @override
+  bool get supportsStreamingRun => _connected;
+
+  @override
+  bool get supportsLiveFileWatch => _connected;
 
   int _connectCount = 0;
 
@@ -765,8 +773,62 @@ class _DaemonConnection {
 /// multi-cursor edits, rectangular selection, folding, soft wrap, undo/redo,
 /// and persistent dock layout commands matching the real Go Engine protocol.
 class FallbackPreviewEngineClient implements MachEngineClient {
-  FallbackPreviewEngineClient() {
+  FallbackPreviewEngineClient({
+    this.enableStreamingRun = false,
+    this.enableLiveFileWatch = false,
+  }) {
     _buffer = _defaultSource;
+  }
+
+  final bool enableStreamingRun;
+  final bool enableLiveFileWatch;
+
+  @override
+  bool get supportsStreamingRun => enableStreamingRun;
+
+  @override
+  bool get supportsLiveFileWatch => enableLiveFileWatch;
+
+  // Tier 1 preview state for external file watcher & streaming runs.
+  int _previewWatchVersion = 0;
+  final List<Map<String, dynamic>> _previewWatchQueue = <Map<String, dynamic>>[];
+  final Map<String, String> _previewDiskContents = <String, String>{};
+  int _previewStreamSeq = 0;
+  final Map<String, Map<String, dynamic>> _previewStreamRuns = <String, Map<String, dynamic>>{};
+
+  /// Test helper: simulate an external tool (e.g. Claude Code / git) modifying files on disk.
+  void simulateExternalFileChange({
+    String? reloadedDocId,
+    String? reloadedContent,
+    String? conflictDocId,
+    String? conflictDiskContent,
+    bool treeChanged = false,
+    bool gitChanged = true,
+  }) {
+    _previewWatchVersion++;
+    if (reloadedDocId != null && reloadedContent != null) {
+      _previewFiles[reloadedDocId] = reloadedContent;
+      _previewDiskContents[reloadedDocId] = reloadedContent;
+      if (_activePreviewDoc == reloadedDocId) {
+        _buffer = reloadedContent;
+        _revision++;
+      }
+    }
+    if (conflictDocId != null && conflictDiskContent != null) {
+      _previewDiskContents[conflictDocId] = conflictDiskContent;
+    }
+    _previewWatchQueue.add(<String, dynamic>{
+      'version': _previewWatchVersion,
+      'treeChanged': treeChanged,
+      'gitChanged': gitChanged,
+      'changedFiles': <String>[
+        ?reloadedDocId,
+        ?conflictDocId,
+      ],
+      'deletedFiles': const <String>[],
+      'reloadedDocs': <String>[?reloadedDocId],
+      'conflictDocs': <String>[?conflictDocId],
+    });
   }
 
   static const String _defaultDocId = 'engine/session/session.go';
@@ -3357,6 +3419,252 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         return <String, dynamic>{
           'result': innerRes,
           'snapshot': snapRaw,
+        };
+      case 'workspace.pollChanges':
+        final int since = (params['since'] as num?)?.toInt() ?? 0;
+        final List<Map<String, dynamic>> matching = _previewWatchQueue
+            .where((Map<String, dynamic> e) => ((e['version'] as num?)?.toInt() ?? 0) > since)
+            .toList(growable: false);
+        bool treeChanged = false;
+        bool gitChanged = false;
+        final Set<String> changedFiles = <String>{};
+        final Set<String> deletedFiles = <String>{};
+        final Set<String> reloadedDocs = <String>{};
+        final Set<String> conflictDocs = <String>{};
+        for (final Map<String, dynamic> ev in matching) {
+          if (ev['treeChanged'] == true) treeChanged = true;
+          if (ev['gitChanged'] == true) gitChanged = true;
+          changedFiles.addAll((ev['changedFiles'] as List<dynamic>? ?? const <dynamic>[]).cast<String>());
+          deletedFiles.addAll((ev['deletedFiles'] as List<dynamic>? ?? const <dynamic>[]).cast<String>());
+          reloadedDocs.addAll((ev['reloadedDocs'] as List<dynamic>? ?? const <dynamic>[]).cast<String>());
+          conflictDocs.addAll((ev['conflictDocs'] as List<dynamic>? ?? const <dynamic>[]).cast<String>());
+        }
+        return <String, dynamic>{
+          'version': _previewWatchVersion,
+          'hasChanges': matching.isNotEmpty,
+          'treeChanged': treeChanged,
+          'gitChanged': gitChanged,
+          'changedFiles': changedFiles.toList(growable: false),
+          'deletedFiles': deletedFiles.toList(growable: false),
+          'reloadedDocs': reloadedDocs.toList(growable: false),
+          'conflictDocs': conflictDocs.toList(growable: false),
+        };
+      case 'doc.reload':
+        final String reloadId = (params['docId'] as String?) ?? _activePreviewDoc;
+        final String? diskText = _previewDiskContents[reloadId];
+        if (diskText != null) {
+          _previewFiles[reloadId] = diskText;
+          if (_activePreviewDoc == reloadId) {
+            _buffer = diskText;
+          }
+        }
+        _dirty = false;
+        _revision++;
+        return <String, dynamic>{
+          'docId': reloadId,
+          'path': reloadId,
+          'revision': _revision,
+          'reloaded': true,
+        };
+      case 'run.start':
+        _previewStreamSeq++;
+        final String runId = 'preview-stream-$_previewStreamSeq';
+        final String kind = (params['kind'] as String?) ?? 'go.test';
+        final String target = (params['target'] as String?) ?? '';
+        final String task = (params['task'] as String?) ?? '';
+        final String title = kind == 'java.gradle'
+            ? 'Gradle :${task.isNotEmpty ? task : 'build'}'
+            : (target.isNotEmpty ? 'Test $target' : 'Live Run ($kind)');
+        final bool isTest = kind.contains('test') || task.toLowerCase().contains('test');
+        final bool isRerunSingle = target.contains('fail_case');
+        final List<Map<String, dynamic>> tests = !isTest
+            ? <Map<String, dynamic>>[]
+            : (isRerunSingle
+                ? <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'mach.dev/engine/session::TestMath/fail_case',
+                      'name': 'fail_case',
+                      'parentId': 'mach.dev/engine/session::TestMath',
+                      'package': 'mach.dev/engine/session',
+                      'status': 'passed',
+                      'durationMs': 12,
+                      'output': '=== RUN   TestMath/fail_case\n--- PASS: TestMath/fail_case (0.01s)\n',
+                    },
+                  ]
+                : <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'mach.dev/engine/session::TestMath',
+                      'name': 'TestMath',
+                      'package': 'mach.dev/engine/session',
+                      'status': 'failed',
+                      'durationMs': 42,
+                      'output': '=== RUN   TestMath\n--- FAIL: TestMath (0.04s)\n',
+                    },
+                    <String, dynamic>{
+                      'id': 'mach.dev/engine/session::TestMath/add',
+                      'name': 'add',
+                      'parentId': 'mach.dev/engine/session::TestMath',
+                      'package': 'mach.dev/engine/session',
+                      'status': 'passed',
+                      'durationMs': 10,
+                      'output': '=== RUN   TestMath/add\n--- PASS: TestMath/add (0.01s)\n',
+                    },
+                    <String, dynamic>{
+                      'id': 'mach.dev/engine/session::TestMath/fail_case',
+                      'name': 'fail_case',
+                      'parentId': 'mach.dev/engine/session::TestMath',
+                      'package': 'mach.dev/engine/session',
+                      'status': 'failed',
+                      'durationMs': 32,
+                      'output': '    engine/session/session.go:8: expected 4, got 5\n',
+                    },
+                  ]);
+        final List<Map<String, dynamic>> lines = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'index': 0,
+            'stream': 'stdout',
+            'text': '=== RUN   $title',
+            'stackLinks': const <dynamic>[],
+          },
+          <String, dynamic>{
+            'index': 1,
+            'stream': isTest && !isRerunSingle ? 'stderr' : 'stdout',
+            'text': isTest && !isRerunSingle
+                ? '    engine/session/session.go:8: expected 4, got 5'
+                : 'BUILD SUCCESSFUL in 42ms',
+            'stackLinks': isTest && !isRerunSingle
+                ? <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'path': 'engine/session/session.go',
+                      'line': 8,
+                      'column': 1,
+                      'raw': 'engine/session/session.go:8',
+                    },
+                  ]
+                : const <dynamic>[],
+          },
+        ];
+        final Map<String, dynamic> state = <String, dynamic>{
+          'runId': runId,
+          'title': title,
+          'kind': kind,
+          'command': '$kind ${target.isNotEmpty ? target : task}'.trim(),
+          'workingDir': (params['dir'] as String?) ?? '',
+          'running': true,
+          'passed': !isTest || isRerunSingle,
+          'stopped': false,
+          'exitCode': isTest && !isRerunSingle ? 1 : 0,
+          'durationMs': 42,
+          'pollCount': 0,
+          'allLines': lines,
+          'testResults': tests,
+        };
+        _previewStreamRuns[runId] = state;
+        return <String, dynamic>{
+          'runId': runId,
+          'title': title,
+          'kind': kind,
+          'command': state['command'],
+          'workingDir': state['workingDir'],
+          'running': true,
+          'passed': false,
+          'stopped': false,
+          'exitCode': 0,
+          'durationMs': 1,
+          'lineCount': 1,
+          'lines': lines.take(1).toList(growable: false),
+          'testResults': tests
+              .map((Map<String, dynamic> t) => <String, dynamic>{...t, 'status': 'running'})
+              .toList(growable: false),
+          'summary': <String, dynamic>{
+            'total': tests.length,
+            'passed': 0,
+            'failed': 0,
+            'skipped': 0,
+            'running': tests.length,
+          },
+        };
+      case 'run.poll':
+        final String runId = (params['runId'] as String?) ?? '';
+        final int since = (params['since'] as num?)?.toInt() ?? 0;
+        final Map<String, dynamic>? st = _previewStreamRuns[runId];
+        if (st == null) {
+          throw StateError('unknown runId: $runId');
+        }
+        final int polls = ((st['pollCount'] as num?)?.toInt() ?? 0) + 1;
+        st['pollCount'] = polls;
+        if (polls >= 1) {
+          st['running'] = false;
+        }
+        final List<Map<String, dynamic>> allLines =
+            (st['allLines'] as List<dynamic>).cast<Map<String, dynamic>>();
+        final List<Map<String, dynamic>> deltaLines = allLines
+            .where((Map<String, dynamic> ln) => ((ln['index'] as num?)?.toInt() ?? 0) >= since)
+            .toList(growable: false);
+        final List<Map<String, dynamic>> tests =
+            (st['testResults'] as List<dynamic>).cast<Map<String, dynamic>>();
+        final int passedCnt = tests.where((Map<String, dynamic> t) => t['status'] == 'passed').length;
+        final int failedCnt = tests.where((Map<String, dynamic> t) => t['status'] == 'failed').length;
+        final int skippedCnt = tests.where((Map<String, dynamic> t) => t['status'] == 'skipped').length;
+        return <String, dynamic>{
+          'runId': runId,
+          'title': st['title'],
+          'kind': st['kind'],
+          'command': st['command'],
+          'workingDir': st['workingDir'],
+          'running': st['running'],
+          'passed': st['stopped'] == true ? false : st['passed'],
+          'stopped': st['stopped'],
+          'exitCode': st['exitCode'],
+          'durationMs': st['durationMs'],
+          'lineCount': allLines.length,
+          'lines': deltaLines,
+          'testResults': tests,
+          'summary': <String, dynamic>{
+            'total': tests.length,
+            'passed': passedCnt,
+            'failed': failedCnt,
+            'skipped': skippedCnt,
+            'running': st['running'] == true ? tests.length : 0,
+          },
+        };
+      case 'run.stop':
+        final String runId = (params['runId'] as String?) ?? '';
+        final Map<String, dynamic>? st = _previewStreamRuns[runId];
+        if (st != null) {
+          st['running'] = false;
+          st['stopped'] = true;
+          st['passed'] = false;
+          final List<Map<String, dynamic>> allLines =
+              (st['allLines'] as List<dynamic>).cast<Map<String, dynamic>>();
+          allLines.add(<String, dynamic>{
+            'index': allLines.length,
+            'stream': 'system',
+            'text': 'Run cancelled by user',
+            'stackLinks': const <dynamic>[],
+          });
+        }
+        return <String, dynamic>{
+          'runId': runId,
+          'title': st?['title'] ?? 'Run',
+          'kind': st?['kind'] ?? 'go.test',
+          'command': st?['command'] ?? '',
+          'workingDir': st?['workingDir'] ?? '',
+          'running': false,
+          'passed': false,
+          'stopped': true,
+          'exitCode': -1,
+          'durationMs': 15,
+          'lineCount': ((st?['allLines'] as List<dynamic>?)?.length ?? 0),
+          'lines': st?['allLines'] ?? const <dynamic>[],
+          'testResults': st?['testResults'] ?? const <dynamic>[],
+          'summary': const <String, dynamic>{
+            'total': 0,
+            'passed': 0,
+            'failed': 0,
+            'skipped': 0,
+            'running': 0,
+          },
         };
       case 'editor.displaySnapshot':
         final String reqDoc = (params['docId'] as String?) ?? '';
