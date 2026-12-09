@@ -82,6 +82,7 @@ func Items() []Item {
 		{ID: "editor.moveLine", Menu: "Edit", MenuPath: []string{"Edit", "Move Line Up/Down"}, Label: "Move Line Up/Down", DefaultShortcut: "Alt+Shift+Up", ExpectedReach: ReachEngine},
 		{ID: "editor.newlineIndent", Menu: "Edit", MenuPath: []string{"Edit", "Smart Newline & Auto-Indent"}, Label: "Smart Newline & Auto-Indent", DefaultShortcut: "Enter", ExpectedReach: ReachEngine},
 		{ID: "editor.indent", Menu: "Edit", MenuPath: []string{"Edit", "Indent / Unindent Selection"}, Label: "Indent / Unindent Selection", DefaultShortcut: "Tab", ExpectedReach: ReachEngine},
+		{ID: "editor.expandTemplate", Menu: "Edit", MenuPath: []string{"Edit", "Expand Live Template"}, Label: "Expand Live Template (Snippet)", DefaultShortcut: "Tab", ExpectedReach: ReachEngine},
 		{ID: "editor.format", Menu: "Code", MenuPath: []string{"Code", "Reformat Code"}, Label: "Reformat Code", DefaultShortcut: "Ctrl+Alt+L", ExpectedReach: ReachEngine},
 		{ID: "editor.moveCursor", Menu: "Edit", MenuPath: []string{"Edit", "Move Caret(s)"}, Label: "Move Caret(s)", ExpectedReach: ReachEngine},
 		{ID: "editor.setSelections", Menu: "Edit", MenuPath: []string{"Edit", "Set Selections"}, Label: "Set Selections", ExpectedReach: ReachEngine},
@@ -119,6 +120,7 @@ func Items() []Item {
 
 		// Code & Refactor
 		{ID: "code.complete", Menu: "Code", MenuPath: []string{"Code", "Code Completion", "Basic"}, Label: "Basic Code Completion", DefaultShortcut: "Ctrl+Space", ExpectedReach: ReachEngine},
+		{ID: "code.inlayHints", Menu: "Code", MenuPath: []string{"Code", "Inlay Hints"}, Label: "Query LSP Inlay Hints", ExpectedReach: ReachEngine},
 		{ID: "code.hover", Menu: "Code", MenuPath: []string{"Code", "Quick Documentation"}, Label: "Quick Documentation / Hover", DefaultShortcut: "Ctrl+Q", ExpectedReach: ReachEngine},
 		{ID: "code.contextActions", Menu: "Code", MenuPath: []string{"Code", "Show Context Actions"}, Label: "Show Context Actions", DefaultShortcut: "Alt+Enter", ExpectedReach: ReachEngine},
 		{ID: "workspace.problems", Menu: "View", MenuPath: []string{"View", "Tool Windows", "Inspect Problems"}, Label: "Inspect Workspace Problems", ExpectedReach: ReachEngine},

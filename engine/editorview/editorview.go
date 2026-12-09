@@ -65,6 +65,7 @@ type DisplayLine struct {
 	BreakpointCondition string             `json:"breakpointCondition,omitempty"`
 	Coverage            string             `json:"coverage,omitempty"`   // "covered" | "uncovered"
 	InlineHint          string             `json:"inlineHint,omitempty"` // e.g. pprof CPU/alloc hint
+	InlayHints          []InlayHintSpan    `json:"inlayHints,omitempty"` // LSP or inferred parameter/type hints
 	Foldable            bool               `json:"foldable,omitempty"`
 	Folded              bool               `json:"folded,omitempty"`
 	FoldHiddenLines     int                `json:"foldHiddenLines,omitempty"`
@@ -91,6 +92,7 @@ type Options struct {
 	BreakpointLines map[int]string // 1-based line -> condition ("" if unconditional)
 	CoverageLines   map[int]string // 1-based line -> "covered" | "uncovered"
 	ProfileHints    map[int]string // 1-based line -> inline CPU/alloc annotation label
+	InlayHints      map[int][]InlayHintSpan // 1-based line -> LSP / inferred inline hints
 
 	// Cache, when non-nil, memoizes whole-buffer gutter inspection and the
 	// foldable-node list across snapshots of an unchanged document.
@@ -248,6 +250,15 @@ func BuildSnapshotWithOptions(
 		if diagByLine != nil {
 			lineDiags = diagByLine[ln]
 		}
+		var lineInlays []InlayHintSpan
+		if opts.InlayHints != nil {
+			lineInlays = opts.InlayHints[ln+1]
+		}
+		if len(lineInlays) == 0 && (snap.Language == doc.LangGo || snap.Language == doc.LangJava || snap.Language == doc.LangDart) {
+			if fallback := InferFallbackInlayHints(snap.Language, []string{txt}, ln+1); len(fallback[ln+1]) > 0 {
+				lineInlays = fallback[ln+1]
+			}
+		}
 		if opts.SoftWrapColumn <= 0 || len(txt) <= opts.SoftWrapColumn {
 			lines = append(lines, DisplayLine{
 				LineNumber:          ln + 1,
@@ -262,6 +273,7 @@ func BuildSnapshotWithOptions(
 				BreakpointCondition: bpCond,
 				Coverage:            covState,
 				InlineHint:          profHint,
+				InlayHints:          lineInlays,
 				Foldable:            canFold,
 				Folded:              isFolded,
 				FoldHiddenLines:     hiddenCount,
@@ -305,6 +317,7 @@ func BuildSnapshotWithOptions(
 					row.BreakpointCondition = bpCond
 					row.Coverage = covState
 					row.InlineHint = profHint
+					row.InlayHints = lineInlays
 					row.Foldable = canFold
 					row.Folded = isFolded
 					row.FoldHiddenLines = hiddenCount

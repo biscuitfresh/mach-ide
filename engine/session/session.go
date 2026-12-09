@@ -1416,6 +1416,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerStreamingRunCommands(reg)
 	registerTier2SearchAndUsagesCommands(reg)
 	registerTier2VCSCommands(reg)
+	registerTier3EditorIntelCommands(reg)
 
 	return reg
 }
