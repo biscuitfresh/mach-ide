@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -119,22 +120,27 @@ func startWithPTY(cmd *exec.Cmd, cols, rows int) (ptyHandle, error) {
 		0,
 		uintptr(unsafe.Pointer(&hpc)),
 	)
-	// ConPTY duplicates the slave pipe ends; close our copies so EOF propagates cleanly.
-	_ = windows.CloseHandle(ptyInRead)
-	_ = windows.CloseHandle(ptyOutWrite)
 	if r1 != 0 {
+		_ = windows.CloseHandle(ptyInRead)
+		_ = windows.CloseHandle(ptyOutWrite)
 		_ = windows.CloseHandle(ptyInWrite)
 		_ = windows.CloseHandle(ptyOutRead)
 		return nil, fmt.Errorf("terminal: CreatePseudoConsole HRESULT=0x%x", uint32(r1))
+	}
+
+	cleanupOnError := func() {
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(ptyInRead)
+		_ = windows.CloseHandle(ptyOutWrite)
+		_ = windows.CloseHandle(ptyInWrite)
+		_ = windows.CloseHandle(ptyOutRead)
 	}
 
 	// Allocate and initialize PROC_THREAD_ATTRIBUTE_LIST with 1 attribute (ConPTY).
 	var attrSize uintptr
 	_, _, _ = procInitProcThreadAttrList.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	if attrSize == 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(ptyInWrite)
-		_ = windows.CloseHandle(ptyOutRead)
+		cleanupOnError()
 		return nil, errors.New("terminal: InitializeProcThreadAttributeList returned size 0")
 	}
 	attrBuf := make([]byte, attrSize)
@@ -146,12 +152,13 @@ func startWithPTY(cmd *exec.Cmd, cols, rows int) (ptyHandle, error) {
 		uintptr(unsafe.Pointer(&attrSize)),
 	)
 	if ok == 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(ptyInWrite)
-		_ = windows.CloseHandle(ptyOutRead)
+		cleanupOnError()
 		return nil, fmt.Errorf("terminal: InitializeProcThreadAttributeList: %w", lastErr)
 	}
-	defer procDeleteProcThreadAttr.Call(uintptr(attrPtr))
+	defer func() {
+		_, _, _ = procDeleteProcThreadAttr.Call(uintptr(attrPtr))
+		runtime.KeepAlive(attrBuf)
+	}()
 
 	ok, _, lastErr = procUpdateProcThreadAttr.Call(
 		uintptr(attrPtr),
@@ -163,22 +170,22 @@ func startWithPTY(cmd *exec.Cmd, cols, rows int) (ptyHandle, error) {
 		0,
 	)
 	if ok == 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(ptyInWrite)
-		_ = windows.CloseHandle(ptyOutRead)
+		cleanupOnError()
 		return nil, fmt.Errorf("terminal: UpdateProcThreadAttribute(PSEUDOCONSOLE): %w", lastErr)
 	}
 
 	var siEx startupInfoEx
 	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
+	// Setting STARTF_USESTDHANDLES with zeroed StdInput/StdOutput/StdErr prevents
+	// CreateProcess from copying the parent's redirected pipes (e.g. from go test
+	// or a daemon launcher) into the child PEB, so the child binds stdio to ConPTY.
+	siEx.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	siEx.AttributeList = attrPtr
 
 	cmdLineStr := buildWindowsCommandLine(cmd.Args)
 	cmdLinePtr, err := windows.UTF16PtrFromString(cmdLineStr)
 	if err != nil {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(ptyInWrite)
-		_ = windows.CloseHandle(ptyOutRead)
+		cleanupOnError()
 		return nil, err
 	}
 
@@ -186,9 +193,7 @@ func startWithPTY(cmd *exec.Cmd, cols, rows int) (ptyHandle, error) {
 	if strings.TrimSpace(cmd.Dir) != "" {
 		dirPtr, err = windows.UTF16PtrFromString(cmd.Dir)
 		if err != nil {
-			_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-			_ = windows.CloseHandle(ptyInWrite)
-			_ = windows.CloseHandle(ptyOutRead)
+			cleanupOnError()
 			return nil, err
 		}
 	}
@@ -214,12 +219,16 @@ func startWithPTY(cmd *exec.Cmd, cols, rows int) (ptyHandle, error) {
 		&siEx.StartupInfo,
 		&pi,
 	)
+	runtime.KeepAlive(attrBuf)
+	runtime.KeepAlive(envBlock)
 	if err != nil {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(ptyInWrite)
-		_ = windows.CloseHandle(ptyOutRead)
+		cleanupOnError()
 		return nil, fmt.Errorf("terminal: CreateProcess(ConPTY): %w", err)
 	}
+
+	// Close the ConPTY-side pipe ends now that the child is attached so EOF propagates cleanly on exit.
+	_ = windows.CloseHandle(ptyInRead)
+	_ = windows.CloseHandle(ptyOutWrite)
 
 	return &conPTY{
 		hpc:      hpc,

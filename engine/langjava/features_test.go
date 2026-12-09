@@ -1,6 +1,7 @@
 package langjava
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -124,7 +125,7 @@ tasks.register("smokeCheck") {
 `,
 	}
 	proj := InspectGradleProject("/ws", func(p string) ([]byte, error) {
-		if s, ok := files[p]; ok {
+		if s, ok := files[filepath.ToSlash(p)]; ok {
 			return []byte(s), nil
 		}
 		return nil, &notFoundErr{}

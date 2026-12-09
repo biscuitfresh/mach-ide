@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -134,7 +135,7 @@ public class AuthService {
 	updates := PlanMoveFileReferences(root, files, []MovedFile{{OldPath: oldUser, NewPath: newAccount}})
 	byPath := make(map[string]string)
 	for _, u := range updates {
-		byPath[u.Path] = u.Content
+		byPath[filepath.ToSlash(u.Path)] = u.Content
 	}
 
 	// Moved file: package updated, class & constructor renamed, sibling UserHelper imported!

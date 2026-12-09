@@ -3,6 +3,7 @@ package runengine
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,11 +143,17 @@ func TestStreamRunnerStopCancelsProcess(t *testing.T) {
 	runner := NewStreamRunner()
 	defer runner.StopAll()
 
+	bin := "sh"
+	args := []string{"-c", "echo started; sleep 30"}
+	if runtime.GOOS == "windows" {
+		bin = "cmd"
+		args = []string{"/c", "echo started & ping -n 30 127.0.0.1 >nul"}
+	}
 	start := runner.Start(StreamSpec{
 		Title:      "Long sleep",
 		Kind:       "go.main",
-		Binary:     "sh",
-		Args:       []string{"-c", "echo started; sleep 30"},
+		Binary:     bin,
+		Args:       args,
 		WorkingDir: t.TempDir(),
 	})
 

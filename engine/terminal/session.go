@@ -333,8 +333,14 @@ func (ls *liveSession) appendRawLocked(chunk []byte) {
 	ls.info.RawOffset = ls.rawNext
 }
 
+var conptyRowMovePattern = regexp.MustCompile(`\x1b\[[0-9;]*[HfE]`)
+
 func (ls *liveSession) feedCleanLinesLocked(chunk string) {
-	combined := ls.lineCarry + chunk
+	// Windows ConPTY often separates screen rows with CSI cursor positioning
+	// (`ESC[row;colH`) instead of literal `\n`; split those for stack-link extraction
+	// while keeping rawBuf untouched for the xterm emulator.
+	normalized := conptyRowMovePattern.ReplaceAllString(chunk, "\n")
+	combined := ls.lineCarry + normalized
 	for {
 		nl := strings.IndexByte(combined, '\n')
 		if nl < 0 {
