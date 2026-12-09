@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,12 +97,15 @@ public class Order {
 }
 
 func TestPlanMoveFileReferencesJavaMoveAndRename(t *testing.T) {
-	root := "/ws"
-	oldUser := "/ws/src/main/java/com/acme/model/User.java"
-	newAccount := "/ws/src/main/java/com/acme/domain/Account.java"
-	sibling := "/ws/src/main/java/com/acme/model/UserHelper.java"
-	service := "/ws/src/main/java/com/acme/service/AuthService.java"
-	pom := "/ws/pom.xml"
+	// Build fixture paths with filepath so they use the OS separator and match
+	// the cleaned keys PlanMoveFileReferences returns (backslashes on Windows).
+	root := filepath.FromSlash("/ws")
+	srcMainJava := filepath.Join(root, "src", "main", "java", "com", "acme")
+	oldUser := filepath.Join(srcMainJava, "model", "User.java")
+	newAccount := filepath.Join(srcMainJava, "domain", "Account.java")
+	sibling := filepath.Join(srcMainJava, "model", "UserHelper.java")
+	service := filepath.Join(srcMainJava, "service", "AuthService.java")
+	pom := filepath.Join(root, "pom.xml")
 
 	files := map[string]string{
 		newAccount: `package com.acme.model;
