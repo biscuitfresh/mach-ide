@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mach_desktop/main.dart';
+import 'package:mach_desktop/src/editor/code_canvas.dart';
 import 'package:mach_desktop/src/rpc/daemon_client.dart';
 import 'package:mach_desktop/src/shell/markdown_preview_pane.dart';
 import 'package:mach_desktop/src/shell/tools_profiler_panels.dart';
@@ -168,5 +169,42 @@ void main() {
     await tester.tap(find.byKey(const Key('mach_flame_bar_0')));
     expect(jumpedFile, 'engine/session/session.go');
     expect(jumpedLine, 42);
+  });
+
+  testWidgets(
+      'Font ligatures are disabled by default across CodeCanvas and toggleable in Settings',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+
+    await tester.pumpWidget(MachApp(client: client));
+    await tester.pumpAndSettle();
+
+    // Default: ligatures OFF (calt=0, liga=0, dlig=0) so != renders literally.
+    final CodeCanvas initialCanvas = tester.widget<CodeCanvas>(find.byType(CodeCanvas).first);
+    expect(initialCanvas.fontLigatures, isFalse);
+    final List<FontFeature>? disabledFeatures = machCodeFontFeatures(ligatures: false);
+    expect(disabledFeatures, isNotNull);
+    expect(
+      disabledFeatures!.map((FontFeature f) => '${f.feature}=${f.value}').toList(),
+      containsAll(<String>['calt=0', 'liga=0', 'dlig=0']),
+    );
+    expect(machCodeFontFeatures(ligatures: true), isNull);
+
+    // Open Settings and verify the ligatures switch defaults to false and toggles cleanly.
+    await tester.tap(find.byTooltip('Settings (Ctrl+Alt+S)'));
+    await tester.pumpAndSettle();
+    final Finder switchFinder = find.byKey(const Key('mach_settings_ligatures_switch'));
+    await tester.ensureVisible(switchFinder);
+    final SwitchListTile initialTile = tester.widget<SwitchListTile>(switchFinder);
+    expect(initialTile.value, isFalse);
+
+    await tester.tap(switchFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_settings_save_btn')));
+    await tester.pumpAndSettle();
+
+    final CodeCanvas updatedCanvas = tester.widget<CodeCanvas>(find.byType(CodeCanvas).first);
+    expect(updatedCanvas.fontLigatures, isTrue);
   });
 }

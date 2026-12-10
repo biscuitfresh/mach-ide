@@ -355,6 +355,7 @@ class MachMarkdownPreviewPane extends StatelessWidget {
                 height: 1.45,
                 fontFamily: kMachCodeFontFamily,
                 fontFamilyFallback: kMachCodeFontFallback,
+                fontFeatures: kMachNoLigaturesFeatures,
               ),
             ),
           ),
@@ -392,6 +393,7 @@ class MachMarkdownPreviewPane extends StatelessWidget {
           style: baseStyle.copyWith(
             fontFamily: kMachCodeFontFamily,
             fontFamilyFallback: kMachCodeFontFallback,
+            fontFeatures: kMachNoLigaturesFeatures,
             fontSize: fontSize - 1.0,
             color: tokens.accent,
             backgroundColor: tokens.foldBadgeBg,

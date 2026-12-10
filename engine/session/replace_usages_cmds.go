@@ -377,6 +377,7 @@ func registerTier2SearchAndUsagesCommands(reg *CommandRegistry) {
 
 				for _, pw := range pending {
 					if s.fsys != nil {
+						s.setDocDiskBaselineByPath(pw.path, []byte(pw.content))
 						_, _ = s.fsys.WriteFileAtomic(pw.path, []byte(pw.content), "replaceInFiles")
 					}
 				}

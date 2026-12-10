@@ -1018,6 +1018,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   ];
   bool _previewConflictResolved = false;
   bool _previewCheckForUpdates = true;
+  bool _previewFontLigatures = false;
   bool _previewFileStaged = false;
   bool _previewHunkRolledBack = false;
   String _previewBranch = 'main';
@@ -2859,6 +2860,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'uiFontSize': _previewUiFontSize,
           'uiZoom': _previewUiZoom,
           'editorFontSize': _previewEditorFontSize,
+          'fontLigatures': _previewFontLigatures,
           'tabSize': _previewTabSize,
           'softWrapColumn': _softWrapColumn,
           'formatOnSave': _previewFormatOnSave,
@@ -3683,6 +3685,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           _previewEditorFontSize = (params['editorFontSize'] as num).toInt();
         }
         if (params['tabSize'] is num) _previewTabSize = (params['tabSize'] as num).toInt();
+        if (params['fontLigatures'] is bool) {
+          _previewFontLigatures = params['fontLigatures'] as bool;
+        }
         final int? sw = (params['softWrapColumn'] as num?)?.toInt();
         if (sw != null && (sw == 0 || (sw >= 40 && sw <= 240))) {
           _softWrapColumn = sw;
@@ -3713,6 +3718,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'uiFontSize': _previewUiFontSize,
           'uiZoom': _previewUiZoom,
           'editorFontSize': _previewEditorFontSize,
+          'fontLigatures': _previewFontLigatures,
           'tabSize': _previewTabSize,
           'softWrapColumn': _softWrapColumn,
           'formatOnSave': _previewFormatOnSave,

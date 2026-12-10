@@ -137,6 +137,37 @@ class TerminalTabSession {
   }
 }
 
+class _MachTerminalStyle extends TerminalStyle {
+  const _MachTerminalStyle({
+    super.fontSize,
+    super.height,
+    super.fontFamily,
+    super.fontFamilyFallback,
+    this.fontLigatures = false,
+  });
+
+  final bool fontLigatures;
+
+  @override
+  TextStyle toTextStyle({
+    Color? color,
+    Color? backgroundColor,
+    bool bold = false,
+    bool italic = false,
+    bool underline = false,
+  }) {
+    return super
+        .toTextStyle(
+          color: color,
+          backgroundColor: backgroundColor,
+          bold: bold,
+          italic: italic,
+          underline: underline,
+        )
+        .copyWith(fontFeatures: machCodeFontFeatures(ligatures: fontLigatures));
+  }
+}
+
 /// Full-height multi-tab integrated terminal emulator surface for Mach's bottom dock.
 ///
 /// Supports multiple concurrent live PTY shells via a compact tab strip (`+` to
@@ -149,6 +180,7 @@ class MachTerminalPanel extends StatefulWidget {
     required this.tabs,
     required this.activeIndex,
     this.splitIndex,
+    this.fontLigatures = false,
     required this.onSelectTab,
     required this.onNewTab,
     required this.onCloseTab,
@@ -164,6 +196,7 @@ class MachTerminalPanel extends StatefulWidget {
   final List<TerminalTabSession> tabs;
   final int activeIndex;
   final int? splitIndex;
+  final bool fontLigatures;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onNewTab;
   final ValueChanged<int> onCloseTab;
@@ -711,11 +744,12 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   autoResize: true,
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                   theme: _buildXtermTheme(tokens),
-                  textStyle: const TerminalStyle(
+                  textStyle: _MachTerminalStyle(
                     fontFamily: kMachCodeFontFamily,
                     fontFamilyFallback: kMachCodeFontFallback,
                     fontSize: 12.0,
                     height: 1.25,
+                    fontLigatures: widget.fontLigatures,
                   ),
                   keyboardAppearance: tokens.brightness,
                   onKeyEvent: (FocusNode node, KeyEvent event) =>
@@ -847,6 +881,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                             style: TextStyle(
                               color: tokens.textPrimary,
                               fontFamily: kMachCodeFontFamily,
+                              fontFeatures:
+                                  machCodeFontFeatures(ligatures: widget.fontLigatures),
                               fontSize: 12,
                               height: 1.35,
                             ),
@@ -891,6 +927,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           style: TextStyle(
                             color: lineColor,
                             fontFamily: kMachCodeFontFamily,
+                            fontFeatures:
+                                machCodeFontFeatures(ligatures: widget.fontLigatures),
                             fontSize: 12,
                             height: 1.35,
                             fontWeight: isInputEcho ? FontWeight.w600 : FontWeight.w400,

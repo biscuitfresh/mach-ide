@@ -242,6 +242,7 @@ class SideBySideDiffDialog extends StatelessWidget {
                                           style: TextStyle(
                                             color: tokens.textPrimary,
                                             fontFamily: kMachCodeFontFamily,
+                                            fontFeatures: kMachNoLigaturesFeatures,
                                             fontSize: 11.5,
                                           ),
                                         ),
@@ -277,6 +278,7 @@ class SideBySideDiffDialog extends StatelessWidget {
                                           style: TextStyle(
                                             color: tokens.textPrimary,
                                             fontFamily: kMachCodeFontFamily,
+                                            fontFeatures: kMachNoLigaturesFeatures,
                                             fontSize: 11.5,
                                           ),
                                         ),

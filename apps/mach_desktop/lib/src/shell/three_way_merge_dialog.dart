@@ -465,6 +465,7 @@ class _ThreeWayMergeDialogState extends State<ThreeWayMergeDialog> {
                                                   ? tokens.textPrimary
                                                   : tokens.textSecondary,
                                               fontFamily: kMachCodeFontFamily,
+                                              fontFeatures: kMachNoLigaturesFeatures,
                                               fontSize: 11.5,
                                             ),
                                           ),

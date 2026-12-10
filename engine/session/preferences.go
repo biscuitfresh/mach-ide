@@ -15,6 +15,7 @@ type Preferences struct {
 	UIFontSize       int     `json:"uiFontSize"`            // 10..24 pt
 	UIZoom           float64 `json:"uiZoom"`                // 0.8..2.2 global UI scale factor (default 1.35)
 	EditorFontSize   int     `json:"editorFontSize"`        // 10..32 pt
+	FontLigatures    bool    `json:"fontLigatures"`         // enable JetBrains Mono programming ligatures (!=, ->, <=); off by default
 	TabSize          int     `json:"tabSize"`               // 1..8 spaces
 	SoftWrapColumn   int     `json:"softWrapColumn"`        // 0 (off) or 40..240 chars
 	FormatOnSave     bool    `json:"formatOnSave"`          // formats Go/Java buffers on doc.save
@@ -45,6 +46,7 @@ func DefaultPreferences() Preferences {
 		UIFontSize:       13,
 		UIZoom:           1.35,
 		EditorFontSize:   14,
+		FontLigatures:    false,
 		TabSize:          4,
 		SoftWrapColumn:   0,
 		FormatOnSave:     true,
@@ -106,8 +108,9 @@ type AppearanceViewModel struct {
 	Theme          string  `json:"theme"`
 	UIFontSize     int     `json:"uiFontSize"`
 	UIZoom         float64 `json:"uiZoom"`
-	EditorFontSize int     `json:"editorFontSize"`
-	TabSize        int     `json:"tabSize"`
+	EditorFontSize  int     `json:"editorFontSize"`
+	FontLigatures   bool    `json:"fontLigatures"`
+	TabSize         int     `json:"tabSize"`
 	SoftWrapColumn int     `json:"softWrapColumn"`
 	FormatOnSave   bool    `json:"formatOnSave"`
 	AutoSave        bool    `json:"autoSave"`
@@ -129,8 +132,9 @@ func (p Preferences) Appearance() AppearanceViewModel {
 		Theme:          p.Theme,
 		UIFontSize:     p.UIFontSize,
 		UIZoom:         zoom,
-		EditorFontSize: p.EditorFontSize,
-		TabSize:        p.TabSize,
+		EditorFontSize:  p.EditorFontSize,
+		FontLigatures:   p.FontLigatures,
+		TabSize:         p.TabSize,
 		SoftWrapColumn: p.SoftWrapColumn,
 		FormatOnSave:   p.FormatOnSave,
 		AutoSave:        p.AutoSave,

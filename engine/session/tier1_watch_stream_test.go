@@ -161,6 +161,112 @@ func TestTier1ExternalWatchAutoReloadAndDirtyConflict(t *testing.T) {
 	}
 }
 
+func TestTypingAndSavingLocallyNeverTriggersDiskConflictBanner(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/typing\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(dir, "editor.go")
+	if err := os.WriteFile(filePath, []byte("package typing\n\nfunc Hello() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := vfs.NewOSFS(filepath.Join(dir, ".mach", "history"))
+	s := New(fsys)
+	defer s.Close()
+
+	mustDispatch(t, s, "workspace.open", map[string]any{"rootDir": dir})
+	openRes := mustDispatch(t, s, "doc.open", map[string]any{"path": filePath})
+	docID := string(openRes.(map[string]any)["docId"].(doc.DocID))
+
+	baseRaw := mustDispatch(t, s, "workspace.pollChanges", map[string]any{"since": 0})
+	since := baseRaw.(map[string]any)["version"].(uint64)
+
+	// 1. User types locally in the editor without saving: disk did NOT change, so
+	// repeated polls MUST NOT emit any conflictDocs.
+	mustDispatch(t, s, "doc.insert", map[string]any{
+		"docId":  docID,
+		"offset": 0,
+		"text":   "// typing locally\n",
+	})
+	for i := 0; i < 3; i++ {
+		raw := mustDispatch(t, s, "workspace.pollChanges", map[string]any{"since": since})
+		m := raw.(map[string]any)
+		if nextV, ok := m["version"].(uint64); ok && nextV > since {
+			since = nextV
+		}
+		if conflicts := m["conflictDocs"].([]string); len(conflicts) != 0 {
+			t.Fatalf("local typing must not trigger disk conflict, got %+v", conflicts)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	// 2. User saves locally and immediately keeps typing: our own atomic save
+	// MUST update the disk baseline so fsnotify + subsequent polls never raise a conflict.
+	mustDispatch(t, s, "doc.save", map[string]any{"docId": docID, "skipFormat": true})
+	mustDispatch(t, s, "doc.insert", map[string]any{
+		"docId":  docID,
+		"offset": 0,
+		"text":   "// more typing right after save\n",
+	})
+	for i := 0; i < 5; i++ {
+		raw := mustDispatch(t, s, "workspace.pollChanges", map[string]any{"since": since})
+		m := raw.(map[string]any)
+		if nextV, ok := m["version"].(uint64); ok && nextV > since {
+			since = nextV
+		}
+		if conflicts := m["conflictDocs"].([]string); len(conflicts) != 0 {
+			t.Fatalf("typing immediately after own doc.save must not trigger disk conflict, got %+v", conflicts)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	// 3. Now an external tool modifies the file on disk while the buffer is dirty:
+	// THIS genuine external change MUST trigger a conflict.
+	if err := os.WriteFile(filePath, []byte("package typing\n\nfunc Hello() { println(\"external\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sawConflict := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		raw := mustDispatch(t, s, "workspace.pollChanges", map[string]any{"since": since})
+		m := raw.(map[string]any)
+		if nextV, ok := m["version"].(uint64); ok && nextV > since {
+			since = nextV
+		}
+		for _, id := range m["conflictDocs"].([]string) {
+			if id == docID {
+				sawConflict = true
+			}
+		}
+		if sawConflict {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !sawConflict {
+		t.Fatalf("expected genuine external disk edit while dirty to report conflict for %s", docID)
+	}
+
+	// 4. Auto-save (reason="autosave") must NOT silently overwrite an unresolved conflict.
+	autoRaw := mustDispatch(t, s, "doc.saveAll", map[string]any{"skipFormat": true, "reason": "autosave"})
+	if savedCount := autoRaw.(map[string]any)["savedCount"].(int); savedCount != 0 {
+		t.Fatalf("expected autosave to skip doc with unresolved conflict, got savedCount=%d", savedCount)
+	}
+
+	// 5. Explicit user save resolves the conflict, and further typing remains conflict-free.
+	mustDispatch(t, s, "doc.save", map[string]any{"docId": docID, "skipFormat": true})
+	mustDispatch(t, s, "doc.insert", map[string]any{
+		"docId":  docID,
+		"offset": 0,
+		"text":   "// typing after explicit save\n",
+	})
+	raw := mustDispatch(t, s, "workspace.pollChanges", map[string]any{"since": since})
+	if conflicts := raw.(map[string]any)["conflictDocs"].([]string); len(conflicts) != 0 {
+		t.Fatalf("typing after explicit save must not trigger disk conflict, got %+v", conflicts)
+	}
+}
+
 func TestTier1StreamingRunStartPollStopCommands(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/streamcmd\n\ngo 1.22\n"), 0o644); err != nil {

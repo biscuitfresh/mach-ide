@@ -5,6 +5,18 @@ import 'package:flutter/material.dart';
 const String kMachCodeFontFamily = 'JetBrainsMono';
 const List<String> kMachCodeFontFallback = <String>['JetBrains Mono', 'monospace'];
 
+/// Disables OpenType programming ligatures (`!=` -> `≠`, `->` -> `→`, etc.)
+/// so JetBrains Mono renders literal ASCII operator glyphs by default.
+const List<FontFeature> kMachNoLigaturesFeatures = <FontFeature>[
+  FontFeature.disable('calt'),
+  FontFeature.disable('liga'),
+  FontFeature.disable('dlig'),
+];
+
+/// Returns the OpenType font feature list for code typography.
+List<FontFeature>? machCodeFontFeatures({bool ligatures = false}) =>
+    ligatures ? null : kMachNoLigaturesFeatures;
+
 /// Tokenized design system for Mach Desktop (`docs/ui-design.md`).
 ///
 /// Rule (AGENTS.md #12): Widgets MUST read colors, radii, and font metrics from

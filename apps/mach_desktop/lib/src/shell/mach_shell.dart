@@ -212,6 +212,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   bool _autoSaveEnabled = true;
   Timer? _autoSaveTimer;
   double _editorFontSize = 14.0;
+  bool _fontLigatures = false;
   int _tabSize = 4;
   bool _restoringTabs = false;
   String? _activeWorkspaceDir;
@@ -543,7 +544,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _secondarySnapshotNotifier.value = next;
     }
     if (chromeChanged && mounted) {
-      setState(() => _ensureTabForSnapshot(next));
+      setState(() {
+        _ensureTabForSnapshot(next);
+        if (!next.dirty) {
+          _diskConflictDocIds.remove(next.docId);
+        }
+      });
     }
   }
 
@@ -559,7 +565,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _snapshotNotifier.value = next;
     }
     if (chromeChanged && mounted) {
-      setState(() => _ensureSecondaryTabForSnapshot(next));
+      setState(() {
+        _ensureSecondaryTabForSnapshot(next);
+        if (!next.dirty) {
+          _diskConflictDocIds.remove(next.docId);
+        }
+      });
     }
   }
 
@@ -788,6 +799,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     if (!_autoSaveEnabled || !_activeSnapshot.dirty) return;
     final String docId = _activeSnapshot.docId;
     if (docId.isEmpty || docId.startsWith('scratch')) return;
+    if (_diskConflictDocIds.contains(docId)) return;
     try {
       await widget.client.dispatchCommand(
         'doc.save',
@@ -1383,6 +1395,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       widget.onZoomChanged?.call(savedZoom);
     }
     final int? edFont = (prefs['editorFontSize'] as num?)?.toInt();
+    final bool? ligatures = prefs['fontLigatures'] as bool?;
     final int? tabSz = (prefs['tabSize'] as num?)?.toInt();
     final int? sw = (prefs['softWrapColumn'] as num?)?.toInt();
     final bool? autoSave = prefs['autoSave'] as bool?;
@@ -1393,6 +1406,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       setState(() {
         if (edFont != null && edFont >= 10 && edFont <= 32) {
           _editorFontSize = edFont.toDouble();
+        }
+        if (ligatures != null) {
+          _fontLigatures = ligatures;
         }
         if (tabSz != null && tabSz >= 1 && tabSz <= 8) {
           _tabSize = tabSz;
@@ -5880,6 +5896,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 onDismissOverlays: _dismissEditorOverlays,
                 keymapPreset: _keymapProfile?.preset ?? 'intellij',
                 fontSize: _editorFontSize,
+                fontLigatures: _fontLigatures,
                 tabSize: _tabSize,
                 gitLineChanges: paneIndex == 0 ? _gitLineChanges : const <int, String>{},
               ),
@@ -10457,6 +10474,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         tabs: _terminalTabs,
         activeIndex: _activeTerminalIndex,
         splitIndex: _splitTerminalIndex,
+        fontLigatures: _fontLigatures,
         onSelectTab: _selectTerminalTab,
         onNewTab: () => unawaited(_openNewTerminalTab()),
         onCloseTab: (int i) => unawaited(_closeTerminalTab(i)),

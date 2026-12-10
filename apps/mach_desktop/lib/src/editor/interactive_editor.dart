@@ -55,6 +55,7 @@ class InteractiveCodeEditor extends StatefulWidget {
     this.onDismissOverlays,
     this.keymapPreset = 'intellij',
     this.fontSize = 14.0,
+    this.fontLigatures = false,
     this.tabSize = 4,
     this.gitLineChanges = const <int, String>{},
     this.diagnosticGraceDuration = const Duration(milliseconds: 650),
@@ -89,6 +90,7 @@ class InteractiveCodeEditor extends StatefulWidget {
   final VoidCallback? onDismissOverlays;
   final String keymapPreset;
   final double fontSize;
+  final bool fontLigatures;
   final int tabSize;
   final Map<int, String> gitLineChanges;
   final Duration diagnosticGraceDuration;
@@ -1648,6 +1650,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                             color: tokens.textPrimary,
                             fontFamily: kMachCodeFontFamily,
                             fontFamilyFallback: kMachCodeFontFallback,
+                            fontFeatures: machCodeFontFeatures(ligatures: widget.fontLigatures),
                             fontSize: math.max(11.0, widget.fontSize - 1.5),
                             fontWeight: FontWeight.w500,
                           ),
@@ -1821,6 +1824,7 @@ class _InteractiveCodeEditorState extends State<InteractiveCodeEditor>
                       snapshot: widget.snapshot,
                       tokens: tokens,
                       fontSize: widget.fontSize,
+                      fontLigatures: widget.fontLigatures,
                       tabSize: widget.tabSize,
                       composingText: _composingText,
                       hasFocus: _focusNode.hasFocus,

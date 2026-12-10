@@ -28,6 +28,7 @@ class CompletionPopup extends StatelessWidget {
       color: tokens.textPrimary,
       fontSize: 12,
       fontFamily: kMachCodeFontFamily,
+      fontFeatures: kMachNoLigaturesFeatures,
       fontWeight: active ? FontWeight.w600 : FontWeight.w400,
     );
     if (prefix.isEmpty) {
