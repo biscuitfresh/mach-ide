@@ -48,6 +48,10 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes, v1.2.0 through v1.3.0.
+
 ## Quick Start
 
 ### Prebuilt Releases (Linux · macOS · Windows)
