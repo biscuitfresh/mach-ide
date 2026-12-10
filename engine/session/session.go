@@ -157,6 +157,7 @@ type Session struct {
 	watchVersion      uint64
 	watchEvents       []workspaceWatchDelta
 	watchConflicts    map[doc.DocID]string
+	watchDiskHashes   map[doc.DocID][32]byte
 	streamRunner      *runengine.StreamRunner
 }
 
@@ -190,9 +191,10 @@ func New(fsys vfs.FS) *Session {
 		profileHints:   make(map[string]map[int]string),
 		recovery:       newRecoveryWriter(fsys, recoveryDebounce),
 		lspEdits:       make(map[doc.DocID]pendingLSPEdit),
-		viewCache:      editorview.NewCache(),
-		watchConflicts: make(map[doc.DocID]string),
-		streamRunner:   runengine.NewStreamRunner(),
+		viewCache:       editorview.NewCache(),
+		watchConflicts:  make(map[doc.DocID]string),
+		watchDiskHashes: make(map[doc.DocID][32]byte),
+		streamRunner:    runengine.NewStreamRunner(),
 		gitGutter:      make(map[string]map[int]editorview.GitGutterMark),
 		gitHunks:       make(map[string][]vcs.DiffHunk),
 		navIndex:       -1,
@@ -527,6 +529,9 @@ func NewDefaultRegistry() *CommandRegistry {
 				s.docs[snap.ID] = snap
 				s.rebuildSyntaxTreeLocked(snap)
 				s.mu.Unlock()
+				if diskBytes, rErr := s.fsys.ReadFile(filepath.Clean(snap.Path), 32<<20); rErr == nil {
+					s.setDocDiskBaseline(snap.ID, diskBytes)
+				}
 				recovered = append(recovered, entry.DocID)
 			}
 			if filterID != "" && len(recovered) == 0 {
@@ -620,6 +625,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.docs[snap.ID] = snap
 			s.rebuildSyntaxTreeLocked(snap)
 			s.mu.Unlock()
+			s.setDocDiskBaseline(snap.ID, data)
 			s.recordRecentFile(snap.Path, 1, 0)
 			s.syncDocToLSPImmediate(snap)
 			return map[string]any{"docId": snap.ID, "language": snap.Language, "lines": rp.LineCount()}, nil
@@ -768,8 +774,12 @@ func NewDefaultRegistry() *CommandRegistry {
 			if label == "" || len(label) > 48 || strings.ContainsRune(label, '\x00') {
 				label = "doc.save"
 			}
-			rec, err := s.fsys.WriteFileAtomic(snap.Path, []byte(snap.Rope.String()), label)
+			saveBytes := []byte(snap.Rope.String())
+			prevHash, hadPrev := s.getDocDiskBaseline(snap.ID)
+			s.setDocDiskBaseline(snap.ID, saveBytes)
+			rec, err := s.fsys.WriteFileAtomic(snap.Path, saveBytes, label)
 			if err != nil {
+				s.restoreDocDiskBaseline(snap.ID, prevHash, hadPrev)
 				return nil, err
 			}
 			_ = s.recovery.clear(string(snap.ID))
@@ -838,6 +848,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			}
 			savedIDs := make([]string, 0, len(dirtyIDs))
 			for _, docID := range dirtyIDs {
+				if p.Reason == "autosave" && s.hasWatchConflict(doc.DocID(docID)) {
+					continue
+				}
 				payload, _ := json.Marshal(map[string]any{
 					"docId":      docID,
 					"skipFormat": p.SkipFormat,
@@ -940,6 +953,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			if err != nil {
 				return nil, fmt.Errorf("%w: history blob is not valid UTF-8: %v", ErrInvalidParams, err)
 			}
+			s.setDocDiskBaselineByPath(cleanPath, blob)
 			rec, err := s.fsys.WriteFileAtomic(cleanPath, blob, "vcs.restoreHistory")
 			if err != nil {
 				return nil, err

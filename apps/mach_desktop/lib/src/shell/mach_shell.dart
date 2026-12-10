@@ -543,7 +543,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _secondarySnapshotNotifier.value = next;
     }
     if (chromeChanged && mounted) {
-      setState(() => _ensureTabForSnapshot(next));
+      setState(() {
+        _ensureTabForSnapshot(next);
+        if (!next.dirty) {
+          _diskConflictDocIds.remove(next.docId);
+        }
+      });
     }
   }
 
@@ -559,7 +564,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _snapshotNotifier.value = next;
     }
     if (chromeChanged && mounted) {
-      setState(() => _ensureSecondaryTabForSnapshot(next));
+      setState(() {
+        _ensureSecondaryTabForSnapshot(next);
+        if (!next.dirty) {
+          _diskConflictDocIds.remove(next.docId);
+        }
+      });
     }
   }
 
@@ -788,6 +798,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     if (!_autoSaveEnabled || !_activeSnapshot.dirty) return;
     final String docId = _activeSnapshot.docId;
     if (docId.isEmpty || docId.startsWith('scratch')) return;
+    if (_diskConflictDocIds.contains(docId)) return;
     try {
       await widget.client.dispatchCommand(
         'doc.save',

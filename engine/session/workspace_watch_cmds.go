@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -159,8 +160,89 @@ func clampSelectionsForRope(sels []doc.Selection, rp text.Rope) []doc.Selection 
 	return out
 }
 
+func (s *Session) setDocDiskBaseline(id doc.DocID, data []byte) {
+	sum := sha256.Sum256(data)
+	s.watchMu.Lock()
+	if s.watchDiskHashes == nil {
+		s.watchDiskHashes = make(map[doc.DocID][32]byte)
+	}
+	s.watchDiskHashes[id] = sum
+	delete(s.watchConflicts, id)
+	s.watchMu.Unlock()
+}
+
+func (s *Session) getDocDiskBaseline(id doc.DocID) ([32]byte, bool) {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	h, ok := s.watchDiskHashes[id]
+	return h, ok
+}
+
+func (s *Session) restoreDocDiskBaseline(id doc.DocID, h [32]byte, had bool) {
+	s.watchMu.Lock()
+	if had {
+		if s.watchDiskHashes == nil {
+			s.watchDiskHashes = make(map[doc.DocID][32]byte)
+		}
+		s.watchDiskHashes[id] = h
+	} else {
+		delete(s.watchDiskHashes, id)
+	}
+	s.watchMu.Unlock()
+}
+
+func (s *Session) clearDocDiskBaseline(id doc.DocID) {
+	s.watchMu.Lock()
+	delete(s.watchDiskHashes, id)
+	delete(s.watchConflicts, id)
+	s.watchMu.Unlock()
+}
+
+func (s *Session) moveDocDiskBaseline(oldID, newID doc.DocID) {
+	s.watchMu.Lock()
+	if h, ok := s.watchDiskHashes[oldID]; ok {
+		delete(s.watchDiskHashes, oldID)
+		if s.watchDiskHashes == nil {
+			s.watchDiskHashes = make(map[doc.DocID][32]byte)
+		}
+		s.watchDiskHashes[newID] = h
+	}
+	if c, ok := s.watchConflicts[oldID]; ok {
+		delete(s.watchConflicts, oldID)
+		if s.watchConflicts == nil {
+			s.watchConflicts = make(map[doc.DocID]string)
+		}
+		s.watchConflicts[newID] = c
+	}
+	s.watchMu.Unlock()
+}
+
+func (s *Session) setDocDiskBaselineByPath(path string, data []byte) {
+	cleanPath := filepath.Clean(path)
+	s.mu.RLock()
+	var ids []doc.DocID
+	for id, d := range s.docs {
+		if filepath.Clean(d.Path) == cleanPath {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.RUnlock()
+	for _, id := range ids {
+		s.setDocDiskBaseline(id, data)
+	}
+}
+
+func (s *Session) hasWatchConflict(id doc.DocID) bool {
+	s.watchMu.Lock()
+	_, ok := s.watchConflicts[id]
+	s.watchMu.Unlock()
+	return ok
+}
+
 // reconcileOpenDocFromDisk checks whether an open document matching cleanPath
-// differs from disk. Clean docs reload automatically; dirty docs report a conflict.
+// changed externally on disk compared to the last opened/saved/reloaded
+// baseline. Local typing edits never trigger a conflict unless the on-disk
+// file itself changed. Clean docs reload automatically; dirty docs report a conflict.
 func (s *Session) reconcileOpenDocFromDisk(cleanPath string) (reloadedID string, conflictID string) {
 	s.mu.RLock()
 	var matchID doc.DocID
@@ -182,11 +264,33 @@ func (s *Session) reconcileOpenDocFromDisk(cleanPath string) (reloadedID string,
 	if err != nil {
 		return "", ""
 	}
-	diskStr := string(diskBytes)
-	if diskStr == snap.Rope.String() {
+	diskHash := sha256.Sum256(diskBytes)
+
+	s.watchMu.Lock()
+	baselineHash, hasBaseline := s.watchDiskHashes[matchID]
+	if !hasBaseline {
+		if !snap.Dirty {
+			baselineHash = sha256.Sum256([]byte(snap.Rope.String()))
+		} else {
+			baselineHash = diskHash
+		}
+		if s.watchDiskHashes == nil {
+			s.watchDiskHashes = make(map[doc.DocID][32]byte)
+		}
+		s.watchDiskHashes[matchID] = baselineHash
+	}
+	s.watchMu.Unlock()
+
+	if diskHash == baselineHash {
 		s.watchMu.Lock()
 		delete(s.watchConflicts, matchID)
 		s.watchMu.Unlock()
+		return "", ""
+	}
+
+	diskStr := string(diskBytes)
+	if diskStr == snap.Rope.String() {
+		s.setDocDiskBaseline(matchID, diskBytes)
 		return "", ""
 	}
 	if snap.Dirty {
@@ -227,6 +331,7 @@ func (s *Session) reconcileOpenDocFromDisk(cleanPath string) (reloadedID string,
 	s.mu.Unlock()
 
 	if reloaded {
+		s.setDocDiskBaseline(matchID, diskBytes)
 		s.syncDocToLSPImmediate(updated)
 		return string(matchID), ""
 	}
@@ -399,9 +504,7 @@ func registerWorkspaceWatchCommands(reg *CommandRegistry) {
 			s.mu.Unlock()
 
 			_ = s.recovery.clear(string(id))
-			s.watchMu.Lock()
-			delete(s.watchConflicts, id)
-			s.watchMu.Unlock()
+			s.setDocDiskBaseline(id, diskBytes)
 			s.syncDocToLSPImmediate(updated)
 
 			return map[string]any{

@@ -341,6 +341,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 				remaining = append(remaining, string(remID))
 			}
 			s.mu.Unlock()
+			s.clearDocDiskBaseline(id)
 			sort.Strings(remaining)
 			if snap.Dirty {
 				// Keep the unsaved buffer recoverable: write any debounced snapshot now.
@@ -554,6 +555,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}
 			s.mu.Unlock()
 			for _, m := range toMove {
+				s.moveDocDiskBaseline(m.oldID, m.snap.ID)
 				_ = s.recovery.clear(string(m.oldID))
 				if m.snap.Dirty {
 					s.recovery.schedule(m.snap)
@@ -754,6 +756,7 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 			}
 
 			closed := 0
+			var closedIDs []doc.DocID
 			prefix := absPath + string(filepath.Separator)
 			s.mu.Lock()
 			for id, snap := range s.docs {
@@ -768,10 +771,14 @@ func registerM13DailyDriverCommands(reg *CommandRegistry) {
 						}
 						delete(s.syntaxTrees, id)
 					}
+					closedIDs = append(closedIDs, id)
 					closed++
 				}
 			}
 			s.mu.Unlock()
+			for _, id := range closedIDs {
+				s.clearDocDiskBaseline(id)
+			}
 
 			return map[string]any{
 				"deletedPath":    absPath,
@@ -976,6 +983,7 @@ func (s *Session) applyMoveFileReferenceUpdates(rootDir string, moved []refactor
 	var syncedSnaps []doc.BufferSnapshot
 
 	for _, u := range updates {
+		s.setDocDiskBaselineByPath(u.Path, []byte(u.Content))
 		_, _ = s.fsys.WriteFileAtomic(u.Path, []byte(u.Content), "workspace.renameFile.refs")
 		updatedPaths = append(updatedPaths, u.Path)
 		totalEdits += u.EditCount

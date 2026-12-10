@@ -387,7 +387,9 @@ func registerM9VCSAndTerminalCommands(reg *CommandRegistry) {
 				if err != nil {
 					return nil, fmt.Errorf("%w: %v", ErrInvalidParams, err)
 				}
-				if _, err := s.fsys.WriteFileAtomic(absPath, []byte(resolved.MergedText), "vcs.threeWayMerge"); err != nil {
+				mergedBytes := []byte(resolved.MergedText)
+				s.setDocDiskBaselineByPath(absPath, mergedBytes)
+				if _, err := s.fsys.WriteFileAtomic(absPath, mergedBytes, "vcs.threeWayMerge"); err != nil {
 					return nil, err
 				}
 				s.mu.Lock()
