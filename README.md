@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.3.0" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.3.1" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.3.0</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.3.1</code>
 </p>
 
 ---
@@ -31,7 +31,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.3.0
+## Highlights in v1.3.1
+
+- **Editor Polish & Reliability (`v1.3.1`):** Fixed false *"changed on disk while you have unsaved edits"* notifications during normal typing by tracking per-document on-disk SHA-256 baselines, and disabled JetBrains Mono programming ligatures (`!=`, `->`, `<=`) by default with an optional **Enable Font Ligatures** toggle in **Settings → Editor**.
 
 - **Interactive Debugger Tool Window & Java DAP:** 3-pane docked Debugger (`Call Stack / Threads`, `Variables` tree, `Watches` + `Evaluate Expression`), inline active execution-line highlight and live variable values inside `CodeCanvas`, plus Java JDWP/DAP launch support (`debug.startJava`) alongside Delve (Go) and Dart/Flutter.
 - **Live Git Gutter Bars & Inline Hunk Popover:** Line-level Added / Modified / Deleted bars in the `CodeCanvas` gutter with click-to-inspect inline hunk diff popovers supporting one-click **Stage Hunk**, **Revert Hunk**, and **Copy Old Lines**.
@@ -62,8 +64,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.3.0
-sudo apt install ./dist/mach-ide_1.3.0_amd64.deb
+./scripts/build-deb.sh 1.3.1
+sudo apt install ./dist/mach-ide_1.3.1_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
