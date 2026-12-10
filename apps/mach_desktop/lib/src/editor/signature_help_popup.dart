@@ -79,6 +79,7 @@ class SignatureHelpPopup extends StatelessWidget {
                     style: TextStyle(
                       fontFamily: kMachCodeFontFamily,
                       fontFamilyFallback: kMachCodeFontFallback,
+                      fontFeatures: kMachNoLigaturesFeatures,
                       fontSize: 12,
                       color: tokens.textPrimary,
                     ),

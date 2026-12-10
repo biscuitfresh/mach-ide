@@ -295,6 +295,12 @@ func (s *Session) reconcileOpenDocFromDisk(cleanPath string) (reloadedID string,
 	}
 	if snap.Dirty {
 		s.watchMu.Lock()
+		// Re-check baseline under watchMu: if a concurrent doc.save / doc.reload
+		// already advanced the baseline while we were reading disk, this read is stale.
+		if curBase, ok := s.watchDiskHashes[matchID]; !ok || curBase != baselineHash {
+			s.watchMu.Unlock()
+			return "", ""
+		}
 		if s.watchConflicts == nil {
 			s.watchConflicts = make(map[doc.DocID]string)
 		}
@@ -389,6 +395,10 @@ func registerWorkspaceWatchCommands(reg *CommandRegistry) {
 			s.watchMu.Lock()
 			version := s.watchVersion
 			events := append([]workspaceWatchDelta(nil), s.watchEvents...)
+			activeConflicts := make(map[string]bool, len(s.watchConflicts))
+			for cid := range s.watchConflicts {
+				activeConflicts[string(cid)] = true
+			}
 			s.watchMu.Unlock()
 
 			treeChanged := false
@@ -418,7 +428,9 @@ func registerWorkspaceWatchCommands(reg *CommandRegistry) {
 					reloadedSet[d] = true
 				}
 				for _, d := range ev.ConflictDocs {
-					conflictSet[d] = true
+					if activeConflicts[d] {
+						conflictSet[d] = true
+					}
 				}
 			}
 

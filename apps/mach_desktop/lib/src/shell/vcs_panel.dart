@@ -1366,6 +1366,7 @@ class _MachVcsPanelState extends State<MachVcsPanel> {
                   style: TextStyle(
                     color: tokens.textPrimary,
                     fontFamily: kMachCodeFontFamily,
+                    fontFeatures: kMachNoLigaturesFeatures,
                     fontSize: 11,
                   ),
                 ),

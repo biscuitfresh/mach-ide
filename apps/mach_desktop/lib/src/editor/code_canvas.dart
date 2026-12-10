@@ -77,6 +77,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
     required this.snapshot,
     required this.tokens,
     this.fontSize = 13.5,
+    this.fontLigatures = false,
     this.tabSize = 4,
     this.composingText = '',
     this.hasFocus = false,
@@ -90,6 +91,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
   final EditorDisplaySnapshotDto snapshot;
   final MachTokens tokens;
   final double fontSize;
+  final bool fontLigatures;
   final int tabSize;
   final String composingText;
   final bool hasFocus;
@@ -105,6 +107,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       snapshot: snapshot,
       tokens: tokens,
       fontSize: fontSize,
+      fontLigatures: fontLigatures,
       tabSize: tabSize,
       composingText: composingText,
       hasFocus: hasFocus,
@@ -125,6 +128,7 @@ class CodeCanvas extends LeafRenderObjectWidget {
       ..snapshot = snapshot
       ..tokens = tokens
       ..fontSize = fontSize
+      ..fontLigatures = fontLigatures
       ..tabSize = tabSize
       ..composingText = composingText
       ..hasFocus = hasFocus
@@ -141,6 +145,7 @@ class CodeCanvasRenderBox extends RenderBox {
     required EditorDisplaySnapshotDto snapshot,
     required MachTokens tokens,
     required double fontSize,
+    bool fontLigatures = false,
     int tabSize = 4,
     String composingText = '',
     bool hasFocus = false,
@@ -153,6 +158,7 @@ class CodeCanvasRenderBox extends RenderBox {
     _snapshot = snapshot;
     _tokens = tokens;
     _fontSize = fontSize;
+    _fontLigatures = fontLigatures;
     _tabSize = tabSize.clamp(1, 8);
     _composingText = composingText;
     _hasFocus = hasFocus;
@@ -167,6 +173,7 @@ class CodeCanvasRenderBox extends RenderBox {
   late EditorDisplaySnapshotDto _snapshot;
   late MachTokens _tokens;
   late double _fontSize;
+  bool _fontLigatures = false;
   int _tabSize = 4;
   late String _composingText;
   late bool _hasFocus;
@@ -221,6 +228,8 @@ class CodeCanvasRenderBox extends RenderBox {
     final FontWeight baseWeight = isLight ? FontWeight.w500 : FontWeight.w400;
     final FontWeight keywordWeight = isLight ? FontWeight.w600 : FontWeight.w500;
     final FontWeight gutterActiveWeight = isLight ? FontWeight.w600 : FontWeight.w500;
+    final List<ui.FontFeature>? codeFontFeatures =
+        machCodeFontFeatures(ligatures: _fontLigatures);
 
     _codeParagraphStyle = ui.ParagraphStyle(
       fontFamily: kMachCodeFontFamily,
@@ -247,18 +256,21 @@ class CodeCanvasRenderBox extends RenderBox {
       fontFamily: kMachCodeFontFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: baseWeight,
+      fontFeatures: codeFontFeatures,
     );
     _gutterActiveStyle = ui.TextStyle(
       color: _tokens.textPrimary,
       fontFamily: kMachCodeFontFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: gutterActiveWeight,
+      fontFeatures: codeFontFeatures,
     );
     _gutterMutedStyle = ui.TextStyle(
       color: _tokens.textSecondary,
       fontFamily: kMachCodeFontFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: baseWeight,
+      fontFeatures: codeFontFeatures,
     );
     _tokenStyles = <String, ui.TextStyle>{
       'keyword': ui.TextStyle(
@@ -266,24 +278,28 @@ class CodeCanvasRenderBox extends RenderBox {
         fontFamily: kMachCodeFontFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: keywordWeight,
+        fontFeatures: codeFontFeatures,
       ),
       'type': ui.TextStyle(
         color: _tokens.syntaxType,
         fontFamily: kMachCodeFontFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
+        fontFeatures: codeFontFeatures,
       ),
       'function': ui.TextStyle(
         color: _tokens.syntaxFunction,
         fontFamily: kMachCodeFontFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
+        fontFeatures: codeFontFeatures,
       ),
       'string': ui.TextStyle(
         color: _tokens.syntaxString,
         fontFamily: kMachCodeFontFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
+        fontFeatures: codeFontFeatures,
       ),
       'comment': ui.TextStyle(
         color: _tokens.syntaxComment,
@@ -291,12 +307,14 @@ class CodeCanvasRenderBox extends RenderBox {
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontStyle: FontStyle.italic,
+        fontFeatures: codeFontFeatures,
       ),
       'number': ui.TextStyle(
         color: _tokens.syntaxNumber,
         fontFamily: kMachCodeFontFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
+        fontFeatures: codeFontFeatures,
       ),
     };
     _gitAddedPaint = Paint()..color = _tokens.runGreen.withValues(alpha: isLight ? 0.85 : 0.56);
@@ -381,6 +399,14 @@ class CodeCanvasRenderBox extends RenderBox {
   set fontSize(double value) {
     if (_fontSize == value) return;
     _fontSize = value;
+    _rebuildCachedStyles();
+    markNeedsPaint();
+  }
+
+  bool get fontLigatures => _fontLigatures;
+  set fontLigatures(bool value) {
+    if (_fontLigatures == value) return;
+    _fontLigatures = value;
     _rebuildCachedStyles();
     markNeedsPaint();
   }
@@ -1193,8 +1219,9 @@ class CodeCanvasRenderBox extends RenderBox {
           dbgText,
           ui.TextStyle(
             color: _tokens.accent,
-            fontFamily: 'JetBrainsMono',
+            fontFamily: kMachCodeFontFamily,
             fontSize: math.max(10.0, _fontSize - 2.0),
+            fontFeatures: machCodeFontFeatures(ligatures: _fontLigatures),
           ),
           420.0,
         );

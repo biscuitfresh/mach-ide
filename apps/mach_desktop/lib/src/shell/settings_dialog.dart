@@ -46,6 +46,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
   late int _uiFontSize;
   late double _uiZoom;
   late int _editorFontSize;
+  late bool _fontLigatures;
   late int _tabSize;
   late int _softWrapColumn;
   late bool _formatOnSave;
@@ -85,6 +86,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
     _uiFontSize = ((p['uiFontSize'] as num?)?.toInt() ?? 13).clamp(10, 24);
     _uiZoom = ((p['uiZoom'] as num?)?.toDouble() ?? 1.35).clamp(0.8, 2.2);
     _editorFontSize = ((p['editorFontSize'] as num?)?.toInt() ?? 14).clamp(10, 32);
+    _fontLigatures = (p['fontLigatures'] as bool?) ?? false;
     _tabSize = ((p['tabSize'] as num?)?.toInt() ?? 4).clamp(1, 8);
     final int sw = (p['softWrapColumn'] as num?)?.toInt() ?? 0;
     _softWrapColumn = sw == 0 ? 0 : sw.clamp(40, 240);
@@ -262,6 +264,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
       'uiFontSize': _uiFontSize,
       'uiZoom': (_uiZoom * 100).round() / 100.0,
       'editorFontSize': _editorFontSize,
+      'fontLigatures': _fontLigatures,
       'tabSize': _tabSize,
       'softWrapColumn': _softWrapColumn,
       'formatOnSave': _formatOnSave,
@@ -547,6 +550,22 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
           onDec: _editorFontSize > 10 ? () => setState(() => _editorFontSize--) : null,
           onInc: _editorFontSize < 32 ? () => setState(() => _editorFontSize++) : null,
           incKey: const Key('mach_settings_editor_font_inc'),
+        ),
+        SwitchListTile(
+          key: const Key('mach_settings_ligatures_switch'),
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          activeThumbColor: tokens.accent,
+          title: Text(
+            'Enable Font Ligatures',
+            style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
+          ),
+          subtitle: Text(
+            'Combine multi-character operators such as !=, ->, and <= into single glyphs',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+          ),
+          value: _fontLigatures,
+          onChanged: (bool v) => setState(() => _fontLigatures = v),
         ),
         _stepperRow(
           tokens,
