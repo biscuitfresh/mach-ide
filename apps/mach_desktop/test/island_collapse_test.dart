@@ -66,10 +66,10 @@ void main() {
     await tester.pumpWidget(MachApp(client: client));
     await tester.pumpAndSettle();
 
-    // All three islands start visible.
+    // Project & Bottom islands start visible; Right Inspector starts collapsed by default (IntelliJ Islands).
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsOneWidget);
     expect(find.byTooltip('Collapse Bottom Island (Alt+4)'), findsOneWidget);
-    expect(find.byTooltip('Collapse Inspector Island'), findsOneWidget);
+    expect(find.byTooltip('Expand Inspector Island'), findsOneWidget);
 
     // 1. Collapse Project island from its header, then restore from left stripe.
     await tester.tap(find.byTooltip('Collapse Project Island (Alt+1)'));
@@ -81,7 +81,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Collapse Project Island (Alt+1)'), findsOneWidget);
 
-    // 2. Collapse Flutter Inspector island -> right edge rail appears -> click to expand.
+    // 2. Expand Right Inspector island from right rail -> then collapse it -> then expand again.
+    await tester.tap(find.byTooltip('Expand Inspector Island'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Collapse Inspector Island'), findsOneWidget);
+
     await tester.tap(find.byTooltip('Collapse Inspector Island'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Collapse Inspector Island'), findsNothing);

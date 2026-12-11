@@ -248,6 +248,14 @@ func BuildSnapshotWithOptions(
 		if useCST {
 			tokens = tree.HighlightLine(uint32(lineByteStart), uint32(lineByteStart+len(txt)), txt)
 		}
+		if snap.Language == doc.LangMarkdown && len(txt) > 0 {
+			// Preserve fenced code block bodies highlighted as TokenString by the CST;
+			// enhance headings, bold, inline code, links, and tables with inline Markdown tokens.
+			isCodeFenceBody := len(tokens) == 1 && tokens[0].Kind == syntax.TokenString
+			if !isCodeFenceBody {
+				tokens = syntax.TokenizeMarkdownLine(txt)
+			}
+		}
 		if len(tokens) == 0 && len(txt) > 0 {
 			tokens = syntax.TokenizeLine(snap.Language, txt)
 		}

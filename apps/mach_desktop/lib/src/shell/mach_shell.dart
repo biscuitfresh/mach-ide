@@ -211,6 +211,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   bool _softWrapEnabled = false;
   bool _autoSaveEnabled = true;
   Timer? _autoSaveTimer;
+  double _uiFontSize = 14.0;
   double _editorFontSize = 14.0;
   bool _fontLigatures = false;
   int _tabSize = 4;
@@ -1394,6 +1395,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     if (applyZoomOverride && savedZoom != null && savedZoom >= 0.8 && savedZoom <= 2.2) {
       widget.onZoomChanged?.call(savedZoom);
     }
+    final int? uiFont = (prefs['uiFontSize'] as num?)?.toInt();
     final int? edFont = (prefs['editorFontSize'] as num?)?.toInt();
     final bool? ligatures = prefs['fontLigatures'] as bool?;
     final int? tabSz = (prefs['tabSize'] as num?)?.toInt();
@@ -1404,6 +1406,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
     if (mounted) {
       setState(() {
+        if (uiFont != null && uiFont >= 10 && uiFont <= 24) {
+          _uiFontSize = uiFont.toDouble();
+        }
         if (edFont != null && edFont >= 10 && edFont <= 32) {
           _editorFontSize = edFont.toDouble();
         }
@@ -5167,15 +5172,14 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         final bool showLeft = _layout.showProject;
                         final bool showRight = _layout.showFlutterInspector && !inspectorDetached;
                         final bool showBottom = _layout.showBottom && !runDetached;
-                        final bool showCollapsedRight = !showRight && !inspectorDetached;
                         final bool showCollapsedBottom = !showBottom && !runDetached;
-                        const double stripeWidth = 36.0;
-                        final double collapsedRightW = showCollapsedRight ? 24.0 : 0.0;
-                        final double splittersW = (showLeft ? 10.0 : 0.0) + (showRight ? 10.0 : 0.0);
+                        const double leftStripeWidth = 40.0;
+                        const double rightStripeWidth = 38.0;
+                        final double splittersW = (showLeft ? 8.0 : 0.0) + (showRight ? 8.0 : 0.0);
                         final double minCenterW =
                             bodyConstraints.maxWidth >= 420.0 ? 300.0 : (bodyConstraints.maxWidth * 0.55);
                         final double sideBudget =
-                            (bodyConstraints.maxWidth - stripeWidth - collapsedRightW - splittersW - minCenterW)
+                            (bodyConstraints.maxWidth - leftStripeWidth - rightStripeWidth - splittersW - minCenterW)
                                 .clamp(0.0, double.infinity);
 
                         double effectiveLeftW = showLeft ? _layout.leftWidth : 0.0;
@@ -5188,77 +5192,129 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         }
                         final double effectiveBottomH = showBottom
                             ? _layout.bottomHeight.clamp(
-                                96.0,
-                                (bodyConstraints.maxHeight * 0.42).clamp(96.0, 420.0),
+                                104.0,
+                                (bodyConstraints.maxHeight * 0.45).clamp(104.0, 460.0),
                               )
                             : 0.0;
 
                         return Row(
                           children: <Widget>[
                             _buildLeftStripe(tokens),
-                            if (showLeft && effectiveLeftW >= 140.0) ...<Widget>[
-                              _buildProjectToolWindow(tokens, width: effectiveLeftW),
-                              DockSplitter(
-                                axis: Axis.vertical,
-                                onDelta: (double dx) => _updateLayout(
-                                  _layout.copyWith(leftWidth: _layout.leftWidth + dx),
-                                  persist: false,
-                                ),
-                                onDragEnd: () {
-                                  if (_layout.leftWidth < 115.0) {
-                                    _updateLayout(
-                                      _layout.copyWith(showProject: false, leftWidth: 220.0),
-                                    );
-                                  } else {
-                                    _updateLayout(_layout);
-                                  }
-                                },
-                              ),
-                            ],
                             Expanded(
                               child: Column(
                                 children: <Widget>[
-                                  _buildEditorTabs(tokens),
-                                  ValueListenableBuilder<EditorDisplaySnapshotDto>(
-                                    valueListenable: _snapshotNotifier,
-                                    builder: (_, _, _) => _buildBreadcrumbBar(tokens),
-                                  ),
-                                  if (_showFindBar)
-                                    FindReplaceBar(
-                                      findController: _findController,
-                                      replaceController: _replaceController,
-                                      findFocusNode: _findFocusNode,
-                                      showReplace: _showReplaceRow,
-                                      caseSensitive: _findCaseSensitive,
-                                      wholeWord: _findWholeWord,
-                                      useRegex: _findRegex,
-                                      matchCount: _findMatches.length,
-                                      activeMatchIndex: _activeFindMatchIndex,
-                                      errorText: _findError,
-                                      onQueryChanged: (_) => _runFindInDoc(),
-                                      onToggleReplace: () => setState(() => _showReplaceRow = !_showReplaceRow),
-                                      onToggleCase: () {
-                                        setState(() => _findCaseSensitive = !_findCaseSensitive);
-                                        _runFindInDoc();
-                                      },
-                                      onToggleWholeWord: () {
-                                        setState(() => _findWholeWord = !_findWholeWord);
-                                        _runFindInDoc();
-                                      },
-                                      onToggleRegex: () {
-                                        setState(() => _findRegex = !_findRegex);
-                                        _runFindInDoc();
-                                      },
-                                      onNextMatch: () => _jumpToFindMatch(_activeFindMatchIndex + 1),
-                                      onPrevMatch: () => _jumpToFindMatch(_activeFindMatchIndex - 1),
-                                      onReplaceOne: () => _replaceInDoc(replaceAll: false),
-                                      onReplaceAll: () => _replaceInDoc(replaceAll: true),
-                                      onClose: _closeFindBar,
-                                    ),
-                                  if (_buildDiskConflictBanner(tokens) case final Widget conflictBanner)
-                                    conflictBanner,
                                   Expanded(
-                                    child: _buildEditorArea(tokens),
+                                    child: Row(
+                                      children: <Widget>[
+                                        if (showLeft && effectiveLeftW >= 140.0) ...<Widget>[
+                                          _buildProjectToolWindow(tokens, width: effectiveLeftW),
+                                          DockSplitter(
+                                            axis: Axis.vertical,
+                                            onDelta: (double dx) => _updateLayout(
+                                              _layout.copyWith(leftWidth: _layout.leftWidth + dx),
+                                              persist: false,
+                                            ),
+                                            onDragEnd: () {
+                                              if (_layout.leftWidth < 115.0) {
+                                                _updateLayout(
+                                                  _layout.copyWith(showProject: false, leftWidth: 265.0),
+                                                );
+                                              } else {
+                                                _updateLayout(_layout);
+                                              }
+                                            },
+                                          ),
+                                        ],
+                                        Expanded(
+                                          child: Container(
+                                            margin: EdgeInsets.fromLTRB(
+                                              showLeft && effectiveLeftW >= 140.0 ? 0 : 6,
+                                              6,
+                                              showRight && effectiveRightW >= 140.0 ? 0 : 6,
+                                              showBottom ? 0 : 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: tokens.canvasBg,
+                                              borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                                              border: Border.all(color: tokens.borderSubtle),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
+                                            child: Column(
+                                              children: <Widget>[
+                                                _buildEditorTabs(tokens),
+                                                if (_showFindBar)
+                                                  FindReplaceBar(
+                                                    findController: _findController,
+                                                    replaceController: _replaceController,
+                                                    findFocusNode: _findFocusNode,
+                                                    showReplace: _showReplaceRow,
+                                                    caseSensitive: _findCaseSensitive,
+                                                    wholeWord: _findWholeWord,
+                                                    useRegex: _findRegex,
+                                                    matchCount: _findMatches.length,
+                                                    activeMatchIndex: _activeFindMatchIndex,
+                                                    errorText: _findError,
+                                                    onQueryChanged: (_) => _runFindInDoc(),
+                                                    onToggleReplace: () => setState(() => _showReplaceRow = !_showReplaceRow),
+                                                    onToggleCase: () {
+                                                      setState(() => _findCaseSensitive = !_findCaseSensitive);
+                                                      _runFindInDoc();
+                                                    },
+                                                    onToggleWholeWord: () {
+                                                      setState(() => _findWholeWord = !_findWholeWord);
+                                                      _runFindInDoc();
+                                                    },
+                                                    onToggleRegex: () {
+                                                      setState(() => _findRegex = !_findRegex);
+                                                      _runFindInDoc();
+                                                    },
+                                                    onNextMatch: () => _jumpToFindMatch(_activeFindMatchIndex + 1),
+                                                    onPrevMatch: () => _jumpToFindMatch(_activeFindMatchIndex - 1),
+                                                    onReplaceOne: () => _replaceInDoc(replaceAll: false),
+                                                    onReplaceAll: () => _replaceInDoc(replaceAll: true),
+                                                    onClose: _closeFindBar,
+                                                  ),
+                                                if (_buildDiskConflictBanner(tokens) case final Widget conflictBanner)
+                                                  conflictBanner,
+                                                Expanded(
+                                                  child: _buildEditorArea(tokens),
+                                                ),
+                                                ValueListenableBuilder<EditorDisplaySnapshotDto>(
+                                                  valueListenable: _snapshotNotifier,
+                                                  builder: (_, _, _) => _buildBreadcrumbBar(tokens),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        if (showRight && effectiveRightW >= 140.0) ...<Widget>[
+                                          DockSplitter(
+                                            axis: Axis.vertical,
+                                            onDelta: (double dx) => _updateLayout(
+                                              _layout.copyWith(rightWidth: _layout.rightWidth - dx),
+                                              persist: false,
+                                            ),
+                                            onDragEnd: () {
+                                              if (_layout.rightWidth < 115.0) {
+                                                _updateLayout(
+                                                  _layout.copyWith(
+                                                    showFlutterInspector: false,
+                                                    rightWidth: 260.0,
+                                                  ),
+                                                );
+                                              } else {
+                                                _updateLayout(_layout);
+                                              }
+                                            },
+                                          ),
+                                          ValueListenableBuilder<EditorDisplaySnapshotDto>(
+                                            valueListenable: _snapshotNotifier,
+                                            builder: (BuildContext _, EditorDisplaySnapshotDto _, Widget? _) =>
+                                                _buildRightInspectorDock(tokens, width: effectiveRightW),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
                                   ),
                                   if (showBottom) ...<Widget>[
                                     DockSplitter(
@@ -5270,7 +5326,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                       onDragEnd: () {
                                         if (_layout.bottomHeight < 72.0) {
                                           _updateLayout(
-                                            _layout.copyWith(showBottom: false, bottomHeight: 210.0),
+                                            _layout.copyWith(showBottom: false, bottomHeight: 230.0),
                                           );
                                         } else {
                                           _updateLayout(_layout);
@@ -5283,33 +5339,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-                            if (showRight && effectiveRightW >= 140.0) ...<Widget>[
-                              DockSplitter(
-                                axis: Axis.vertical,
-                                onDelta: (double dx) => _updateLayout(
-                                  _layout.copyWith(rightWidth: _layout.rightWidth - dx),
-                                  persist: false,
-                                ),
-                                onDragEnd: () {
-                                  if (_layout.rightWidth < 115.0) {
-                                    _updateLayout(
-                                      _layout.copyWith(
-                                        showFlutterInspector: false,
-                                        rightWidth: 260.0,
-                                      ),
-                                    );
-                                  } else {
-                                    _updateLayout(_layout);
-                                  }
-                                },
-                              ),
-                              ValueListenableBuilder<EditorDisplaySnapshotDto>(
-                                valueListenable: _snapshotNotifier,
-                                builder: (BuildContext _, EditorDisplaySnapshotDto _, Widget? _) =>
-                                    _buildRightInspectorDock(tokens, width: effectiveRightW),
-                              ),
-                            ] else if (showCollapsedRight)
-                              _buildCollapsedRightRail(tokens),
+                            _buildRightStripe(tokens, inspectorDetached: inspectorDetached),
                           ],
                         );
                       },
@@ -5846,11 +5876,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           }
         },
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
+          padding: isSplit ? const EdgeInsets.symmetric(horizontal: 3) : EdgeInsets.zero,
           child: Container(
             decoration: isSplit
                 ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(tokens.cornerRadius),
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
                     border: Border.all(
                       color: paneFocused ? tokens.accent : tokens.borderSubtle,
                       width: 1,
@@ -5858,7 +5888,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   )
                 : null,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(tokens.cornerRadius),
+              borderRadius: isSplit
+                  ? BorderRadius.circular(tokens.cornerRadius / 1.5)
+                  : BorderRadius.zero,
               child: InteractiveCodeEditor(
                 key: ValueKey<String>(paneKey),
                 client: widget.client,
@@ -6044,17 +6076,18 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildTopHeaderBar(MachTokens tokens) {
+    final double barFont = (_uiFontSize - 1.0).clamp(11.5, 19.0);
     final ButtonStyle compactIconStyle = IconButton.styleFrom(
-      minimumSize: const Size(24, 28),
+      minimumSize: const Size(28, 30),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
     return Container(
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: tokens.headerBg,
-        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle.withValues(alpha: 0.7))),
       ),
       child: Row(
         children: <Widget>[
@@ -6077,48 +6110,48 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           style: TextStyle(
                             color: tokens.textPrimary,
                             fontWeight: FontWeight.w700,
-                            fontSize: 13.5,
+                            fontSize: (_uiFontSize).clamp(12.5, 20.0),
                             letterSpacing: -0.25,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 6),
                   IconButton(
                     style: compactIconStyle,
                     tooltip: 'New Project… (Ctrl+Shift+N)',
-                    icon: Icon(Icons.add_box_outlined, size: 17, color: tokens.accent),
+                    icon: Icon(Icons.add_box_outlined, size: 18, color: tokens.accent),
                     onPressed: _openNewProjectDialog,
                   ),
                   IconButton(
                     style: compactIconStyle,
                     tooltip: 'Open Workspace Folder… (Ctrl+O)',
-                    icon: Icon(Icons.folder_open_outlined, size: 17, color: tokens.textSecondary),
+                    icon: Icon(Icons.folder_open_outlined, size: 18, color: tokens.textSecondary),
                     onPressed: _openWorkspaceFolderDialog,
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 6),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 180),
+                    constraints: const BoxConstraints(maxWidth: 200),
                     child: Tooltip(
                       message: 'Switch Project · Recent Projects',
                       child: InkWell(
                         key: const Key('mach_project_switcher_btn'),
                         onTap: _openProjectSwitcherMenu,
-                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.6),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                           decoration: BoxDecoration(
                             color: tokens.panelBg,
-                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.6),
                             border: Border.all(color: tokens.borderSubtle),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               Container(
-                                width: 18,
-                                height: 18,
+                                width: 19,
+                                height: 19,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: tokens.accent,
@@ -6132,12 +6165,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   ),
                                   style: TextStyle(
                                     color: tokens.canvasBg,
-                                    fontSize: 9.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 7),
                               Flexible(
                                 child: Text(
                                   _currentWorkspaceDir != null && _currentWorkspaceDir!.isNotEmpty
@@ -6147,22 +6180,22 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: tokens.textPrimary,
-                                    fontSize: 12,
+                                    fontSize: barFont,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 3),
-                              Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
+                              const SizedBox(width: 4),
+                              Icon(Icons.keyboard_arrow_down, size: 16, color: tokens.textSecondary),
                             ],
                           ),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 6),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 155),
+                    constraints: const BoxConstraints(maxWidth: 175),
                     child: Tooltip(
                       message: _gitIsRepo && _gitBranch.isNotEmpty
                           ? 'Git Branch: $_gitBranch (click to switch, create, or merge)'
@@ -6170,12 +6203,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       child: InkWell(
                         key: const Key('mach_git_branch_dropdown'),
                         onTap: _openGitBranchMenu,
-                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.6),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                           decoration: BoxDecoration(
                             color: tokens.panelBg,
-                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                            borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.6),
                             border: Border.all(
                               color: _gitConflicts > 0
                                   ? tokens.errorRed.withValues(alpha: 0.65)
@@ -6187,10 +6220,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             children: <Widget>[
                               Icon(
                                 Icons.account_tree_outlined,
-                                size: 13.5,
+                                size: 15,
                                 color: _gitConflicts > 0 ? tokens.errorRed : tokens.accent,
                               ),
-                              const SizedBox(width: 5),
+                              const SizedBox(width: 6),
                               Flexible(
                                 child: Text(
                                   _gitBranch.isNotEmpty ? _gitBranch : 'Git',
@@ -6198,8 +6231,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: tokens.textPrimary,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: barFont,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                               ),
@@ -6207,7 +6240,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                 const SizedBox(width: 4),
                                 Text(
                                   '${_gitAhead > 0 ? '↑$_gitAhead' : ''}${_gitBehind > 0 ? '↓$_gitBehind' : ''}',
-                                  style: TextStyle(color: tokens.accent, fontSize: 10),
+                                  style: TextStyle(color: tokens.accent, fontSize: 11),
                                 ),
                               ],
                               if (_gitConflicts > 0) ...<Widget>[
@@ -6221,8 +6254,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   ),
                                 ),
                               ],
-                              const SizedBox(width: 2),
-                              Icon(Icons.keyboard_arrow_down, size: 14, color: tokens.textSecondary),
+                              const SizedBox(width: 3),
+                              Icon(Icons.keyboard_arrow_down, size: 15, color: tokens.textSecondary),
                             ],
                           ),
                         ),
@@ -6233,10 +6266,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
           // ── Right Cluster (Right-Aligned, Settings Cog on the Far Right) ──
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 150),
+            constraints: const BoxConstraints(maxWidth: 195),
             child: Builder(
                 builder: (BuildContext dropCtx) {
                   final Map<String, dynamic>? activeCfg = _selectedRunConfigItem();
@@ -6251,10 +6284,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                         'Edit Configurations…',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                        style: TextStyle(color: tokens.textSecondary, fontSize: barFont),
                       ),
                       dropdownColor: tokens.panelBg,
-                      style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                      style: TextStyle(color: tokens.textPrimary, fontSize: barFont),
                       items: <DropdownMenuItem<String>>[
                         for (final Map<String, dynamic> cfg in _runConfigItems)
                           DropdownMenuItem<String>(
@@ -6408,17 +6441,17 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       bool showAlertDot = false,
     }) {
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(vertical: 3),
         child: Stack(
           alignment: Alignment.center,
           children: <Widget>[
             if (active)
               Positioned(
                 left: 0,
-                top: 5,
-                bottom: 5,
+                top: 6,
+                bottom: 6,
                 child: Container(
-                  width: 2.5,
+                  width: 3.0,
                   decoration: BoxDecoration(
                     color: tokens.accent,
                     borderRadius: const BorderRadius.horizontal(right: Radius.circular(2)),
@@ -6426,21 +6459,21 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 ),
               ),
             Container(
-              width: 28,
-              height: 28,
+              width: 30,
+              height: 30,
               decoration: active
                   ? BoxDecoration(
                       color: tokens.selectionBg,
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.8),
                     )
                   : null,
               child: IconButton(
                 tooltip: tooltip,
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                 icon: Icon(
                   icon,
-                  size: 16,
+                  size: 18,
                   color: active ? tokens.accent : tokens.textSecondary,
                 ),
                 onPressed: onPressed,
@@ -6465,26 +6498,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
 
     return Container(
-      width: 36,
-      decoration: BoxDecoration(
-        color: tokens.headerBg,
-        border: Border(right: BorderSide(color: tokens.borderSubtle)),
-      ),
+      width: 40,
+      color: tokens.headerBg,
       child: Column(
         children: <Widget>[
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           stripeButton(
             tooltip: 'Project (Alt+1)',
             icon: Icons.folder_outlined,
             active: _layout.showProject,
             onPressed: () => _invokeCommand('window.toggleProjectDock'),
-          ),
-          stripeButton(
-            tooltip: 'Run & Problems (Alt+4)',
-            icon: Icons.play_circle_outline,
-            active: _layout.showBottom &&
-                (_bottomTab == 'run' || _bottomTab == 'problems' || _bottomTab == 'debug'),
-            onPressed: () => _invokeCommand('window.toggleRunDock'),
           ),
           stripeButton(
             tooltip: 'Git Version Control',
@@ -6503,18 +6526,49 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             },
           ),
           stripeButton(
+            tooltip: 'Run & Output (Alt+4)',
+            icon: Icons.play_circle_outline,
+            active: _layout.showBottom && _bottomTab == 'run',
+            onPressed: () => _invokeCommand('window.toggleRunDock'),
+          ),
+          stripeButton(
+            tooltip: 'Debug',
+            icon: Icons.bug_report_outlined,
+            active: _layout.showBottom && _bottomTab == 'debug',
+            onPressed: () async {
+              if (_layout.showBottom && _bottomTab == 'debug') {
+                await _updateLayout(_layout.copyWith(showBottom: false));
+                return;
+              }
+              setState(() => _bottomTab = 'debug');
+              if (!_layout.showBottom) {
+                await _updateLayout(_layout.copyWith(showBottom: true));
+              }
+            },
+          ),
+          const Spacer(),
+          stripeButton(
             tooltip: 'Terminal (Alt+F12)',
             icon: Icons.terminal,
             active: _layout.showBottom && _bottomTab == 'terminal',
             onPressed: () => _invokeCommand('window.toggleTerminalDock'),
           ),
           stripeButton(
-            tooltip: rightDockFullTitle(_effectiveRightDockTab()),
-            icon: rightDockTabIcon(_effectiveRightDockTab()),
-            active: _layout.showFlutterInspector,
-            onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
+            tooltip: 'Problems (Alt+6)',
+            icon: Icons.error_outline,
+            active: _layout.showBottom && _bottomTab == 'problems',
+            showAlertDot: _problemItems.isNotEmpty,
+            onPressed: () async {
+              if (_layout.showBottom && _bottomTab == 'problems') {
+                await _updateLayout(_layout.copyWith(showBottom: false));
+                return;
+              }
+              if (!_layout.showBottom) {
+                await _updateLayout(_layout.copyWith(showBottom: true));
+              }
+              await _refreshProblems();
+            },
           ),
-          const Spacer(),
           stripeButton(
             tooltip: anyOpen
                 ? 'Collapse All Islands (Ctrl+Shift+F12)'
@@ -6523,38 +6577,109 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             active: !anyOpen,
             onPressed: () => _invokeCommand('window.toggleAllToolWindows'),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
         ],
       ),
     );
   }
 
-  Widget _buildCollapsedRightRail(MachTokens tokens) {
+  Widget _buildRightStripe(MachTokens tokens, {required bool inspectorDetached}) {
     final RightDockTab activeTab = _effectiveRightDockTab();
+    final bool inspectorOpen = _layout.showFlutterInspector && !inspectorDetached;
+
+    Widget rightBtn({
+      required String tooltip,
+      required IconData icon,
+      required bool active,
+      required VoidCallback onPressed,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            if (active)
+              Positioned(
+                right: 0,
+                top: 6,
+                bottom: 6,
+                child: Container(
+                  width: 3.0,
+                  decoration: BoxDecoration(
+                    color: tokens.accent,
+                    borderRadius: const BorderRadius.horizontal(left: Radius.circular(2)),
+                  ),
+                ),
+              ),
+            Container(
+              width: 30,
+              height: 30,
+              decoration: active
+                  ? BoxDecoration(
+                      color: tokens.selectionBg,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.8),
+                    )
+                  : null,
+              child: IconButton(
+                tooltip: tooltip,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                icon: Icon(
+                  icon,
+                  size: 18,
+                  color: active ? tokens.accent : tokens.textSecondary,
+                ),
+                onPressed: onPressed,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
-      width: 24,
-      margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
-      decoration: BoxDecoration(
-        color: tokens.panelBg,
-        borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-        border: Border.all(color: tokens.borderSubtle),
-      ),
+      width: 38,
+      color: tokens.headerBg,
       child: Column(
         children: <Widget>[
-          const SizedBox(height: 4),
-          IconButton(
-            tooltip: 'Expand Inspector Island',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
-            icon: Icon(Icons.chevron_left, size: 15, color: tokens.textSecondary),
+          const SizedBox(height: 6),
+          rightBtn(
+            tooltip: inspectorOpen
+                ? 'Hide ${rightDockFullTitle(activeTab)}'
+                : 'Expand Inspector Island',
+            icon: rightDockTabIcon(activeTab),
+            active: inspectorOpen,
             onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
           ),
-          IconButton(
-            tooltip: rightDockFullTitle(activeTab),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 22, minHeight: 24),
-            icon: Icon(rightDockTabIcon(activeTab), size: 14, color: tokens.textSecondary),
-            onPressed: () => _invokeCommand('window.toggleFlutterInspector'),
+          rightBtn(
+            tooltip: 'Profiler',
+            icon: Icons.speed_outlined,
+            active: _layout.showBottom && _bottomTab == 'profiler',
+            onPressed: () async {
+              if (_layout.showBottom && _bottomTab == 'profiler') {
+                await _updateLayout(_layout.copyWith(showBottom: false));
+                return;
+              }
+              setState(() => _bottomTab = 'profiler');
+              if (!_layout.showBottom) {
+                await _updateLayout(_layout.copyWith(showBottom: true));
+              }
+            },
+          ),
+          rightBtn(
+            tooltip: 'HTTP / DB Tools',
+            icon: Icons.storage_outlined,
+            active: _layout.showBottom && _bottomTab == 'tools',
+            onPressed: () async {
+              if (_layout.showBottom && _bottomTab == 'tools') {
+                await _updateLayout(_layout.copyWith(showBottom: false));
+                return;
+              }
+              setState(() => _bottomTab = 'tools');
+              if (!_layout.showBottom) {
+                await _updateLayout(_layout.copyWith(showBottom: true));
+              }
+            },
           ),
         ],
       ),
@@ -6670,29 +6795,57 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
   IconData _treeEntryIcon(String name, bool isDir, bool expanded) {
     if (isDir) {
-      return expanded ? Icons.folder_open : Icons.folder_outlined;
+      return expanded ? Icons.folder_open_rounded : Icons.folder_rounded;
     }
-    if (name.endsWith('.go')) return Icons.code;
-    if (name.endsWith('.java')) return Icons.coffee_outlined;
-    if (name.endsWith('.dart')) return Icons.flutter_dash;
-    if (name.endsWith('.md')) return Icons.description_outlined;
-    if (name.endsWith('.json') || name.endsWith('.toml') || name.endsWith('.yaml')) {
+    final String lower = name.toLowerCase();
+    if (lower.endsWith('.go') || lower == 'go.mod' || lower == 'go.sum') return Icons.code;
+    if (lower.endsWith('.java') || lower.endsWith('.kt')) return Icons.coffee_outlined;
+    if (lower.endsWith('.dart')) return Icons.flutter_dash;
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return Icons.article_outlined;
+    if (lower.endsWith('.gradle') || lower.endsWith('.kts') || lower == 'pom.xml') {
+      return Icons.build_circle_outlined;
+    }
+    if (lower.endsWith('.sh') || lower.endsWith('.ps1') || lower.endsWith('.bat')) {
+      return Icons.terminal;
+    }
+    if (lower.endsWith('.json') || lower.endsWith('.toml') || lower.endsWith('.yaml') || lower.endsWith('.yml')) {
       return Icons.data_object;
     }
     return Icons.insert_drive_file_outlined;
   }
 
+  /// IntelliJ-inspired icon coloring: folders stay calm muted neutral gray so
+  /// color-coded file types (Markdown, Go, Dart, Java, Gradle) pop cleanly.
+  Color _treeEntryIconColor(String name, bool isDir, bool isOpen, MachTokens tokens) {
+    if (isDir) {
+      return tokens.textSecondary;
+    }
+    final String lower = name.toLowerCase();
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return tokens.syntaxFunction;
+    if (lower.endsWith('.go') || lower == 'go.mod' || lower == 'go.sum') return tokens.syntaxNumber;
+    if (lower.endsWith('.dart')) return tokens.accent;
+    if (lower.endsWith('.java') || lower.endsWith('.kt')) return tokens.syntaxKeyword;
+    if (lower.endsWith('.gradle') || lower.endsWith('.kts') || lower == 'pom.xml') return tokens.runGreen;
+    if (lower.endsWith('.sh') || lower.endsWith('.ps1')) return tokens.runGreen;
+    if (lower.endsWith('.json') || lower.endsWith('.toml') || lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+      return tokens.syntaxType;
+    }
+    return isOpen ? tokens.textPrimary : tokens.textSecondary;
+  }
+
   Widget _buildProjectToolWindow(MachTokens tokens, {double? width}) {
     final List<Map<String, dynamic>> visible = _visibleTreeEntries();
+    final double treeFontSize = (_uiFontSize - 0.5).clamp(11.5, 22.0);
+    final double treeRowHeight = (_uiFontSize * 2.0).clamp(26.0, 36.0);
     final ButtonStyle miniIcon = IconButton.styleFrom(
-      minimumSize: const Size(22, 22),
+      minimumSize: const Size(20, 22),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
     return Container(
       width: width ?? _layout.leftWidth,
-      margin: const EdgeInsets.fromLTRB(4, 4, 0, 4),
-      padding: const EdgeInsets.all(8),
+      margin: const EdgeInsets.fromLTRB(6, 6, 0, 6),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
       decoration: BoxDecoration(
         color: tokens.panelBg,
         borderRadius: BorderRadius.circular(tokens.cornerRadius),
@@ -6705,12 +6858,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  _l10n.t('dock.project', 'PROJECT'),
+                  _l10n.t('dock.project', 'Project'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 11,
+                    color: tokens.textPrimary,
+                    fontSize: (_uiFontSize - 0.5).clamp(12.0, 20.0),
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -6811,7 +6964,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           onKeyEvent: _handleProjectTreeKeyEvent,
                           child: ListView.builder(
                             controller: _projectTreeScrollController,
-                            itemExtent: 25.0,
+                            itemExtent: treeRowHeight,
                             itemCount: visible.length,
                             itemBuilder: (BuildContext ctx, int i) {
                               final Map<String, dynamic> entry = visible[i];
@@ -6835,7 +6988,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                               final Widget rowContent = Opacity(
                                 opacity: isCutItem ? 0.55 : 1.0,
                                 child: Container(
-                                  padding: EdgeInsets.fromLTRB(4.0 + depth * 12.0, 3, 6, 3),
+                                  padding: EdgeInsets.fromLTRB(6.0 + depth * 14.0, 3, 6, 3),
                                   decoration: BoxDecoration(
                                     color: isDropHighlighted
                                         ? tokens.accent.withValues(alpha: 0.18)
@@ -6844,12 +6997,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                             : (isOpen
                                                 ? tokens.activeLineBg
                                                 : Colors.transparent)),
-                                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.8),
                                     border: isDropHighlighted
                                         ? Border.all(color: tokens.accent, width: 1.0)
                                         : (isSelected && _projectTreeFocused
                                             ? Border.all(
-                                                color: tokens.accent.withValues(alpha: 0.8),
+                                                color: tokens.accent.withValues(alpha: 0.65),
                                                 width: 1.0,
                                               )
                                             : null),
@@ -6861,19 +7014,18 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                           expanded
                                               ? Icons.keyboard_arrow_down
                                               : Icons.keyboard_arrow_right,
-                                          size: 14,
+                                          size: 16,
                                           color: tokens.textSecondary,
                                         )
                                       else
-                                        const SizedBox(width: 14),
+                                        const SizedBox(width: 16),
+                                      const SizedBox(width: 2),
                                       Icon(
                                         _treeEntryIcon(name, isDir, expanded),
-                                        size: 14,
-                                        color: isDir
-                                            ? tokens.accent
-                                            : (isOpen ? tokens.textPrimary : tokens.textSecondary),
+                                        size: 16,
+                                        color: _treeEntryIconColor(name, isDir, isOpen, tokens),
                                       ),
-                                      const SizedBox(width: 5),
+                                      const SizedBox(width: 7),
                                       Expanded(
                                         child: Text(
                                           name,
@@ -6881,7 +7033,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             color: tokens.textPrimary,
-                                            fontSize: 11.5,
+                                            fontSize: treeFontSize,
                                             fontWeight:
                                                 isOpen ? FontWeight.w600 : FontWeight.w400,
                                           ),
@@ -7060,10 +7212,15 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       }
     }
 
+    final double bcFont = (_uiFontSize - 2.0).clamp(11.0, 17.0);
     return Container(
       key: const Key('mach_breadcrumb_bar'),
-      height: 24,
+      height: 26,
       padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: tokens.canvasBg,
+        border: Border(top: BorderSide(color: tokens.borderSubtle.withValues(alpha: 0.7))),
+      ),
       child: Row(
         children: <Widget>[
           Tooltip(
@@ -7076,7 +7233,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                 child: Icon(
                   Icons.arrow_back,
-                  size: 13,
+                  size: 14,
                   color: _navBackStack.isNotEmpty
                       ? tokens.textPrimary
                       : tokens.textSecondary.withValues(alpha: 0.35),
@@ -7094,7 +7251,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                 child: Icon(
                   Icons.arrow_forward,
-                  size: 13,
+                  size: 14,
                   color: _navForwardStack.isNotEmpty
                       ? tokens.textPrimary
                       : tokens.textSecondary.withValues(alpha: 0.35),
@@ -7116,7 +7273,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           if (i > 0)
                             TextSpan(
                               text: ' › ',
-                              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                              style: TextStyle(color: tokens.textSecondary, fontSize: bcFont),
                             ),
                           TextSpan(
                             text: segments[i],
@@ -7124,7 +7281,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                               color: i == segments.length - 1
                                   ? tokens.textPrimary
                                   : tokens.textSecondary,
-                              fontSize: 11,
+                              fontSize: bcFont,
                               fontWeight: i == segments.length - 1
                                   ? FontWeight.w500
                                   : FontWeight.w400,
@@ -7139,7 +7296,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Text(
                         '›',
-                        style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                        style: TextStyle(color: tokens.textSecondary, fontSize: bcFont),
                       ),
                     ),
                     InkWell(
@@ -7152,7 +7309,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           style: TextStyle(
                             color: tokens.accent,
                             fontFamily: kMachCodeFontFamily,
-                            fontSize: 11,
+                            fontSize: bcFont,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -7176,7 +7333,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                     key: const Key('mach_inline_blame_chip'),
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Icon(Icons.commit, size: 12, color: tokens.textSecondary),
+                      Icon(Icons.commit, size: 13, color: tokens.textSecondary),
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
@@ -7187,7 +7344,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: tokens.textSecondary,
-                            fontSize: 10.5,
+                            fontSize: (bcFont - 0.5).clamp(10.5, 16.0),
                           ),
                         ),
                       ),
@@ -7198,43 +7355,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 6),
           ],
-          if (_isMarkdownPath(_activeSnapshot.path))
-            Tooltip(
-              message: _markdownPreviewOpen
-                  ? 'Hide Markdown Live Preview'
-                  : 'Open Side-by-Side Markdown Preview',
-              child: InkWell(
-                key: const Key('mach_markdown_preview_btn'),
-                onTap: () => unawaited(_toggleMarkdownPreview()),
-                borderRadius: BorderRadius.circular(3),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(
-                        Icons.article_outlined,
-                        size: 13,
-                        color: _markdownPreviewOpen
-                            ? tokens.accent
-                            : tokens.textSecondary,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        'Preview',
-                        style: TextStyle(
-                          color: _markdownPreviewOpen
-                              ? tokens.accent
-                              : tokens.textSecondary,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           Tooltip(
             message: 'Recent Files (Ctrl+E)',
             child: InkWell(
@@ -7243,7 +7363,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(3),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Icon(Icons.history, size: 13, color: tokens.textSecondary),
+                child: Icon(Icons.schedule, size: 14, color: tokens.textSecondary),
               ),
             ),
           ),
@@ -7255,7 +7375,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(3),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Icon(Icons.bookmark_border, size: 13, color: tokens.textSecondary),
+                child: Icon(Icons.bookmark_border, size: 14, color: tokens.textSecondary),
               ),
             ),
           ),
@@ -7267,7 +7387,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(3),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Icon(Icons.account_tree_outlined, size: 13, color: tokens.textSecondary),
+                child: Icon(Icons.account_tree_outlined, size: 14, color: tokens.textSecondary),
               ),
             ),
           ),
@@ -7279,7 +7399,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(3),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Icon(Icons.history, size: 13.5, color: tokens.textSecondary),
+                child: Icon(Icons.history, size: 14, color: tokens.textSecondary),
               ),
             ),
           ),
@@ -7385,14 +7505,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildEditorTabs(MachTokens tokens) {
+    final double tabFont = (_uiFontSize - 1.0).clamp(11.5, 19.0);
     final ButtonStyle compactTabAction = IconButton.styleFrom(
-      minimumSize: const Size(24, 24),
+      minimumSize: const Size(26, 26),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
     return Container(
-      height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+      ),
       alignment: Alignment.centerLeft,
       child: Row(
         children: <Widget>[
@@ -7400,7 +7525,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _openTabs.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              separatorBuilder: (_, _) => const SizedBox(width: 2),
               itemBuilder: (BuildContext ctx, int idx) {
                 final Map<String, dynamic> tab = _openTabs[idx];
                 final String docId = (tab['docId'] as String?) ?? '';
@@ -7408,22 +7533,24 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 final bool active = docId == _activeSnapshot.docId;
                 final bool pinned = _pinnedTabPaths.contains(docId);
                 final bool dirty = active ? _activeSnapshot.dirty : ((tab['dirty'] as bool?) ?? false);
+                final String fileName = path.replaceAll('\\', '/').split('/').last;
                 final String label = _openTabs.length == 1
                     ? path
-                    : ((tab['label'] as String?) ?? path.split('/').last);
+                    : ((tab['label'] as String?) ?? fileName);
                 final String displayLabel = dirty ? '$label ●' : label;
 
                 final Widget tabChip = InkWell(
                   key: Key('mach_editor_tab_$docId'),
                   onTap: () => _switchToTab(docId),
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
                   child: Container(
-                    padding: const EdgeInsets.fromLTRB(9, 4, 4, 4),
+                    padding: const EdgeInsets.fromLTRB(10, 0, 6, 0),
                     decoration: BoxDecoration(
-                      color: active ? tokens.panelBg : tokens.headerBg,
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
-                      border: Border.all(
-                        color: active ? tokens.accent : tokens.borderSubtle,
+                      color: active ? tokens.canvasBg : Colors.transparent,
+                      border: Border(
+                        bottom: BorderSide(
+                          color: active ? tokens.accent : Colors.transparent,
+                          width: 2.5,
+                        ),
                       ),
                     ),
                     child: Row(
@@ -7433,25 +7560,32 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           Icon(
                             Icons.push_pin,
                             key: Key('mach_pinned_tab_icon_$docId'),
-                            size: 11,
+                            size: 12,
                             color: tokens.accent,
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 5),
+                        ] else ...<Widget>[
+                          Icon(
+                            _treeEntryIcon(fileName, false, false),
+                            size: 15,
+                            color: _treeEntryIconColor(fileName, false, active, tokens),
+                          ),
+                          const SizedBox(width: 6),
                         ],
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 240),
+                          constraints: const BoxConstraints(maxWidth: 260),
                           child: Text(
                             displayLabel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: active ? tokens.textPrimary : tokens.textSecondary,
-                              fontSize: 11.5,
+                              fontSize: tabFont,
                               fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 6),
                         Tooltip(
                           message: 'Close Tab ($label)',
                           child: InkWell(
@@ -7462,7 +7596,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                               padding: const EdgeInsets.all(2),
                               child: Icon(
                                 Icons.close,
-                                size: 12,
+                                size: 13.5,
                                 color: tokens.textSecondary,
                               ),
                             ),
@@ -7499,12 +7633,58 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(width: 6),
+          if (_isMarkdownPath(_activeSnapshot.path)) ...<Widget>[
+            Tooltip(
+              message: _markdownPreviewOpen
+                  ? 'Hide Markdown Live Preview'
+                  : 'Open Side-by-Side Markdown Preview',
+              child: InkWell(
+                key: const Key('mach_markdown_preview_btn'),
+                onTap: () => unawaited(_toggleMarkdownPreview()),
+                borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: _markdownPreviewOpen ? tokens.selectionBg : tokens.canvasBg,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                    border: Border.all(
+                      color: _markdownPreviewOpen ? tokens.accent : tokens.borderSubtle,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.chrome_reader_mode_outlined,
+                        size: 14,
+                        color: _markdownPreviewOpen
+                            ? tokens.accent
+                            : tokens.textSecondary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Preview',
+                        style: TextStyle(
+                          color: _markdownPreviewOpen
+                              ? tokens.accent
+                              : tokens.textPrimary,
+                          fontSize: (_uiFontSize - 2.0).clamp(11.0, 16.0),
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
           IconButton(
             style: compactTabAction,
             tooltip: 'Code Completion (Ctrl+Space)',
             icon: Icon(
               Icons.auto_awesome_outlined,
-              size: 15,
+              size: 16,
               color: _completionOpen ? tokens.accent : tokens.textSecondary,
             ),
             onPressed: () => _triggerCompletion(const Offset(110, 44)),
@@ -7514,7 +7694,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             tooltip: 'Quick Documentation / Hover (Ctrl+Q)',
             icon: Icon(
               Icons.info_outline,
-              size: 15,
+              size: 16,
               color: _hoverOpen ? tokens.accent : tokens.textSecondary,
             ),
             onPressed: () => _triggerHover(const Offset(110, 44)),
@@ -7524,7 +7704,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             tooltip: 'Find / Replace in File (Ctrl+F)',
             icon: Icon(
               Icons.find_in_page_outlined,
-              size: 15,
+              size: 16,
               color: _showFindBar ? tokens.accent : tokens.textSecondary,
             ),
             onPressed: () => _openFindBar(replace: false),
@@ -7532,7 +7712,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           IconButton(
             style: compactTabAction,
             tooltip: 'Show Context Actions (Alt+Enter)',
-            icon: Icon(Icons.lightbulb_outline, size: 15, color: tokens.accent),
+            icon: Icon(Icons.lightbulb_outline, size: 16, color: tokens.textSecondary),
             onPressed: _openContextActionsDialog,
           ),
           TextButton.icon(
@@ -7543,10 +7723,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            icon: const Icon(Icons.wrap_text, size: 14),
+            icon: const Icon(Icons.wrap_text, size: 15),
             label: Text(
               _softWrapEnabled ? 'Wrap: 80' : 'Wrap: Off',
-              style: const TextStyle(fontSize: 11),
+              style: TextStyle(fontSize: (_uiFontSize - 2.0).clamp(11.0, 16.0)),
             ),
           ),
         ],
@@ -10039,10 +10219,62 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildBottomRunDock(MachTokens tokens, {double? height}) {
+    final double tabFont = (_uiFontSize - 1.5).clamp(11.5, 17.0);
+    Widget bottomTabButton({
+      Key? key,
+      required String label,
+      required bool active,
+      required VoidCallback onTap,
+      bool alertDot = false,
+    }) {
+      return InkWell(
+        key: key,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: active ? tokens.accent : Colors.transparent,
+                width: 2.0,
+              ),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                label,
+                style: TextStyle(
+                  color: active
+                      ? tokens.textPrimary
+                      : (alertDot ? tokens.errorRed : tokens.textSecondary),
+                  fontSize: tabFont,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+              if (alertDot) ...<Widget>[
+                const SizedBox(width: 4),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: tokens.errorRed,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
       height: height ?? _layout.bottomHeight,
-      margin: const EdgeInsets.fromLTRB(4, 0, 4, 4),
-      padding: const EdgeInsets.all(8),
+      margin: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
       decoration: BoxDecoration(
         color: tokens.panelBg,
         borderRadius: BorderRadius.circular(tokens.cornerRadius),
@@ -10059,131 +10291,60 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      InkWell(
+                      bottomTabButton(
+                        label: 'RUN · OUTPUT',
+                        active: _bottomTab == 'run',
                         onTap: () => setState(() => _bottomTab = 'run'),
-                        child: Text(
-                          'RUN · OUTPUT',
-                          style: TextStyle(
-                            color: _bottomTab == 'run' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'PROBLEMS',
+                        active: _bottomTab == 'problems',
                         onTap: _refreshProblems,
-                        child: Text(
-                          'PROBLEMS',
-                          style: TextStyle(
-                            color: _bottomTab == 'problems' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
                         key: const Key('mach_bottom_tab_usages'),
+                        label: _usagesCount > 0 ? 'USAGES ($_usagesCount)' : 'USAGES',
+                        active: _bottomTab == 'usages',
                         onTap: () => setState(() => _bottomTab = 'usages'),
-                        child: Text(
-                          _usagesCount > 0 ? 'USAGES ($_usagesCount)' : 'USAGES',
-                          style: TextStyle(
-                            color: _bottomTab == 'usages' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'DEBUG',
+                        active: _bottomTab == 'debug',
                         onTap: () => setState(() => _bottomTab = 'debug'),
-                        child: Text(
-                          'DEBUG',
-                          style: TextStyle(
-                            color: _bottomTab == 'debug' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'BRIDGE',
+                        active: _bottomTab == 'polyglot',
                         onTap: _refreshPolyglotGraph,
-                        child: Text(
-                          'BRIDGE',
-                          style: TextStyle(
-                            color: _bottomTab == 'polyglot' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'GIT',
+                        active: _bottomTab == 'git',
+                        alertDot: _gitConflicts > 0,
                         onTap: _refreshGit,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Text(
-                              'GIT',
-                              style: TextStyle(
-                                color: _bottomTab == 'git'
-                                    ? tokens.accent
-                                    : (_gitConflicts > 0 ? tokens.errorRed : tokens.textSecondary),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (_gitConflicts > 0) ...<Widget>[
-                              const SizedBox(width: 4),
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: tokens.errorRed,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'TERMINAL',
+                        active: _bottomTab == 'terminal',
                         onTap: _openOrRefreshTerminal,
-                        child: Text(
-                          'TERMINAL',
-                          style: TextStyle(
-                            color: _bottomTab == 'terminal' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'PROFILER',
+                        active: _bottomTab == 'profiler',
                         onTap: () => setState(() => _bottomTab = 'profiler'),
-                        child: Text(
-                          'PROFILER',
-                          style: TextStyle(
-                            color: _bottomTab == 'profiler' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 4),
+                      bottomTabButton(
+                        label: 'HTTP / DB',
+                        active: _bottomTab == 'tools',
                         onTap: () => setState(() => _bottomTab = 'tools'),
-                        child: Text(
-                          'HTTP / DB',
-                          style: TextStyle(
-                            color: _bottomTab == 'tools' ? tokens.accent : tokens.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -10475,6 +10636,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         activeIndex: _activeTerminalIndex,
         splitIndex: _splitTerminalIndex,
         fontLigatures: _fontLigatures,
+        fontSize: (_editorFontSize - 0.5).clamp(11.5, 26.0),
+        uiFontSize: _uiFontSize,
         onSelectTab: _selectTerminalTab,
         onNewTab: () => unawaited(_openNewTerminalTab()),
         onCloseTab: (int i) => unawaited(_closeTerminalTab(i)),
@@ -11326,18 +11489,19 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Widget _buildStatusBar(MachTokens tokens) {
+    final double statusFont = (_uiFontSize - 2.0).clamp(11.0, 16.0);
     final String connLabel = widget.client.isConnectedToDaemon
-        ? 'machd: connected (unix-rpc)'
-        : 'machd: standalone preview';
+        ? 'machd: connected'
+        : 'machd: preview';
     final int activeJobs = _jobs.where((JobInfoDto j) => j.isActive).length;
     final String jobsLabel = activeJobs > 0 ? 'Jobs: $activeJobs running (Cancel)' : 'Jobs: Idle (Reindex)';
 
     return Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: tokens.statusBarBg,
-        border: Border(top: BorderSide(color: tokens.borderSubtle)),
+        border: Border(top: BorderSide(color: tokens.borderSubtle.withValues(alpha: 0.7))),
       ),
       child: Row(
         children: <Widget>[
@@ -11348,40 +11512,51 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: 11)),
-                  const SizedBox(width: 10),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: widget.client.isConnectedToDaemon
+                          ? tokens.runGreen
+                          : tokens.textSecondary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(connLabel, style: TextStyle(color: tokens.textSecondary, fontSize: statusFont)),
+                  const SizedBox(width: 12),
                   InkWell(
                     onTap: _startOrCancelBackgroundIndex,
                     child: Text(
                       jobsLabel,
                       style: TextStyle(
                         color: activeJobs > 0 ? tokens.accent : tokens.textSecondary,
-                        fontSize: 11,
+                        fontSize: statusFont,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   InkWell(
                     onTap: _toggleVimMode,
                     child: Text(
                       _vimEnabled ? 'VIM: ${_vimMode.toUpperCase()}' : 'Vim: Off',
                       style: TextStyle(
                         color: _vimEnabled ? tokens.accent : tokens.textSecondary,
-                        fontSize: 11,
+                        fontSize: statusFont,
                         fontWeight: _vimEnabled ? FontWeight.w600 : FontWeight.w400,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   InkWell(
                     onTap: _cycleLocale,
                     child: Text(
                       'Locale: ${_l10n.locale}',
-                      style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                      style: TextStyle(color: tokens.textSecondary, fontSize: statusFont),
                     ),
                   ),
                   if (_updateAvailableVersion.isNotEmpty) ...<Widget>[
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 12),
                     Tooltip(
                       message: 'New Mach IDE release available: $_updateReleaseUrl (click to copy URL)',
                       child: InkWell(
@@ -11397,7 +11572,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           }
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
                             color: tokens.accent.withValues(alpha: 0.18),
                             borderRadius: BorderRadius.circular(4),
@@ -11407,7 +11582,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                             'Update v$_updateAvailableVersion',
                             style: TextStyle(
                               color: tokens.accent,
-                              fontSize: 10.5,
+                              fontSize: (statusFont - 0.5).clamp(10.5, 15.0),
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -11419,14 +11594,14 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           InkWell(
             onTap: () => _adjustZoom(-0.10),
             child: Tooltip(
               message: 'Zoom Out (Ctrl+-)',
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: Text('−', style: TextStyle(color: tokens.textSecondary, fontSize: 12)),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text('−', style: TextStyle(color: tokens.textSecondary, fontSize: statusFont + 1)),
               ),
             ),
           ),
@@ -11436,7 +11611,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               message: 'Reset Zoom (Ctrl+0)',
               child: Text(
                 '${(widget.zoom * 100).round()}%',
-                style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                style: TextStyle(color: tokens.textSecondary, fontSize: statusFont),
               ),
             ),
           ),
@@ -11445,12 +11620,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             child: Tooltip(
               message: 'Zoom In (Ctrl+=)',
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: Text('+', style: TextStyle(color: tokens.textSecondary, fontSize: 12)),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text('+', style: TextStyle(color: tokens.textSecondary, fontSize: statusFont + 1)),
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 12),
           Expanded(
             flex: 2,
             child: ValueListenableBuilder<EditorDisplaySnapshotDto>(
@@ -11463,11 +11638,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 final String caretLabel =
                     carets > 1 ? '$carets carets' : 'Ln ${snap.activeLine + 1}, Col $activeCol';
                 return Text(
-                  'Theme: ${tokens.displayName}  ·  $caretLabel  ·  UTF-8  ·  Go / Flutter',
+                  '$caretLabel  ·  UTF-8  ·  LF  ·  $_tabSize spaces  ·  ${tokens.displayName}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
-                  style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                  style: TextStyle(color: tokens.textSecondary, fontSize: statusFont),
                 );
               },
             ),

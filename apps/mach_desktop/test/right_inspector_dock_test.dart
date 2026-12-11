@@ -28,6 +28,10 @@ void main() {
     await tester.pumpWidget(MachApp(client: client, showStartupSplash: false));
     await tester.pumpAndSettle();
 
+    // Right inspector starts collapsed by default (IntelliJ Islands layout) -> expand from right rail.
+    await tester.tap(find.byTooltip('Expand Inspector Island'));
+    await tester.pumpAndSettle();
+
     // 1. Default open file is Go (engine/session/session.go):
     //    Flutter Widget Inspector MUST be hidden; Structure + Go tabs are shown!
     expect(find.byKey(const Key('mach_right_tab_flutter')), findsNothing);

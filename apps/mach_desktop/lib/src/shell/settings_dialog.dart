@@ -83,7 +83,7 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
     if (!_themes.any(((String, String) t) => t.$1 == _theme)) {
       _theme = 'islands-dark';
     }
-    _uiFontSize = ((p['uiFontSize'] as num?)?.toInt() ?? 13).clamp(10, 24);
+    _uiFontSize = ((p['uiFontSize'] as num?)?.toInt() ?? 14).clamp(10, 24);
     _uiZoom = ((p['uiZoom'] as num?)?.toDouble() ?? 1.35).clamp(0.8, 2.2);
     _editorFontSize = ((p['editorFontSize'] as num?)?.toInt() ?? 14).clamp(10, 32);
     _fontLigatures = (p['fontLigatures'] as bool?) ?? false;

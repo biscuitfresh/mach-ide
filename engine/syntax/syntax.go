@@ -503,6 +503,9 @@ func TokenizeLine(lang doc.LanguageID, line string) []TokenSpan {
 	if len(line) == 0 {
 		return nil
 	}
+	if lang == doc.LangMarkdown {
+		return TokenizeMarkdownLine(line)
+	}
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") {
 		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenComment}}
@@ -593,4 +596,126 @@ func isIdentStart(b byte) bool {
 
 func isIdentPart(b byte) bool {
 	return isIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+// TokenizeMarkdownLine highlights ATX headings, fenced code delimiters,
+// blockquotes, table pipes/dividers, list bullets, bold spans, inline code,
+// and Markdown links so documentation buffers scan cleanly like IntelliJ.
+func TokenizeMarkdownLine(line string) []TokenSpan {
+	if len(line) == 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenPlain}}
+	}
+	// ATX headings: `# Heading` .. `###### Heading`
+	if strings.HasPrefix(trimmed, "#") {
+		hashes := 0
+		for hashes < len(trimmed) && hashes < 6 && trimmed[hashes] == '#' {
+			hashes++
+		}
+		if hashes > 0 && (hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t') {
+			return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenType}}
+		}
+	}
+	// Code fence delimiters (``` or ~~~) and horizontal rules (---, ***, ___)
+	if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenComment}}
+	}
+	if isMarkdownRuleOrTableSep(trimmed) {
+		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenKeyword}}
+	}
+
+	var raw []TokenSpan
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	// Blockquote prefix `> `
+	if i < len(line) && line[i] == '>' {
+		raw = append(raw, TokenSpan{StartCol: i, EndCol: i + 1, Kind: TokenKeyword})
+		i++
+	} else if i+1 < len(line) && (line[i] == '-' || line[i] == '*' || line[i] == '+') && line[i+1] == ' ' {
+		// Unordered list bullet
+		raw = append(raw, TokenSpan{StartCol: i, EndCol: i + 1, Kind: TokenKeyword})
+		i++
+	} else {
+		// Ordered list marker `1. `
+		numEnd := i
+		for numEnd < len(line) && line[numEnd] >= '0' && line[numEnd] <= '9' {
+			numEnd++
+		}
+		if numEnd > i && numEnd+1 < len(line) && line[numEnd] == '.' && line[numEnd+1] == ' ' {
+			raw = append(raw, TokenSpan{StartCol: i, EndCol: numEnd + 1, Kind: TokenNumber})
+			i = numEnd + 1
+		}
+	}
+
+	for i < len(line) {
+		ch := line[i]
+		// Table pipe delimiter `|`
+		if ch == '|' {
+			raw = append(raw, TokenSpan{StartCol: i, EndCol: i + 1, Kind: TokenKeyword})
+			i++
+			continue
+		}
+		// Inline code `` `...` ``
+		if ch == '`' {
+			end := strings.IndexByte(line[i+1:], '`')
+			if end >= 0 {
+				raw = append(raw, TokenSpan{StartCol: i, EndCol: i + 1 + end + 1, Kind: TokenString})
+				i = i + 1 + end + 1
+				continue
+			}
+		}
+		// Bold `**...**`
+		if ch == '*' && i+1 < len(line) && line[i+1] == '*' {
+			end := strings.Index(line[i+2:], "**")
+			if end > 0 {
+				raw = append(raw, TokenSpan{StartCol: i, EndCol: i + 2 + end + 2, Kind: TokenKeyword})
+				i = i + 2 + end + 2
+				continue
+			}
+		}
+		// Markdown link `[label](url)`
+		if ch == '[' {
+			closeBracket := strings.IndexByte(line[i+1:], ']')
+			if closeBracket > 0 {
+				afterBracket := i + 1 + closeBracket + 1
+				if afterBracket < len(line) && line[afterBracket] == '(' {
+					closeParen := strings.IndexByte(line[afterBracket+1:], ')')
+					if closeParen >= 0 {
+						raw = append(raw, TokenSpan{StartCol: i, EndCol: afterBracket, Kind: TokenFunction})
+						raw = append(raw, TokenSpan{StartCol: afterBracket, EndCol: afterBracket + 1 + closeParen + 1, Kind: TokenComment})
+						i = afterBracket + 1 + closeParen + 1
+						continue
+					}
+				}
+			}
+		}
+		i++
+	}
+	if len(raw) == 0 {
+		return []TokenSpan{{StartCol: 0, EndCol: len(line), Kind: TokenPlain}}
+	}
+	return normalizeLineSpans(raw, len(line))
+}
+
+func isMarkdownRuleOrTableSep(trimmed string) bool {
+	if len(trimmed) < 3 {
+		return false
+	}
+	hasDash := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		switch c {
+		case '-', '=', ':':
+			hasDash = true
+		case '|', ' ', '\t':
+		default:
+			return false
+		}
+	}
+	return hasDash
 }
