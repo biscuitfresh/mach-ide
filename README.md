@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.4.1" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.4.2" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.4.1</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.4.2</code>
 </p>
 
 ---
@@ -31,8 +31,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.4.1
+## Highlights in v1.4.2
 
+- **Readable Terminal Selection & Cursor Overlays:** Fixed terminal text selection covering up selected characters by using translucent `xterm` selection, block-cursor, and search-hit overlay colors so highlighted text remains crisp and legible across all themes.
 - **Clean Project-Switch Isolation:** Switching to a different project folder now resets all previous project state in both the Go Engine and Flutter UI — clearing old open documents, Problems diagnostics, `StubIndex` symbols, LSP supervisors (`gopls` / Dart / `jdtls`), git gutters/blame, usages, and navigation history so stale issues never carry over.
 
 - **IntelliJ Islands UI Overhaul:** Warm-neutral **Islands Dark** charcoal palette (`#191A1C` canvas / `#1E1F22` editor island / `#23252A` tool panels, `10 px` floating cards, ≥ 4.5:1 WCAG contrast), dynamic `uiFontSize` scaling (`14 pt` default) across the Project tree (`28 px` rows), tabs, toolbars, terminal (`13.5 px`), and status bar, full-width Bottom Dock spanning under Project + Editor, collapsed-by-default Right Inspector with an always-visible Right Tool Rail, muted neutral folders with color-coded file icons, a single clean `38 px` tab bar + bottom breadcrumb/git-blame footer, and rich **Markdown syntax highlighting** (`#` headings, `**bold**`, `` `code` ``, `[links](url)`, and `|` table pipes).
@@ -67,8 +68,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.4.1
-sudo apt install ./dist/mach-ide_1.4.1_amd64.deb
+./scripts/build-deb.sh 1.4.2
+sudo apt install ./dist/mach-ide_1.4.2_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci

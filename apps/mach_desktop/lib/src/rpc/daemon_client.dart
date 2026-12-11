@@ -2647,7 +2647,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'truncated': false,
         };
       case 'session.checkUpdate':
-        final String cur = (params['currentVersion'] as String?) ?? '1.4.1';
+        final String cur = (params['currentVersion'] as String?) ?? '1.4.2';
         return <String, dynamic>{
           'enabled': _previewCheckForUpdates,
           'checked': false,
