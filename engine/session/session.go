@@ -212,6 +212,72 @@ func (s *Session) JobPool() *protocol.JobPool { return s.jobPool }
 func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 
 // Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
+// resetStateForWorkspaceSwitch tears down per-workspace buffers, diagnostics,
+// syntax trees, symbol index, git gutters, and LSP supervisors when switching
+// to a different workspace folder so state from the previous project never leaks.
+func (s *Session) resetStateForWorkspaceSwitch() {
+	s.stopWorkspaceWatcher()
+	if s.streamRunner != nil {
+		s.streamRunner.StopAll()
+	}
+	s.fallbackDiags.clearAll()
+
+	s.watchMu.Lock()
+	s.watchEvents = nil
+	s.watchConflicts = make(map[doc.DocID]string)
+	s.watchDiskHashes = make(map[doc.DocID][32]byte)
+	s.watchMu.Unlock()
+
+	s.mu.Lock()
+	for id, tree := range s.syntaxTrees {
+		if tree != nil {
+			tree.Close()
+		}
+		delete(s.syntaxTrees, id)
+	}
+	s.docs = make(map[doc.DocID]doc.BufferSnapshot)
+	s.selectionStack = make(map[doc.DocID][]doc.Selection)
+	s.lspEdits = make(map[doc.DocID]pendingLSPEdit)
+	oldViewCache := s.viewCache
+	s.viewCache = editorview.NewCache()
+	s.history = ops.NewHistory(s.prefs.HistoryMaxDepth)
+	s.stubIndex = index.NewStubIndex()
+	s.breakpoints = make(map[string][]dap.Breakpoint)
+	s.coverageLines = make(map[string]map[int]string)
+	s.profileHints = make(map[string]map[int]string)
+	s.gitGutter = make(map[string]map[int]editorview.GitGutterMark)
+	s.gitHunks = make(map[string][]vcs.DiffHunk)
+	s.debugActivePath = ""
+	s.debugActiveLine = 0
+	s.debugActiveFrameID = 0
+	s.debugInlineValues = nil
+	s.navHistory = nil
+	s.navIndex = -1
+	s.recentFiles = nil
+	s.bookmarks = nil
+	oldGoLSP := s.goLSP
+	s.goLSP = nil
+	oldDartLSP := s.dartLSP
+	s.dartLSP = nil
+	oldJavaLSP := s.javaLSP
+	s.javaLSP = nil
+	s.mu.Unlock()
+
+	if oldViewCache != nil {
+		oldViewCache.Close()
+	}
+	if oldGoLSP != nil {
+		_ = oldGoLSP.Stop(context.Background())
+	}
+	if oldDartLSP != nil {
+		_ = oldDartLSP.Stop(context.Background())
+	}
+	if oldJavaLSP != nil {
+		_ = oldJavaLSP.Stop(context.Background())
+	}
+}
+
+// Close releases any background watchers, timers, and language/debug processes.
 func (s *Session) Close() {
 	// Persist any debounced crash-recovery snapshots and stop background timers before tearing down.
 	s.stopWorkspaceWatcher()
@@ -391,6 +457,15 @@ func NewDefaultRegistry() *CommandRegistry {
 			ws, err := project.Discover(s.fsys, p.RootDir)
 			if err != nil {
 				return nil, err
+			}
+
+			s.mu.RLock()
+			prevRoot := s.workspace.RootDir
+			s.mu.RUnlock()
+			switchingWorkspace := strings.TrimSpace(prevRoot) != "" &&
+				filepath.Clean(prevRoot) != filepath.Clean(ws.RootDir)
+			if switchingWorkspace {
+				s.resetStateForWorkspaceSwitch()
 			}
 
 			warmLoaded := false

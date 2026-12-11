@@ -86,6 +86,19 @@ func (d *diagDebouncer) clear(id doc.DocID) {
 	d.mu.Unlock()
 }
 
+func (d *diagDebouncer) clearAll() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	clear(d.pending)
+	d.mu.Unlock()
+}
+
 func (d *diagDebouncer) close() {
 	if d == nil {
 		return

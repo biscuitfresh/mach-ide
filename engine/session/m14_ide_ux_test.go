@@ -1,6 +1,8 @@
 package session_test
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,5 +137,79 @@ func TestM14CodeCompleteHoverAndLiveSquiggleDiagnostics(t *testing.T) {
 	}
 	if !foundWidget {
 		t.Fatalf("expected StatelessWidget/StatefulWidget in Dart completions, got %+v", dartItems)
+	}
+}
+
+func TestWorkspaceSwitchClearsOldProblemsDocsAndSymbols(t *testing.T) {
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+
+	// Project A has a Go file with a syntax error and a distinct symbol.
+	if err := os.WriteFile(filepath.Join(wsA, "go.mod"), []byte("module example.com/proja\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brokenA := filepath.Join(wsA, "broken_a.go")
+	if err := os.WriteFile(brokenA, []byte("package proja\n\nfunc OldProjectSymbolOnlyInA() {\n\tif (\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project B is completely clean with its own symbol.
+	if err := os.WriteFile(filepath.Join(wsB, "go.mod"), []byte("module example.com/projb\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cleanB := filepath.Join(wsB, "clean_b.go")
+	if err := os.WriteFile(cleanB, []byte("package projb\n\nfunc FreshSymbolInB() int { return 42 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := session.New(vfs.NewOSFS(filepath.Join(wsA, ".mach", "history")))
+	defer s.Close()
+
+	// 1. Open Project A and open broken_a.go -> Problems reports >= 1 error.
+	if _, err := s.Dispatch("workspace.open", mustJSON(t, map[string]any{"rootDir": wsA})); err != nil {
+		t.Fatalf("workspace.open A: %v", err)
+	}
+	if _, err := s.Dispatch("doc.open", mustJSON(t, map[string]any{"path": brokenA})); err != nil {
+		t.Fatalf("doc.open broken_a.go: %v", err)
+	}
+	probA, err := s.Dispatch("workspace.problems", mustJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatalf("workspace.problems A: %v", err)
+	}
+	if probA.(map[string]any)["errors"].(int) == 0 {
+		t.Fatalf("expected >=1 error in Project A before switch, got %+v", probA)
+	}
+
+	// 2. Switch to Project B -> old open docs, problems, and symbols from Project A MUST be gone.
+	if _, err := s.Dispatch("workspace.open", mustJSON(t, map[string]any{"rootDir": wsB})); err != nil {
+		t.Fatalf("workspace.open B: %v", err)
+	}
+	probB, err := s.Dispatch("workspace.problems", mustJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatalf("workspace.problems B: %v", err)
+	}
+	if probB.(map[string]any)["total"].(int) != 0 {
+		t.Fatalf("expected 0 problems after switching to clean Project B, got %+v", probB)
+	}
+
+	// Open clean_b.go and verify Problems stays 0 and StubIndex no longer contains OldProjectSymbolOnlyInA.
+	if _, err := s.Dispatch("doc.open", mustJSON(t, map[string]any{"path": cleanB})); err != nil {
+		t.Fatalf("doc.open clean_b.go: %v", err)
+	}
+	probBAfterOpen, err := s.Dispatch("workspace.problems", mustJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatalf("workspace.problems B after open: %v", err)
+	}
+	if probBAfterOpen.(map[string]any)["total"].(int) != 0 {
+		t.Fatalf("expected 0 problems for clean_b.go, got %+v", probBAfterOpen)
+	}
+
+	searchOld, err := s.Dispatch("navigate.searchEverywhere", mustJSON(t, map[string]any{"query": "OldProjectSymbolOnlyInA"}))
+	if err != nil {
+		t.Fatalf("searchEverywhere: %v", err)
+	}
+	rawJSON, _ := json.Marshal(searchOld)
+	if strings.Contains(string(rawJSON), "OldProjectSymbolOnlyInA") {
+		t.Fatalf("expected OldProjectSymbolOnlyInA to be cleared on workspace switch, got %s", string(rawJSON))
 	}
 }
