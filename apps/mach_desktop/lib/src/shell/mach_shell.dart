@@ -1790,6 +1790,32 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       _goTargets = const <Map<String, dynamic>>[];
       _goLoadedDir = null;
       _rightDockTab = null;
+      _problemItems = const <Map<String, dynamic>>[];
+      _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
+      _usagesSymbol = '';
+      _usagesCount = 0;
+      _usageFileGroups = const <Map<String, dynamic>>[];
+      _gitLineChanges = const <int, String>{};
+      _gitStashes = const <Map<String, dynamic>>[];
+      _blameLoadedPath = '';
+      _blameLoadingPath = null;
+      _activeBlameByLine = const <int, Map<String, dynamic>>{};
+      _diskConflictDocIds.clear();
+      _pinnedTabPaths.clear();
+      _secondaryTabs.clear();
+      _secondarySnapshotNotifier.value = null;
+      _focusedEditorPane = 0;
+      _closedTabPaths.clear();
+      _navBackStack.clear();
+      _navForwardStack.clear();
+      _splitTerminalIndex = null;
+      _markdownPreviewOpen = false;
+      _markdownPreviewText = '';
+      _completionOpen = false;
+      _hoverOpen = false;
+      _gitHunkPopoverOpen = false;
+      _sigHelpOpen = false;
+      _showFindBar = false;
       _terminalPollTimer?.cancel();
       for (final TerminalTabSession tab in _terminalTabs) {
         if (tab.sessionId.isNotEmpty) {
@@ -1826,6 +1852,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       setState(() {
         _statusMessage = 'Workspace opened: $rootDir ($symbols indexed symbols)';
       });
+      unawaited(_refreshGitGutterForActiveDoc());
+      if (_bottomTab == 'problems') {
+        unawaited(_refreshProblems());
+      } else if (_bottomTab == 'git') {
+        unawaited(_refreshGit());
+      }
     }
   }
 
