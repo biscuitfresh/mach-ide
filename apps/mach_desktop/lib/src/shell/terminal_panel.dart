@@ -181,6 +181,8 @@ class MachTerminalPanel extends StatefulWidget {
     required this.activeIndex,
     this.splitIndex,
     this.fontLigatures = false,
+    this.fontSize = 13.5,
+    this.uiFontSize = 14.0,
     required this.onSelectTab,
     required this.onNewTab,
     required this.onCloseTab,
@@ -197,6 +199,8 @@ class MachTerminalPanel extends StatefulWidget {
   final int activeIndex;
   final int? splitIndex;
   final bool fontLigatures;
+  final double fontSize;
+  final double uiFontSize;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onNewTab;
   final ValueChanged<int> onCloseTab;
@@ -562,9 +566,10 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
   }
 
   Widget _buildTabStrip(MachTokens tokens) {
+    final double tabFontSize = (widget.uiFontSize - 1.5).clamp(11.0, 18.0);
     return Container(
       key: const Key('mach_terminal_tab_strip'),
-      height: 26,
+      height: 28,
       margin: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: <Widget>[
@@ -578,19 +583,19 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                 final bool selected = i == widget.activeIndex;
                 return InkWell(
                   key: Key('mach_terminal_tab_$i'),
-                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
+                  borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.8),
                   onTap: () {
                     _historyIndex = -1;
                     widget.onSelectTab(i);
                   },
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                     decoration: BoxDecoration(
-                      color: selected ? tokens.canvasBg : tokens.headerBg.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 2),
-                      border: Border.all(
-                        color: selected ? tokens.accent.withValues(alpha: 0.65) : tokens.borderSubtle,
-                      ),
+                      color: selected ? tokens.selectionBg : Colors.transparent,
+                      borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.8),
+                      border: selected
+                          ? Border.all(color: tokens.accent.withValues(alpha: 0.45))
+                          : Border.all(color: Colors.transparent),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -608,8 +613,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           tab.title,
                           style: TextStyle(
                             color: selected ? tokens.textPrimary : tokens.textSecondary,
-                            fontFamily: kMachCodeFontFamily,
-                            fontSize: 11,
+                            fontSize: tabFontSize,
                             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                           ),
                         ),
@@ -620,7 +624,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                           onTap: () => widget.onCloseTab(i),
                           child: Icon(
                             Icons.close,
-                            size: 12,
+                            size: 13,
                             color: tokens.textSecondary,
                           ),
                         ),
@@ -747,8 +751,8 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                   textStyle: _MachTerminalStyle(
                     fontFamily: kMachCodeFontFamily,
                     fontFamilyFallback: kMachCodeFontFallback,
-                    fontSize: 12.0,
-                    height: 1.25,
+                    fontSize: widget.fontSize,
+                    height: 1.32,
                     fontLigatures: widget.fontLigatures,
                   ),
                   keyboardAppearance: tokens.brightness,
@@ -883,7 +887,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                               fontFamily: kMachCodeFontFamily,
                               fontFeatures:
                                   machCodeFontFeatures(ligatures: widget.fontLigatures),
-                              fontSize: 12,
+                              fontSize: widget.fontSize,
                               height: 1.35,
                             ),
                             cursorColor: tokens.accent,
@@ -929,7 +933,7 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
                             fontFamily: kMachCodeFontFamily,
                             fontFeatures:
                                 machCodeFontFeatures(ligatures: widget.fontLigatures),
-                            fontSize: 12,
+                            fontSize: widget.fontSize,
                             height: 1.35,
                             fontWeight: isInputEcho ? FontWeight.w600 : FontWeight.w400,
                             fontStyle: stream == 'system' ? FontStyle.italic : FontStyle.normal,

@@ -237,8 +237,8 @@ class MachRightInspectorDock extends StatelessWidget {
     return Container(
       key: const Key('mach_right_inspector_dock'),
       width: width,
-      margin: const EdgeInsets.fromLTRB(0, 4, 4, 4),
-      padding: const EdgeInsets.all(8),
+      margin: const EdgeInsets.fromLTRB(0, 6, 6, 6),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
       decoration: BoxDecoration(
         color: tokens.panelBg,
         borderRadius: BorderRadius.circular(tokens.cornerRadius),

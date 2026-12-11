@@ -21,14 +21,16 @@ type DockLayout struct {
 }
 
 // DefaultDockLayout returns Mach's out-of-the-box balanced docking geometry.
+// Like IntelliJ Islands, the right inspector rail starts collapsed so the editor
+// and full-width bottom dock get maximum breathing room out of the box.
 func DefaultDockLayout() DockLayout {
 	return DockLayout{
 		ShowProject:          true,
 		ShowBottom:           true,
-		ShowFlutterInspector: true,
-		LeftWidth:            250,
-		RightWidth:           240,
-		BottomHeight:         210,
+		ShowFlutterInspector: false,
+		LeftWidth:            265,
+		RightWidth:           260,
+		BottomHeight:         230,
 		EditorSplitMode:      "single",
 		DetachedPanels:       []string{},
 	}

@@ -148,3 +148,25 @@ func BenchmarkIncrementalReparseAndExpandSelection(b *testing.B) {
 		}
 	}
 }
+
+func TestTokenizeMarkdownLineHighlightsHeadingsBoldCodeLinksAndTables(t *testing.T) {
+	heading := syntax.TokenizeMarkdownLine("## By dimension")
+	if len(heading) != 1 || heading[0].Kind != syntax.TokenType {
+		t.Fatalf("expected heading as TokenType, got %+v", heading)
+	}
+
+	row := syntax.TokenizeMarkdownLine("| **Ready** | `gopls` | [docs](docs/roadmap.md) |")
+	hasKind := func(k syntax.TokenKind) bool {
+		for _, sp := range row {
+			if sp.Kind == k {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []syntax.TokenKind{syntax.TokenKeyword, syntax.TokenString, syntax.TokenFunction, syntax.TokenComment} {
+		if !hasKind(want) {
+			t.Fatalf("expected Markdown row to include token kind %q, got %+v", want, row)
+		}
+	}
+}

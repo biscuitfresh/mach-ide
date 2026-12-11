@@ -43,7 +43,7 @@ var allowedThemes = map[string]bool{
 func DefaultPreferences() Preferences {
 	return Preferences{
 		Theme:            "islands-dark",
-		UIFontSize:       13,
+		UIFontSize:       14,
 		UIZoom:           1.35,
 		EditorFontSize:   14,
 		FontLigatures:    false,

@@ -70,6 +70,10 @@ void main() {
     await tester.tap(find.byKey(const Key('mach_tree_item_apps/mach_desktop/lib/main.dart')));
     await tester.pumpAndSettle();
 
+    // Expand Right Inspector from right rail (starts collapsed by default in Islands layout).
+    await tester.tap(find.byTooltip('Expand Inspector Island'));
+    await tester.pumpAndSettle();
+
     // 1. Refresh live widget tree from VM Service -> renders live tree & device count.
     await tester.tap(find.byTooltip('Refresh Live Widget Tree'));
     await tester.pumpAndSettle();

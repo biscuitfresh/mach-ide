@@ -401,10 +401,10 @@ class DockLayoutDto {
   const DockLayoutDto({
     this.showProject = true,
     this.showBottom = true,
-    this.showFlutterInspector = true,
-    this.leftWidth = 250.0,
-    this.rightWidth = 240.0,
-    this.bottomHeight = 210.0,
+    this.showFlutterInspector = false,
+    this.leftWidth = 265.0,
+    this.rightWidth = 260.0,
+    this.bottomHeight = 230.0,
     this.editorSplitMode = 'single',
     this.detachedPanels = const <String>[],
   });
@@ -447,10 +447,10 @@ class DockLayoutDto {
     return DockLayoutDto(
       showProject: (json['showProject'] as bool?) ?? true,
       showBottom: (json['showBottom'] as bool?) ?? true,
-      showFlutterInspector: (json['showFlutterInspector'] as bool?) ?? true,
-      leftWidth: ((json['leftWidth'] as num?)?.toDouble() ?? 250.0).clamp(140.0, 640.0),
-      rightWidth: ((json['rightWidth'] as num?)?.toDouble() ?? 240.0).clamp(140.0, 640.0),
-      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 210.0).clamp(80.0, 500.0),
+      showFlutterInspector: (json['showFlutterInspector'] as bool?) ?? false,
+      leftWidth: ((json['leftWidth'] as num?)?.toDouble() ?? 265.0).clamp(140.0, 640.0),
+      rightWidth: ((json['rightWidth'] as num?)?.toDouble() ?? 260.0).clamp(140.0, 640.0),
+      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 230.0).clamp(80.0, 500.0),
       editorSplitMode: (json['editorSplitMode'] as String?) == 'vertical' ? 'vertical' : 'single',
       detachedPanels: rawDetached.whereType<String>().toList(growable: false),
     );
@@ -1108,7 +1108,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   String _previewMavenPath = '';
   double _previewUiZoom = 1.35;
   String _previewTheme = 'islands-dark';
-  int _previewUiFontSize = 13;
+  int _previewUiFontSize = 14;
   int _previewEditorFontSize = 14;
   int _previewTabSize = 4;
   bool _previewFormatOnSave = true;
