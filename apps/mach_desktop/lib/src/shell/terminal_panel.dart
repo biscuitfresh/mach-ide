@@ -511,9 +511,11 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
   }
 
   TerminalTheme _buildXtermTheme(MachTokens tokens) {
+    // xterm's RenderTerminal paints selection and block-cursor overlays ON TOP
+    // of rendered glyphs, so both MUST be translucent to keep selected text legible.
     return TerminalTheme(
-      cursor: tokens.accent,
-      selection: tokens.selectionBg,
+      cursor: tokens.accent.withValues(alpha: 0.72),
+      selection: tokens.accent.withValues(alpha: 0.34),
       foreground: tokens.textPrimary,
       background: tokens.canvasBg,
       black: tokens.headerBg,
@@ -532,9 +534,9 @@ class _MachTerminalPanelState extends State<MachTerminalPanel> {
       brightMagenta: tokens.syntaxKeyword,
       brightCyan: tokens.syntaxType,
       brightWhite: tokens.textPrimary,
-      searchHitBackground: tokens.selectionBg,
-      searchHitBackgroundCurrent: tokens.accent,
-      searchHitForeground: tokens.canvasBg,
+      searchHitBackground: tokens.accent.withValues(alpha: 0.30),
+      searchHitBackgroundCurrent: tokens.accent.withValues(alpha: 0.55),
+      searchHitForeground: tokens.textPrimary,
     );
   }
 
