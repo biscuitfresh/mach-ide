@@ -82,6 +82,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('mach_xterm_view')), findsOneWidget);
+    final TerminalView termView =
+        tester.widget<TerminalView>(find.byKey(const Key('mach_xterm_view')));
+    expect(
+      termView.theme.selection.a,
+      allOf(greaterThan(0.1), lessThan(0.6)),
+      reason: 'xterm paints selection over glyphs, so selection must stay translucent',
+    );
+    expect(termView.theme.cursor.a, lessThan(1.0));
     expect(find.text('Run'), findsNothing);
     expect(client.dispatchedCommands, contains('terminal.open'));
     expect(client.dispatchedCommands, contains('terminal.read'));
