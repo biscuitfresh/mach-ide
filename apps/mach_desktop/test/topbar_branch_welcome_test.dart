@@ -71,7 +71,7 @@ void main() {
 
     expect(find.byKey(const Key('mach_welcome_screen')), findsOneWidget);
     expect(find.text('Welcome to Mach'), findsOneWidget);
-    expect(find.text('v1.4.0'), findsAtLeastNWidgets(1));
+    expect(find.text('v1.4.1'), findsAtLeastNWidgets(1));
     expect(find.byType(Image), findsAtLeastNWidgets(1));
     expect(find.text('New Project'), findsOneWidget);
     expect(find.text('Open Folder'), findsOneWidget);
@@ -192,11 +192,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 50));
 
-    // Startup splash is visible immediately on launch with Mach v1.4.0 branding.
+    // Startup splash is visible immediately on launch with Mach v1.4.1 branding.
     final Finder splashFinder = find.byKey(const Key('mach_startup_splash'));
     expect(splashFinder, findsOneWidget);
     expect(find.descendant(of: splashFinder, matching: find.text('Mach')), findsOneWidget);
-    expect(find.descendant(of: splashFinder, matching: find.text('v1.4.0')), findsOneWidget);
+    expect(find.descendant(of: splashFinder, matching: find.text('v1.4.1')), findsOneWidget);
 
     // After the brief splash minimum beat + fade-out, splash unmounts cleanly.
     await tester.pump(const Duration(milliseconds: 500));
@@ -213,7 +213,7 @@ void main() {
     expect(emptyBrand, findsOneWidget);
     expect(find.byKey(const Key('mach_breadcrumb_bar')), findsNothing);
     expect(find.descendant(of: emptyBrand, matching: find.text('Mach')), findsOneWidget);
-    expect(find.descendant(of: emptyBrand, matching: find.text('v1.4.0')), findsOneWidget);
+    expect(find.descendant(of: emptyBrand, matching: find.text('v1.4.1')), findsOneWidget);
 
     // Opening Settings displays the obsidian Mach brand header banner.
     await tester.tap(find.byKey(const Key('mach_topbar_settings_btn')));
@@ -221,7 +221,7 @@ void main() {
     final Finder settingsBrand = find.byKey(const Key('mach_settings_brand_header'));
     expect(settingsBrand, findsOneWidget);
     expect(find.descendant(of: settingsBrand, matching: find.text('Mach')), findsOneWidget);
-    expect(find.descendant(of: settingsBrand, matching: find.text('v1.4.0')), findsOneWidget);
+    expect(find.descendant(of: settingsBrand, matching: find.text('v1.4.1')), findsOneWidget);
   });
 
   testWidgets('Settings SDKs & Build Tools downloads Gradle and persists paths via prefs.set', (
