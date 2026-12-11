@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	defaultCurrentVersion    = "1.3.1"
+	defaultCurrentVersion    = "1.4.0"
 	defaultGithubReleaseAPI  = "https://api.github.com/repos/biscuitfresh/mach-ide/releases/latest"
 	defaultGithubReleasesURL = "https://github.com/biscuitfresh/mach-ide/releases"
 )
