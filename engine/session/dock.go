@@ -36,6 +36,11 @@ func DefaultDockLayout() DockLayout {
 	}
 }
 
+// MaxDockBottomHeight bounds the persisted bottom dock height. The desktop
+// shell further limits the rendered height so the editor keeps a usable
+// minimum; this ceiling only rejects nonsensical values.
+const MaxDockBottomHeight = 4000
+
 // ValidateDockLayout rejects out-of-range dimensions or unknown panel IDs.
 func ValidateDockLayout(d DockLayout) error {
 	if d.LeftWidth < 140 || d.LeftWidth > 640 {
@@ -44,8 +49,8 @@ func ValidateDockLayout(d DockLayout) error {
 	if d.RightWidth < 140 || d.RightWidth > 640 {
 		return fmt.Errorf("rightWidth must be in 140..640 (got %v)", d.RightWidth)
 	}
-	if d.BottomHeight < 80 || d.BottomHeight > 500 {
-		return fmt.Errorf("bottomHeight must be in 80..500 (got %v)", d.BottomHeight)
+	if d.BottomHeight < 80 || d.BottomHeight > MaxDockBottomHeight {
+		return fmt.Errorf("bottomHeight must be in 80..%d (got %v)", MaxDockBottomHeight, d.BottomHeight)
 	}
 	if d.EditorSplitMode != "single" && d.EditorSplitMode != "vertical" {
 		return fmt.Errorf("editorSplitMode must be \"single\" or \"vertical\" (got %q)", d.EditorSplitMode)

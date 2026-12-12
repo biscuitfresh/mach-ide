@@ -436,7 +436,7 @@ class DockLayoutDto {
       showFlutterInspector: showFlutterInspector ?? this.showFlutterInspector,
       leftWidth: (leftWidth ?? this.leftWidth).clamp(140.0, 640.0),
       rightWidth: (rightWidth ?? this.rightWidth).clamp(140.0, 640.0),
-      bottomHeight: (bottomHeight ?? this.bottomHeight).clamp(80.0, 500.0),
+      bottomHeight: (bottomHeight ?? this.bottomHeight).clamp(80.0, 4000.0),
       editorSplitMode: editorSplitMode ?? this.editorSplitMode,
       detachedPanels: detachedPanels ?? this.detachedPanels,
     );
@@ -450,7 +450,7 @@ class DockLayoutDto {
       showFlutterInspector: (json['showFlutterInspector'] as bool?) ?? false,
       leftWidth: ((json['leftWidth'] as num?)?.toDouble() ?? 265.0).clamp(140.0, 640.0),
       rightWidth: ((json['rightWidth'] as num?)?.toDouble() ?? 260.0).clamp(140.0, 640.0),
-      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 230.0).clamp(80.0, 500.0),
+      bottomHeight: ((json['bottomHeight'] as num?)?.toDouble() ?? 230.0).clamp(80.0, 4000.0),
       editorSplitMode: (json['editorSplitMode'] as String?) == 'vertical' ? 'vertical' : 'single',
       detachedPanels: rawDetached.whereType<String>().toList(growable: false),
     );

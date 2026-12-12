@@ -5181,12 +5181,14 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                           effectiveLeftW *= scale;
                           effectiveRightW *= scale;
                         }
-                        final double effectiveBottomH = showBottom
-                            ? _layout.bottomHeight.clamp(
-                                104.0,
-                                (bodyConstraints.maxHeight * 0.45).clamp(104.0, 460.0),
-                              )
-                            : 0.0;
+                        // The bottom dock may grow until the editor above it
+                        // keeps a minimum usable height (tabs + a few lines).
+                        const double minEditorH = 140.0;
+                        const double bottomSplitterH = 6.0;
+                        final double maxBottomH =
+                            (bodyConstraints.maxHeight - minEditorH - bottomSplitterH).clamp(104.0, 4000.0);
+                        final double effectiveBottomH =
+                            showBottom ? _layout.bottomHeight.clamp(104.0, maxBottomH) : 0.0;
 
                         return Row(
                           children: <Widget>[
@@ -5311,7 +5313,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                     DockSplitter(
                                       axis: Axis.horizontal,
                                       onDelta: (double dy) => _updateLayout(
-                                        _layout.copyWith(bottomHeight: _layout.bottomHeight - dy),
+                                        // Clamp to the rendered max so dragging back down
+                                        // responds immediately instead of first unwinding
+                                        // overshoot accumulated past the cap.
+                                        _layout.copyWith(
+                                          bottomHeight: (_layout.bottomHeight - dy).clamp(80.0, maxBottomH),
+                                        ),
                                         persist: false,
                                       ),
                                       onDragEnd: () {
