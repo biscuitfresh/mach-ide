@@ -235,13 +235,13 @@ func BuildSnapshotWithOptions(
 
 	useCST := tree != nil && tree.Root() != 0
 	lines := make([]DisplayLine, 0, maxLines)
+	window := readLineWindow(snap.Rope, startLine, min(total, startLine+maxLines))
 
 	for ln := startLine; ln < total && len(lines) < maxLines; ln++ {
 		if isHiddenByFold(ln, snap.FoldedRanges) {
 			continue
 		}
-		txt, _ := snap.Rope.LineText(ln)
-		lineByteStart, _ := snap.Rope.LineColToByte(text.LineCol{Line: ln, Col: 0})
+		txt, lineByteStart := window.at(snap.Rope, ln)
 		g := gutterByLine[ln+1]
 
 		var tokens []syntax.TokenSpan
@@ -284,10 +284,8 @@ func BuildSnapshotWithOptions(
 		if opts.InlayHints != nil {
 			lineInlays = opts.InlayHints[ln+1]
 		}
-		if len(lineInlays) == 0 && (snap.Language == doc.LangGo || snap.Language == doc.LangJava || snap.Language == doc.LangDart) {
-			if fallback := InferFallbackInlayHints(snap.Language, []string{txt}, ln+1); len(fallback[ln+1]) > 0 {
-				lineInlays = fallback[ln+1]
-			}
+		if len(lineInlays) == 0 {
+			lineInlays = fallbackLineHints(snap.Language, txt)
 		}
 		if opts.SoftWrapColumn <= 0 || len(txt) <= opts.SoftWrapColumn {
 			lines = append(lines, DisplayLine{
