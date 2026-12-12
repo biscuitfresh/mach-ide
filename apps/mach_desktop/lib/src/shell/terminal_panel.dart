@@ -7,7 +7,13 @@ import 'package:xterm/xterm.dart';
 import '../theme/mach_tokens.dart';
 
 final RegExp _sgrSequenceRe = RegExp(r'\x1b\[([0-9;:]*)m');
-final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
+// `CSI <|=|>|? ... m` and `CSI ... <intermediate> m` are not SGR (e.g. XTMODKEYS
+// `CSI > 4 ; 2 m`), but xterm 4.0.0 drops the prefix/intermediates and runs them
+// through its SGR handler, turning `CSI > 4 m` into "underline on".
+final RegExp _nonSgrCsiMRe = RegExp(r'\x1b\[(?:[<=>?][0-?]*|[0-?]*[ -/]+)m');
+// Any CSI still missing its final byte (parameters/prefix 0x30-0x3F,
+// intermediates 0x20-0x2F).
+final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[ -?]*)?$');
 
 /// Normalizes modern ECMA-48 / Kitty SGR escape sequences that `xterm` 4.0.0's
 /// CSI parser mishandles (which otherwise causes stuck underlines across the
@@ -17,6 +23,8 @@ final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
 /// - `CSI 58;2;r;g;b m` / `CSI 58;5;n m` / `CSI 58:... m` / `CSI 59 m` -> stripped
 /// - `CSI 38:2:... m` / `CSI 48:2:... m` / `38:5:n` -> standard semicolon form
 /// - Leading/empty `;` SGR params (e.g. `CSI ;32 m`) -> explicit `0` reset
+/// - Private-prefix / intermediate `CSI ... m` (XTMODKEYS `CSI > 4 ; 2 m`,
+///   sent by Claude Code) -> stripped, since xterm would apply them as SGR 4
 ///
 /// Returns `(normalizedChunk, carry)` where `carry` holds any incomplete
 /// trailing `ESC`/`CSI` fragment to prepend to the next PTY chunk.
@@ -35,7 +43,7 @@ final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
     return (body, nextCarry);
   }
 
-  final String normalized = body.replaceAllMapped(_sgrSequenceRe, (Match m) {
+  final String normalized = body.replaceAll(_nonSgrCsiMRe, '').replaceAllMapped(_sgrSequenceRe, (Match m) {
     final String raw = m.group(1) ?? '';
     if (raw.isEmpty) return '\x1b[0m';
     final List<String> parts = raw.split(';');
@@ -87,6 +95,68 @@ final RegExp _trailingIncompleteCsiRe = RegExp(r'\x1b(?:\[[0-9;:?]*)?$');
   });
 
   return (normalized, nextCarry);
+}
+
+/// Mouse reporter replacing xterm 4.0.0's `defaultMouseHandler`, which encodes
+/// the wheel as button codes 68/69 (`64 + 4`/`64 + 5`) instead of 64/65. In
+/// the SGR/X10 protocols bit 2 is the Shift modifier, so fullscreen TUIs (Claude
+/// Code `tui: fullscreen`, Neovim, less) saw Shift+wheel and ignored it, leaving
+/// alternate-screen history unscrollable. Its X10/UTF-8 encoding also reported
+/// the row one too low; both are corrected here.
+class MachTerminalMouseHandler implements TerminalMouseHandler {
+  const MachTerminalMouseHandler();
+
+  static int _buttonCode(TerminalMouseButton button) {
+    switch (button) {
+      case TerminalMouseButton.left:
+        return 0;
+      case TerminalMouseButton.middle:
+        return 1;
+      case TerminalMouseButton.right:
+        return 2;
+      case TerminalMouseButton.wheelUp:
+        return 64;
+      case TerminalMouseButton.wheelDown:
+        return 65;
+      case TerminalMouseButton.wheelLeft:
+        return 66;
+      case TerminalMouseButton.wheelRight:
+        return 67;
+    }
+  }
+
+  @override
+  String? call(TerminalMouseEvent event) {
+    final TerminalMouseButton button = event.button;
+    final bool isUp = event.buttonState == TerminalMouseButtonState.up;
+    switch (event.state.mouseMode) {
+      case MouseMode.none:
+        return null;
+      case MouseMode.clickOnly:
+        // X10 compatibility: only presses of the three primary buttons.
+        if (isUp || button.isWheel) return null;
+      case MouseMode.upDownScroll:
+      case MouseMode.upDownScrollDrag:
+      case MouseMode.upDownScrollMove:
+        // The wheel has no release event.
+        if (isUp && button.isWheel) return null;
+    }
+
+    final int code = _buttonCode(button);
+    final int x = event.position.x + 1;
+    final int y = event.position.y + 1;
+    switch (event.state.mouseReportMode) {
+      case MouseReportMode.sgr:
+        return '\x1b[<$code;$x;$y${isUp ? 'm' : 'M'}';
+      case MouseReportMode.urxvt:
+        return '\x1b[${32 + (isUp ? 3 : code)};$x;${y}M';
+      case MouseReportMode.normal:
+      case MouseReportMode.utf:
+        final int limit = event.state.mouseReportMode == MouseReportMode.normal ? 223 : 2015;
+        String coord(int v) => v > limit ? '\x00' : String.fromCharCode(32 + v);
+        return '\x1b[M${String.fromCharCode(32 + (isUp ? 3 : code))}${coord(x)}${coord(y)}';
+    }
+  }
 }
 
 /// State for one independent integrated terminal tab/session (its own live OS

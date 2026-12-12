@@ -9557,6 +9557,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   Terminal _createPtyTerminal(TerminalTabSession tab) {
     return Terminal(
       maxLines: 5000,
+      mouseHandler: const MachTerminalMouseHandler(),
       onOutput: (String data) {
         unawaited(_writeTerminalRaw(tab, data));
       },

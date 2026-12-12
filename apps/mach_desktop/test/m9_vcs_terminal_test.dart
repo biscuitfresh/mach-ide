@@ -178,6 +178,61 @@ void main() {
     expect(cellA.flags & CellFlags.underline, isNonZero);
     expect(cellB.flags & CellFlags.underline, 0);
   });
+
+  test('normalizePtyEscapeSequences strips private-prefix CSI m (XTMODKEYS) that xterm misreads as SGR underline',
+      () {
+    // Claude Code / Neovim send `CSI > 4 ; 2 m` (modifyOtherKeys) and `CSI > 4 m`
+    // (reset). xterm 4.0 ignores the `>` prefix and applies SGR 4 (underline).
+    final (String s1, String c1) = normalizePtyEscapeSequences('\x1b[>4;2mA\x1b[>4mB\x1b[?4mC\x1b[0m');
+    expect(c1, isEmpty);
+    expect(s1, 'ABC\x1b[0m');
+
+    // Split across PTY chunks: the prefixed fragment must be carried, not leaked.
+    final (String p1, String carry) = normalizePtyEscapeSequences('X\x1b[>4');
+    expect(p1, 'X');
+    expect(carry, '\x1b[>4');
+    final (String p2, String carry2) = normalizePtyEscapeSequences(';2mY', carry: carry);
+    expect(p2, 'Y');
+    expect(carry2, isEmpty);
+
+    final Terminal term = Terminal();
+    term.write(s1);
+    term.write(p1);
+    term.write(p2);
+    final CellData cell = CellData.empty();
+    for (int col = 0; col < 5; col++) {
+      term.buffer.lines[0].getCellData(col, cell);
+      expect(cell.flags & CellFlags.underline, 0, reason: 'column $col must not be underlined');
+    }
+  });
+
+  test('MachTerminalMouseHandler reports wheel as SGR buttons 64/65 (xterm 4.0 sends Shift-modified 68/69)', () {
+    final List<String> sent = <String>[];
+    final Terminal term = Terminal(mouseHandler: const MachTerminalMouseHandler(), onOutput: sent.add);
+    // Fullscreen TUIs (Claude Code `tui: fullscreen`, Neovim) enable button-event
+    // tracking with SGR encoding on the alternate screen.
+    term.write('\x1b[?1049h\x1b[?1002h\x1b[?1006h');
+
+    expect(term.mouseInput(TerminalMouseButton.wheelUp, TerminalMouseButtonState.down, const CellOffset(4, 2)), isTrue);
+    expect(term.mouseInput(TerminalMouseButton.wheelDown, TerminalMouseButtonState.down, const CellOffset(4, 2)), isTrue);
+    expect(term.mouseInput(TerminalMouseButton.left, TerminalMouseButtonState.down, const CellOffset(0, 0)), isTrue);
+    expect(term.mouseInput(TerminalMouseButton.left, TerminalMouseButtonState.up, const CellOffset(0, 0)), isTrue);
+    // Wheel "release" events are never reported.
+    expect(term.mouseInput(TerminalMouseButton.wheelUp, TerminalMouseButtonState.up, const CellOffset(4, 2)), isFalse);
+    expect(sent, <String>['\x1b[<64;5;3M', '\x1b[<65;5;3M', '\x1b[<0;1;1M', '\x1b[<0;1;1m']);
+
+    // Legacy X10 encoding: 32 + code, 1-based coordinates (xterm 4.0 adds an extra row).
+    sent.clear();
+    term.write('\x1b[?1006l');
+    term.mouseInput(TerminalMouseButton.wheelDown, TerminalMouseButtonState.down, const CellOffset(4, 2));
+    expect(sent, <String>['\x1b[M${String.fromCharCode(32 + 65)}${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}']);
+
+    // No tracking enabled: nothing reported, so xterm falls back to arrow keys.
+    sent.clear();
+    term.write('\x1b[?1002l');
+    expect(term.mouseInput(TerminalMouseButton.wheelUp, TerminalMouseButtonState.down, const CellOffset(0, 0)), isFalse);
+    expect(sent, isEmpty);
+  });
 }
 
 class _PtyPreviewClient extends FallbackPreviewEngineClient {
