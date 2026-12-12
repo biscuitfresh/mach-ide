@@ -21,6 +21,20 @@ jobs:
         with:
           go-version: '1.26.x'
 
+      # subosito/flutter-action extracts the SDK with `unzip` under Git Bash,
+      # which windows-latest images no longer ship.
+      - name: Ensure unzip is available for Flutter setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "C:\Program Files\Git\bin\bash.EXE" --noprofile --norc -c "command -v unzip"
+          if ($LASTEXITCODE -ne 0) {
+            choco install unzip -y --no-progress
+            if (Test-Path "C:\ProgramData\chocolatey\bin") {
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\ProgramData\chocolatey\bin"
+            }
+          }
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:

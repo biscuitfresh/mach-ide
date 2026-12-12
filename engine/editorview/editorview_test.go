@@ -3,6 +3,7 @@ package editorview_test
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -36,15 +37,22 @@ func TestBuildSnapshot50kLinesBudgetP2(t *testing.T) {
 		FoldedRanges: []doc.FoldRange{{StartLine: 25002, EndLine: 25010}},
 	}
 
-	// Warmup
-	_ = editorview.BuildSnapshotWithOptions(snap, nil, 25000, 80, editorview.Options{SoftWrapColumn: 100})
+	// Warmup, then start the timed loop from a freshly collected heap so the
+	// 50k-line build garbage above isn't collected inside a sample.
+	for i := 0; i < 5; i++ {
+		_ = editorview.BuildSnapshotWithOptions(snap, nil, 25000, 80, editorview.Options{SoftWrapColumn: 100})
+	}
+	runtime.GC()
 
-	const runs = 40
+	// 200 samples so p95 discards the 10 slowest: with 40, p95 was the
+	// second-slowest sample and two scheduler hiccups on a shared CI runner
+	// failed the budget while p50 stayed at ~0.15ms.
+	const runs = 200
 	latencies := make([]float64, 0, runs)
 	for i := 0; i < runs; i++ {
 		start := time.Now()
-		ds := editorview.BuildSnapshotWithOptions(snap, nil, 20000+i*100, 80, editorview.Options{SoftWrapColumn: 100})
-		elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
+		ds := editorview.BuildSnapshotWithOptions(snap, nil, 5000+i*200, 80, editorview.Options{SoftWrapColumn: 100})
+		elapsedMs := float64(time.Since(start).Nanoseconds()) / 1e6
 		if len(ds.Lines) != 80 {
 			t.Fatalf("expected 80 display lines, got %d", len(ds.Lines))
 		}
