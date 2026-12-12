@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.4.2" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.5.0" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.4.2</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.5.0</code>
 </p>
 
 ---
@@ -31,8 +31,11 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.4.2
+## Highlights in v1.5.0
 
+- **Workspace Navigation Refresh & Indexed Search Everywhere:** Refreshed the Welcome screen and workspace navigation chrome with keyboard shortcut hints, compact toolbars, and a dedicated **Search Everywhere** dialog wired directly to the Go Engine index with stale-response cancellation and keyboard navigation.
+- **Batched EditorView Viewport & Sticky-Scope Reads:** Batched viewport and sticky-scope line reads in `engine/editorview` and skipped redundant inlay-hint work for lower frame latency while scrolling and typing.
+- **Problems Jump Viewport Preservation:** Jumping to a diagnostic from the **Problems** panel now preserves the target viewport scroll position instead of snapping back.
 - **Readable Terminal Selection & Cursor Overlays:** Fixed terminal text selection covering up selected characters by using translucent `xterm` selection, block-cursor, and search-hit overlay colors so highlighted text remains crisp and legible across all themes.
 - **Clean Project-Switch Isolation:** Switching to a different project folder now resets all previous project state in both the Go Engine and Flutter UI — clearing old open documents, Problems diagnostics, `StubIndex` symbols, LSP supervisors (`gopls` / Dart / `jdtls`), git gutters/blame, usages, and navigation history so stale issues never carry over.
 
@@ -68,8 +71,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.4.2
-sudo apt install ./dist/mach-ide_1.4.2_amd64.deb
+./scripts/build-deb.sh 1.5.0
+sudo apt install ./dist/mach-ide_1.5.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
