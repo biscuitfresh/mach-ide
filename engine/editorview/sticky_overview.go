@@ -2,6 +2,7 @@ package editorview
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"mach.dev/engine/doc"
 	"mach.dev/engine/text"
@@ -133,11 +134,9 @@ func computeStickyScopes(rp text.Rope, lang doc.LanguageID, startLine int) []Sti
 	// that line opens an enclosing block around startLine!
 	depth := 0
 	var reversed []StickyScope
+	window := readLineWindow(rp, limit, startLine)
 	for ln := startLine - 1; ln >= limit && len(reversed) < maxStickyScopes; ln-- {
-		raw, err := rp.LineText(ln)
-		if err != nil {
-			continue
-		}
+		raw, _ := window.at(rp, ln)
 		opens, closes := countBracesOutsideStrings(raw)
 		if opens == 0 && closes == 0 {
 			continue
@@ -153,14 +152,20 @@ func computeStickyScopes(rp text.Rope, lang doc.LanguageID, startLine int) []Sti
 				headerText := trimmed
 				// Handle multi-line signatures where `{` is on its own line.
 				if trimmed == "{" && ln > limit {
-					if prev, pErr := rp.LineText(ln - 1); pErr == nil {
-						headerLine = ln - 1
-						headerText = strings.TrimSpace(prev)
-					}
+					prev, _ := window.at(rp, ln-1)
+					headerLine = ln - 1
+					headerText = strings.TrimSpace(prev)
 				}
 				if kind, ok := classifyScopeHeader(headerText, lang); ok {
 					if len(headerText) > 96 {
-						headerText = headerText[:93] + "..."
+						end := 93
+						for !utf8.RuneStart(headerText[end]) {
+							end--
+						}
+						headerText = headerText[:end] + "..."
+					} else {
+						// A sticky header should not retain the entire scan window.
+						headerText = strings.Clone(headerText)
 					}
 					reversed = append(reversed, StickyScope{
 						LineNumber: headerLine + 1,
