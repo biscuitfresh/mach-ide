@@ -3695,15 +3695,17 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshActiveSnapshot() async {
+    final requested = _activeSnapshot;
     final dynamic snapRaw = await widget.client.dispatchCommand(
       'editor.displaySnapshot',
       <String, dynamic>{
-        'docId': _activeSnapshot.docId,
-        'startLine': _activeSnapshot.startLine,
+        'docId': requested.docId,
+        'startLine': requested.startLine,
         'maxLines': 120,
       },
     );
-    if (snapRaw is Map<String, dynamic> && mounted) {
+    // A navigation or edit may have replaced this view while the read was pending.
+    if (mounted && identical(requested, _activeSnapshot) && snapRaw is Map<String, dynamic>) {
       final EditorDisplaySnapshotDto snap = EditorDisplaySnapshotDto.fromJson(snapRaw);
       setState(() {
         _activeSnapshot = snap;
