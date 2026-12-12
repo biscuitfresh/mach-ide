@@ -7,7 +7,7 @@ set -euo pipefail
 # an operator-configured signing command via MACH_SIGN_CMD.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-1.5.0}"
+VERSION="${1:-1.5.1}"
 OUT_DIR="${ROOT_DIR}/dist/${VERSION}"
 
 mkdir -p "${OUT_DIR}"

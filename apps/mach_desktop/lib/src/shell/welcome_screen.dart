@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/mach_tokens.dart';
 
 /// Current Mach IDE display version shown in the Welcome Screen, splash, and headers.
-const String kMachVersion = '1.5.0';
+const String kMachVersion = '1.5.1';
 
 String projectMonogram(String name) {
   final parts = name.trim().split(RegExp(r'[-_\s.]+')).where((p) => p.isNotEmpty).take(2).toList();
@@ -54,7 +54,7 @@ Widget buildMachLogo(MachTokens tokens, {double height = 24, bool framed = true}
   );
 }
 
-/// Canonical Mach brand lockup: `<Logo> Mach v1.5.0` with optional subtitle.
+/// Canonical Mach brand lockup: `<Logo> Mach v1.5.1` with optional subtitle.
 ///
 /// Renders cleanly on both light/dark themed surfaces (`onDarkSurface: false`)
 /// and dedicated obsidian hero cards (`onDarkSurface: true`).
@@ -199,7 +199,7 @@ class MachBrandLockup extends StatelessWidget {
   }
 }
 
-/// Sleek always-dark obsidian brand card housing `<Logo> Mach v1.5.0`
+/// Sleek always-dark obsidian brand card housing `<Logo> Mach v1.5.1`
 /// for high-impact surfaces (Settings header, Empty Editor state, Startup Splash).
 class MachBrandBanner extends StatelessWidget {
   const MachBrandBanner({

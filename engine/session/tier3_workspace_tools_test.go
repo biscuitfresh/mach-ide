@@ -67,9 +67,9 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	s := session.New(vfs.NewMemFS())
 	defer s.Close()
 
-	// 1. Newer release available (1.5.0 -> 1.6.0).
+	// 1. Newer release available (1.5.1 -> 1.6.0).
 	req1, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.5.0",
+		"currentVersion": "1.5.1",
 		"endpointUrl":    srv.URL,
 	})
 	raw1, err := s.Dispatch("session.checkUpdate", req1)
@@ -78,7 +78,7 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	}
 	m1 := raw1.(map[string]any)
 	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.6.0" {
-		t.Fatalf("expected updateAvailable=true for 1.5.0->1.6.0, got %+v", m1)
+		t.Fatalf("expected updateAvailable=true for 1.5.1->1.6.0, got %+v", m1)
 	}
 
 	// 2. Already up to date (1.6.0 vs 1.6.0).
