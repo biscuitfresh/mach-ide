@@ -13,6 +13,7 @@ type Invocation struct {
 	WorkingDir string
 	Env        []string
 	StdinText  string // optional stdin payload if needed
+	acp        *antigravityTurn
 	Protocol   string
 }
 

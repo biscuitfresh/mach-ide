@@ -54,7 +54,7 @@ func (p *StreamParser) feedAntigravityLine(line string, msg *Message) bool {
 			msg.Error = "Antigravity stopped early: " + stringField(data, "finished_reason")
 		case strings.TrimSpace(msg.Content) == "":
 			if denied, _ := data["denied_actions"].([]any); len(denied) > 0 {
-				msg.Error = "Antigravity could not complete the request because a tool needed approval."
+				msg.Error = "Antigravity needed tool approval. Headless mode cannot show a prompt. Use Mach’s Antigravity chat or an interactive agy session to review the action."
 			}
 		}
 	}

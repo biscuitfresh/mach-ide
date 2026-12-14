@@ -271,16 +271,17 @@ func registerAgentCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "agent.send",
 		Summary:     "Send a prompt (with optional file attachments) to an AI coding agent and start streaming its reply",
-		ParamSchema: `{"threadId": "optional string", "providerId": "optional string", "model": "optional string", "effort": "optional string", "permissionMode": "optional default|auto-edit|full-auto", "prompt": "string", "attachments": "optional [{path, startLine, endLine, excerpt}]"}`,
+		ParamSchema: `{"threadId": "optional string", "providerId": "optional string", "model": "optional string", "effort": "optional string", "permissionMode": "optional default|auto-edit|full-auto", "interactivePermissions": "optional bool", "prompt": "string", "attachments": "optional [{path, startLine, endLine, excerpt}]"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
-				ThreadID       string              `json:"threadId"`
-				ProviderID     string              `json:"providerId"`
-				Model          string              `json:"model"`
-				Effort         string              `json:"effort"`
-				PermissionMode string              `json:"permissionMode"`
-				Prompt         string              `json:"prompt"`
-				Attachments    []agents.Attachment `json:"attachments"`
+				ThreadID               string              `json:"threadId"`
+				ProviderID             string              `json:"providerId"`
+				Model                  string              `json:"model"`
+				Effort                 string              `json:"effort"`
+				PermissionMode         string              `json:"permissionMode"`
+				Prompt                 string              `json:"prompt"`
+				InteractivePermissions bool                `json:"interactivePermissions"`
+				Attachments            []agents.Attachment `json:"attachments"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
@@ -298,14 +299,15 @@ func registerAgentCommands(reg *CommandRegistry) {
 			s.mu.RUnlock()
 
 			snap, err := s.agentMgr.Send(agents.SendRequest{
-				ThreadID:       p.ThreadID,
-				ProviderID:     p.ProviderID,
-				Model:          p.Model,
-				Effort:         p.Effort,
-				PermissionMode: p.PermissionMode,
-				Prompt:         p.Prompt,
-				Attachments:    p.Attachments,
-				WorkingDir:     wsRoot,
+				ThreadID:               p.ThreadID,
+				ProviderID:             p.ProviderID,
+				Model:                  p.Model,
+				Effort:                 p.Effort,
+				PermissionMode:         p.PermissionMode,
+				Prompt:                 p.Prompt,
+				InteractivePermissions: p.InteractivePermissions,
+				Attachments:            p.Attachments,
+				WorkingDir:             wsRoot,
 			})
 			if err != nil {
 				return nil, mapAgentErr(err)
@@ -330,6 +332,27 @@ func registerAgentCommands(reg *CommandRegistry) {
 				return nil, mapAgentErr(err)
 			}
 			return snap, nil
+		},
+	})
+
+	reg.Register(CommandSpec{
+		ID:          "agent.respondPermission",
+		Summary:     "Allow once or deny a pending agent tool request returned by agent.poll",
+		ParamSchema: `{"threadId":"string","runId":"string","requestId":"string","decision":"allow-once|deny"}`,
+		Run: func(s *Session, raw json.RawMessage) (any, error) {
+			var p struct {
+				ThreadID  string `json:"threadId"`
+				RunID     string `json:"runId"`
+				RequestID string `json:"requestId"`
+				Decision  string `json:"decision"`
+			}
+			if err := decodeStrict(raw, &p); err != nil {
+				return nil, err
+			}
+			if err := s.agentMgr.RespondPermission(p.ThreadID, p.RunID, p.RequestID, p.Decision); err != nil {
+				return nil, mapAgentErr(err)
+			}
+			return map[string]any{"decision": p.Decision}, nil
 		},
 	})
 

@@ -55,6 +55,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
 
   bool _sidebarOpen = false;
   bool _sending = false;
+  String? _answeredRequest;
   bool _loading = true;
   bool _showOverflowModels = false;
   String? _bannerError;
@@ -255,7 +256,11 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
         final bool running = raw['running'] == true;
         if (th != null) {
           setState(() {
-            _activeThread = th;
+            _activeThread = {
+              ...th,
+              if (running && raw['permission'] != null)
+                'permission': {...raw['permission'] as Map<String, dynamic>, 'runId': raw['runId']},
+            };
           });
           if (!_scrollController.hasClients || _scrollController.position.extentAfter < 72) {
             _scrollToBottom();
@@ -524,6 +529,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
         if (_selectedModel.isNotEmpty) 'model': _selectedModel,
         if (_selectedEffort.isNotEmpty) 'effort': _selectedEffort,
         'permissionMode': _selectedPermissionMode,
+        if (_activeProvider?['kind'] == 'antigravity') 'interactivePermissions': true,
         'prompt': prompt,
         if (sentAttachments.isNotEmpty) 'attachments': sentAttachments,
       });
@@ -553,6 +559,31 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
       }
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _respondPermission(Map<String, dynamic> request, String decision) async {
+    final threadId = _activeThread?['id'];
+    final id = request['id'] as String?;
+    if (id == null || id == _answeredRequest || _activeThread?['permission']?['id'] != id) return;
+    setState(() {
+      _answeredRequest = id;
+      _bannerError = null;
+    });
+    try {
+      await widget.client.dispatchCommand('agent.respondPermission', {
+        'threadId': threadId,
+        'runId': request['runId'],
+        'requestId': id,
+        'decision': decision,
+      });
+    } catch (err) {
+      if (mounted && _activeThread?['permission']?['id'] == id) {
+        setState(() {
+          _answeredRequest = null;
+          _bannerError = 'Could not send permission decision. $err';
+        });
+      }
     }
   }
 
@@ -1698,7 +1729,73 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
     );
   }
 
+  Widget _buildPermissionRequest(MachTokens tokens, Map<String, dynamic> request) {
+    final details = request['details'] as String? ?? '';
+    final answered = _answeredRequest == request['id'];
+    return Container(
+      key: ValueKey(request['id']),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        borderRadius: BorderRadius.circular(tokens.cornerRadius),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'Antigravity needs your permission',
+              style: TextStyle(color: tokens.textPrimary, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 160),
+            child: SingleChildScrollView(
+              primary: false,
+              child: SelectableText(
+                details.isEmpty ? 'No action details provided.' : details,
+                style: TextStyle(fontFamily: kMachCodeFontFamily, color: tokens.textPrimary, fontSize: 13),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            children: [
+              TextButton(
+                key: const Key('mach_agent_stop_btn'),
+                onPressed: _stopRun,
+                child: Text('Stop reply', style: TextStyle(color: tokens.textSecondary)),
+              ),
+              OutlinedButton(
+                onPressed: answered ? null : () => _respondPermission(request, 'deny'),
+                child: Text('Deny', style: TextStyle(color: tokens.textPrimary)),
+              ),
+              if (request['canAllowOnce'] == true && details.isNotEmpty)
+                FilledButton(
+                  onPressed: answered ? null : () => _respondPermission(request, 'allow-once'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.selectionBg,
+                    foregroundColor: tokens.textPrimary,
+                  ),
+                  child: const Text('Allow once'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildComposer(MachTokens tokens, {required bool compact}) {
+    final permission = _activeThread?['permission'];
+    if (_isRunning && permission is Map<String, dynamic>) {
+      return _buildPermissionRequest(tokens, permission);
+    }
     final file = widget.activeFilePath;
     final hasActiveFile = file.isNotEmpty && !_attachments.any((a) => a['path'] == file);
     final provider = _activeProvider;

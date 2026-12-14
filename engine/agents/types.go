@@ -169,11 +169,19 @@ type ThreadSummary struct {
 	UpdatedAt    string `json:"updatedAt"`
 }
 
+// PermissionRequest exists only for a live run and is never saved in thread history.
+type PermissionRequest struct {
+	ID           string `json:"id"`
+	Details      string `json:"details"`
+	CanAllowOnce bool   `json:"canAllowOnce"`
+}
+
 // PollSnapshot is returned by `agent.poll` while streaming or inspecting a thread.
 type PollSnapshot struct {
-	Thread  Thread `json:"thread"`
-	Running bool   `json:"running"`
-	RunID   string `json:"runId,omitempty"`
+	Thread     Thread             `json:"thread"`
+	Running    bool               `json:"running"`
+	RunID      string             `json:"runId,omitempty"`
+	Permission *PermissionRequest `json:"permission,omitempty"`
 }
 
 // BuiltInTemplates returns Mach's catalog of well-known CLI coding agents.
