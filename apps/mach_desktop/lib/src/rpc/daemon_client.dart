@@ -925,6 +925,44 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   String _previewGoplsPath = '';
   String _previewDlvPath = '';
   final List<Map<String, dynamic>> _previewStashes = <Map<String, dynamic>>[];
+  int _previewAgentSeq = 0;
+  final List<Map<String, dynamic>> _previewAgentProviders = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'id': 'claude',
+      'kind': 'claude',
+      'name': 'Claude Code',
+      'description': 'Anthropic Claude Code CLI with streaming JSON, tools, and session resume',
+      'binaryPath': '/usr/local/bin/claude',
+      'resolvedBin': '/usr/local/bin/claude',
+      'defaultModel': 'sonnet',
+      'models': <String>['sonnet', 'opus', 'haiku'],
+      'permissionMode': 'default',
+      'protocol': 'claude-stream-json',
+      'enabled': true,
+      'builtIn': true,
+      'installed': true,
+      'version': '2.1.346 (Claude Code)',
+      'installHint': 'npm install -g @anthropic-ai/claude-code',
+    },
+    <String, dynamic>{
+      'id': 'codex',
+      'kind': 'codex',
+      'name': 'Codex',
+      'description': 'OpenAI Codex CLI (`codex exec --json`) with reasoning traces and session resume',
+      'binaryPath': '/usr/local/bin/codex',
+      'resolvedBin': '/usr/local/bin/codex',
+      'defaultModel': 'gpt-5.4',
+      'models': <String>['gpt-5.4', 'gpt-5.3-codex', 'o3'],
+      'permissionMode': 'auto-edit',
+      'protocol': 'codex-jsonl',
+      'enabled': true,
+      'builtIn': true,
+      'installed': true,
+      'version': 'codex-cli 0.177.4',
+      'installHint': 'npm install -g @openai/codex',
+    },
+  ];
+  final List<Map<String, dynamic>> _previewAgentThreads = <Map<String, dynamic>>[];
 
   /// Test helper: simulate an external tool (e.g. Claude Code / git) modifying files on disk.
   void simulateExternalFileChange({
@@ -2199,6 +2237,305 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'plugin.uninstall':
         return <String, dynamic>{'id': params['id'] ?? '', 'uninstalled': true};
+      case 'agent.discover':
+        final Set<String> configuredKinds = _previewAgentProviders
+            .map((Map<String, dynamic> p) => (p['kind'] as String?) ?? '')
+            .toSet();
+        final List<Map<String, dynamic>> detected = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'kind': 'claude',
+            'name': 'Claude Code',
+            'description': 'Anthropic Claude Code CLI with streaming JSON, tools, and session resume',
+            'installed': true,
+            'binaryPath': '/usr/local/bin/claude',
+            'version': '2.1.346 (Claude Code)',
+            'source': 'path',
+            'protocol': 'claude-stream-json',
+            'defaultModel': 'sonnet',
+            'suggestedModels': <String>['sonnet', 'opus', 'haiku'],
+            'installHint': 'npm install -g @anthropic-ai/claude-code',
+            'configured': configuredKinds.contains('claude'),
+            'providerId': configuredKinds.contains('claude') ? 'claude' : '',
+          },
+          <String, dynamic>{
+            'kind': 'codex',
+            'name': 'Codex',
+            'description': 'OpenAI Codex CLI (`codex exec --json`) with reasoning traces and session resume',
+            'installed': true,
+            'binaryPath': '/usr/local/bin/codex',
+            'version': 'codex-cli 0.177.4',
+            'source': 'local-bin',
+            'protocol': 'codex-jsonl',
+            'defaultModel': 'gpt-5.4',
+            'suggestedModels': <String>['gpt-5.4', 'gpt-5.3-codex', 'o3'],
+            'installHint': 'npm install -g @openai/codex',
+            'configured': configuredKinds.contains('codex'),
+            'providerId': configuredKinds.contains('codex') ? 'codex' : '',
+          },
+          <String, dynamic>{
+            'kind': 'gemini',
+            'name': 'Gemini CLI',
+            'description': 'Google Gemini CLI with streaming JSON, tool execution, and session resume',
+            'installed': true,
+            'binaryPath': '/usr/local/bin/gemini',
+            'version': '0.24.0',
+            'source': 'path',
+            'protocol': 'gemini-stream-json',
+            'defaultModel': 'gemini-2.5-pro',
+            'suggestedModels': <String>['gemini-2.5-pro', 'gemini-2.5-flash'],
+            'installHint': 'npm install -g @google/gemini-cli',
+            'configured': configuredKinds.contains('gemini'),
+            'providerId': configuredKinds.contains('gemini') ? 'gemini' : '',
+          },
+          <String, dynamic>{
+            'kind': 'antigravity',
+            'name': 'Antigravity',
+            'description': 'Google Antigravity CLI (agy) with streaming replies, tool calls, and conversation resume',
+            'installed': true,
+            'binaryPath': '/usr/local/bin/agy',
+            'version': '1.5.30',
+            'source': 'path',
+            'protocol': 'antigravity-stream-json',
+            'suggestedModels': <String>[
+              'gemini-4-neon-high',
+              'gemini-4-carbon-medium',
+              'gemini-4-hydrogen-high',
+              'claude-sonnet-5-5-medium',
+              'claude-opus-5-5-medium',
+            ],
+            'installHint': 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+            'configured': configuredKinds.contains('antigravity'),
+            'providerId': configuredKinds.contains('antigravity') ? 'antigravity' : '',
+          },
+          <String, dynamic>{
+            'kind': 'grok',
+            'name': 'Grok',
+            'description': 'xAI Grok CLI with streaming JSON and workspace tool execution',
+            'installed': false,
+            'source': 'missing',
+            'protocol': 'claude-stream-json',
+            'suggestedModels': <String>['grok-4', 'grok-3'],
+            'installHint': 'curl -fsSL https://grok.x.ai/install.sh | sh',
+            'configured': configuredKinds.contains('grok'),
+            'providerId': configuredKinds.contains('grok') ? 'grok' : '',
+          },
+        ];
+        return <String, dynamic>{
+          'detected': detected,
+          'installedCount': detected.where((d) => d['installed'] == true).length,
+          'providers': _previewAgentProviders.map((Map<String, dynamic> p) => Map<String, dynamic>.from(p)).toList(),
+          'providerCount': _previewAgentProviders.length,
+        };
+      case 'agent.listProviders':
+        return <String, dynamic>{
+          'providers': _previewAgentProviders.map((Map<String, dynamic> p) => Map<String, dynamic>.from(p)).toList(),
+          'count': _previewAgentProviders.length,
+        };
+      case 'agent.upsertProvider':
+        final String kind = ((params['kind'] as String?) ?? 'custom').trim();
+        final String id = ((params['id'] as String?) ?? '').trim().isNotEmpty
+            ? (params['id'] as String).trim()
+            : (kind == 'custom' ? 'agent-${++_previewAgentSeq}' : kind);
+        final String name = ((params['name'] as String?) ?? '').trim().isNotEmpty
+            ? (params['name'] as String).trim()
+            : (kind == 'gemini' ? 'Gemini CLI' : kind.toUpperCase());
+        final Map<String, dynamic> entry = <String, dynamic>{
+          'id': id,
+          'kind': kind,
+          'name': name,
+          'description': (params['description'] as String?) ?? 'Configured AI coding agent',
+          'binaryPath': (params['binaryPath'] as String?) ?? '/usr/local/bin/$kind',
+          'resolvedBin': (params['binaryPath'] as String?) ?? '/usr/local/bin/$kind',
+          'defaultModel': (params['defaultModel'] as String?) ?? '',
+          'models': (params['models'] as List<dynamic>?) ??
+              (kind == 'gemini' ? <String>['gemini-2.5-pro', 'gemini-2.5-flash'] : <String>[]),
+          'permissionMode': (params['permissionMode'] as String?) ?? 'default',
+          'protocol': (params['protocol'] as String?) ?? 'plain',
+          'extraArgs': (params['extraArgs'] as List<dynamic>?) ?? <String>[],
+          'enabled': (params['enabled'] as bool?) ?? true,
+          'builtIn': kind != 'custom',
+          'installed': true,
+        };
+        final int idx = _previewAgentProviders.indexWhere((Map<String, dynamic> p) => p['id'] == id);
+        if (idx >= 0) {
+          _previewAgentProviders[idx] = entry;
+        } else {
+          _previewAgentProviders.add(entry);
+        }
+        return <String, dynamic>{'provider': Map<String, dynamic>.from(entry)};
+      case 'agent.removeProvider':
+        final String remId = (params['id'] as String?) ?? '';
+        _previewAgentProviders.removeWhere((Map<String, dynamic> p) => p['id'] == remId);
+        return <String, dynamic>{'id': remId, 'removed': true};
+      case 'agent.listThreads':
+        final List<Map<String, dynamic>> summaries = _previewAgentThreads.map((Map<String, dynamic> th) {
+          final List<dynamic> msgs = th['messages'] as List<dynamic>? ?? const <dynamic>[];
+          String preview = '';
+          if (msgs.isNotEmpty) {
+            preview = ((msgs.last as Map<String, dynamic>)['content'] as String?) ?? '';
+            if (preview.length > 80) preview = '${preview.substring(0, 79)}…';
+          }
+          return <String, dynamic>{
+            'id': th['id'],
+            'title': th['title'],
+            'providerId': th['providerId'],
+            'model': th['model'] ?? '',
+            'messageCount': msgs.length,
+            'lastPreview': preview,
+            'running': th['running'] == true,
+            'updatedAt': th['updatedAt'] ?? '',
+          };
+        }).toList();
+        return <String, dynamic>{'threads': summaries, 'count': summaries.length};
+      case 'agent.createThread':
+        final String tid = 'thread-${++_previewAgentSeq}';
+        final String pid = ((params['providerId'] as String?) ?? '').isNotEmpty
+            ? params['providerId'] as String
+            : (_previewAgentProviders.isNotEmpty ? _previewAgentProviders.first['id'] as String : '');
+        final Map<String, dynamic> th = <String, dynamic>{
+          'id': tid,
+          'title': ((params['title'] as String?) ?? '').trim().isNotEmpty
+              ? (params['title'] as String).trim()
+              : 'New chat',
+          'providerId': pid,
+          'model': (params['model'] as String?) ?? '',
+          'permissionMode': (params['permissionMode'] as String?) ?? 'default',
+          'messages': <Map<String, dynamic>>[],
+          'running': false,
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+          'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        };
+        _previewAgentThreads.insert(0, th);
+        return <String, dynamic>{'thread': _cloneAgentThread(th)};
+      case 'agent.getThread':
+        final String getTid = (params['threadId'] as String?) ?? '';
+        final Map<String, dynamic> found = _previewAgentThreads.firstWhere(
+          (Map<String, dynamic> t) => t['id'] == getTid,
+          orElse: () => <String, dynamic>{'id': getTid, 'title': 'New chat', 'providerId': 'claude', 'messages': <dynamic>[]},
+        );
+        return <String, dynamic>{'thread': _cloneAgentThread(found)};
+      case 'agent.updateThread':
+        final String updTid = (params['threadId'] as String?) ?? '';
+        final int updIdx = _previewAgentThreads.indexWhere((Map<String, dynamic> t) => t['id'] == updTid);
+        if (updIdx >= 0) {
+          final Map<String, dynamic> t = _previewAgentThreads[updIdx];
+          if (params['title'] is String && (params['title'] as String).trim().isNotEmpty) {
+            t['title'] = (params['title'] as String).trim();
+          }
+          if (params['providerId'] is String && (params['providerId'] as String).trim().isNotEmpty) {
+            t['providerId'] = (params['providerId'] as String).trim();
+          }
+          if (params['model'] is String) {
+            t['model'] = (params['model'] as String).trim();
+          }
+          if (params['permissionMode'] is String && (params['permissionMode'] as String).trim().isNotEmpty) {
+            t['permissionMode'] = (params['permissionMode'] as String).trim();
+          }
+          t['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+          return <String, dynamic>{'thread': _cloneAgentThread(t)};
+        }
+        return <String, dynamic>{'thread': <String, dynamic>{'id': updTid, 'messages': <dynamic>[]}};
+      case 'agent.deleteThread':
+        final String delTid = (params['threadId'] as String?) ?? '';
+        _previewAgentThreads.removeWhere((Map<String, dynamic> t) => t['id'] == delTid);
+        return <String, dynamic>{'threadId': delTid, 'deleted': true};
+      case 'agent.send':
+        final String prompt = ((params['prompt'] as String?) ?? '').trim();
+        String sendTid = ((params['threadId'] as String?) ?? '').trim();
+        Map<String, dynamic>? targetTh;
+        if (sendTid.isNotEmpty) {
+          final int idx = _previewAgentThreads.indexWhere((Map<String, dynamic> t) => t['id'] == sendTid);
+          if (idx >= 0) targetTh = _previewAgentThreads[idx];
+        }
+        final String reqPid = ((params['providerId'] as String?) ?? '').trim();
+        if (targetTh == null) {
+          sendTid = 'thread-${++_previewAgentSeq}';
+          targetTh = <String, dynamic>{
+            'id': sendTid,
+            'title': prompt.length > 48 ? '${prompt.substring(0, 47)}…' : prompt,
+            'providerId': reqPid.isNotEmpty ? reqPid : (_previewAgentProviders.isNotEmpty ? _previewAgentProviders.first['id'] : 'claude'),
+            'model': (params['model'] as String?) ?? '',
+            'permissionMode': (params['permissionMode'] as String?) ?? 'default',
+            'messages': <Map<String, dynamic>>[],
+            'running': false,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+          };
+          _previewAgentThreads.insert(0, targetTh);
+        }
+        if (reqPid.isNotEmpty) targetTh['providerId'] = reqPid;
+        if ((params['model'] as String?)?.isNotEmpty == true) targetTh['model'] = params['model'];
+        final List<dynamic> msgs = targetTh['messages'] as List<dynamic>;
+        if (msgs.isEmpty && (targetTh['title'] == 'New chat' || (targetTh['title'] as String).isEmpty)) {
+          targetTh['title'] = prompt.length > 48 ? '${prompt.substring(0, 47)}…' : prompt;
+        }
+        final Map<String, dynamic> prov = _previewAgentProviders.firstWhere(
+          (Map<String, dynamic> p) => p['id'] == targetTh!['providerId'],
+          orElse: () => <String, dynamic>{'id': targetTh!['providerId'], 'name': 'Claude Code'},
+        );
+        final String nowIso = DateTime.now().toUtc().toIso8601String();
+        msgs.add(<String, dynamic>{
+          'id': 'msg-${++_previewAgentSeq}',
+          'role': 'user',
+          'content': prompt,
+          'attachments': (params['attachments'] as List<dynamic>?) ?? <dynamic>[],
+          'status': 'completed',
+          'createdAt': nowIso,
+        });
+        msgs.add(<String, dynamic>{
+          'id': 'msg-${++_previewAgentSeq}',
+          'role': 'assistant',
+          'content': 'Reviewed your workspace request: **$prompt**.\n\n'
+              'Key file inspected: `engine/session/session.go`\n\n'
+              '```go\nfunc (s *Session) AgentManager() *agents.Manager\n```',
+          'thinking': 'Checked workspace files and verified Mach command architecture.',
+          'toolCalls': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'tc-1',
+              'name': 'Read',
+              'inputSummary': 'engine/session/session.go',
+              'filePath': 'engine/session/session.go',
+              'status': 'completed',
+            },
+          ],
+          'status': 'completed',
+          'providerId': prov['id'],
+          'providerName': prov['name'],
+          'model': targetTh['model'] ?? prov['defaultModel'] ?? 'sonnet',
+          'durationMs': 420,
+          'inputTokens': 240,
+          'outputTokens': 88,
+          'createdAt': nowIso,
+        });
+        targetTh['updatedAt'] = nowIso;
+        targetTh['running'] = false;
+        return <String, dynamic>{
+          'thread': _cloneAgentThread(targetTh),
+          'running': false,
+          'runId': 'run-${++_previewAgentSeq}',
+        };
+      case 'agent.poll':
+        final String pollTid = (params['threadId'] as String?) ?? '';
+        final Map<String, dynamic> pollTh = _previewAgentThreads.firstWhere(
+          (Map<String, dynamic> t) => t['id'] == pollTid,
+          orElse: () => <String, dynamic>{'id': pollTid, 'title': 'New chat', 'providerId': 'claude', 'messages': <dynamic>[], 'running': false},
+        );
+        return <String, dynamic>{
+          'thread': _cloneAgentThread(pollTh),
+          'running': pollTh['running'] == true,
+        };
+      case 'agent.stop':
+        final String stopTid = (params['threadId'] as String?) ?? '';
+        final int stopIdx = _previewAgentThreads.indexWhere((Map<String, dynamic> t) => t['id'] == stopTid);
+        if (stopIdx >= 0) {
+          _previewAgentThreads[stopIdx]['running'] = false;
+          return <String, dynamic>{
+            'threadId': stopTid,
+            'stopped': true,
+            'thread': _cloneAgentThread(_previewAgentThreads[stopIdx]),
+          };
+        }
+        return <String, dynamic>{'threadId': stopTid, 'stopped': true};
       case 'ai.mcpConfig':
         final String client = (params['client'] as String?) ?? 'claude-desktop';
         final String readRoot = (params['readRoot'] as String?) ?? '/path/to/workspace';
@@ -2647,7 +2984,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'truncated': false,
         };
       case 'session.checkUpdate':
-        final String cur = (params['currentVersion'] as String?) ?? '1.5.1';
+        final String cur = (params['currentVersion'] as String?) ?? '1.6.0';
         return <String, dynamic>{
           'enabled': _previewCheckForUpdates,
           'checked': false,
@@ -5076,5 +5413,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         'flutterPath': _previewFlutterPath,
       },
     };
+  }
+
+  Map<String, dynamic> _cloneAgentThread(Map<String, dynamic> src) {
+    return jsonDecode(jsonEncode(src)) as Map<String, dynamic>;
   }
 }

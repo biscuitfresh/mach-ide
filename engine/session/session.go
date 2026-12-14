@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"mach.dev/engine/agents"
 	"mach.dev/engine/dap"
 	"mach.dev/engine/doc"
 	"mach.dev/engine/editorview"
@@ -159,6 +160,7 @@ type Session struct {
 	watchConflicts    map[doc.DocID]string
 	watchDiskHashes   map[doc.DocID][32]byte
 	streamRunner      *runengine.StreamRunner
+	agentMgr          *agents.Manager
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -167,6 +169,22 @@ func New(fsys vfs.FS) *Session {
 		fsys = vfs.NewMemFS()
 	}
 	prefs := DefaultPreferences()
+	_, isOSFS := fsys.(*vfs.OSFS)
+	var agentOpts agents.ManagerOptions
+	if isOSFS {
+		agentOpts = agents.ManagerOptions{PersistEnabled: true}
+	} else {
+		agentOpts = agents.ManagerOptions{
+			PersistEnabled: false,
+			LookPath: func(string) (string, string, bool) {
+				return "", "missing", false
+			},
+			ProbeVersion: func(context.Context, string) (string, bool, string) {
+				return "", false, ""
+			},
+		}
+	}
+
 	s := &Session{
 		fsys:           fsys,
 		registry:       NewDefaultRegistry(),
@@ -195,6 +213,7 @@ func New(fsys vfs.FS) *Session {
 		watchConflicts:  make(map[doc.DocID]string),
 		watchDiskHashes: make(map[doc.DocID][32]byte),
 		streamRunner:    runengine.NewStreamRunner(),
+		agentMgr:        agents.NewManager(agentOpts),
 		gitGutter:      make(map[string]map[int]editorview.GitGutterMark),
 		gitHunks:       make(map[string][]vcs.DiffHunk),
 		navIndex:       -1,
@@ -211,6 +230,9 @@ func (s *Session) JobPool() *protocol.JobPool { return s.jobPool }
 // DAPClient returns the session's supervised Debug Adapter Protocol client.
 func (s *Session) DAPClient() *dap.Client { return s.dapClient }
 
+// AgentManager returns the session's AI coding agent manager.
+func (s *Session) AgentManager() *agents.Manager { return s.agentMgr }
+
 // Close cancels in-flight background jobs, stops LSP/DAP/Flutter supervisors, and releases CST handles.
 // resetStateForWorkspaceSwitch tears down per-workspace buffers, diagnostics,
 // syntax trees, symbol index, git gutters, and LSP supervisors when switching
@@ -219,6 +241,9 @@ func (s *Session) resetStateForWorkspaceSwitch() {
 	s.stopWorkspaceWatcher()
 	if s.streamRunner != nil {
 		s.streamRunner.StopAll()
+	}
+	if s.agentMgr != nil {
+		s.agentMgr.StopAll()
 	}
 	s.fallbackDiags.clearAll()
 
@@ -283,6 +308,9 @@ func (s *Session) Close() {
 	s.stopWorkspaceWatcher()
 	if s.streamRunner != nil {
 		s.streamRunner.StopAll()
+	}
+	if s.agentMgr != nil {
+		s.agentMgr.StopAll()
 	}
 	s.fallbackDiags.close()
 	s.viewCache.Close()
@@ -514,6 +542,9 @@ func NewDefaultRegistry() *CommandRegistry {
 			s.loadRunConfigsFromDisk(ws.RootDir, configs)
 			s.loadBookmarksAndRecentFiles(ws.RootDir)
 			s.recordRecentProject(ws)
+			if s.agentMgr != nil {
+				s.agentMgr.SetWorkspace(ws.RootDir)
+			}
 			s.startWorkspaceWatcher(ws.RootDir)
 			polyGraph := s.rebuildPolyglotGraph()
 
@@ -1529,6 +1560,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerTier1GitAndNavCommands(reg)
 	registerTier2CanvasIntelCommands(reg)
 	registerTier3WorkspaceToolsCommands(reg)
+	registerAgentCommands(reg)
 
 	return reg
 }
