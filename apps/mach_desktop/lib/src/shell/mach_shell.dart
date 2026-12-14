@@ -16,6 +16,7 @@ import '../editor/signature_help_popup.dart';
 import '../i18n/mach_l10n.dart';
 import '../rpc/daemon_client.dart';
 import '../theme/mach_tokens.dart';
+import 'agent_workspace_pane.dart';
 import 'debug_panel.dart';
 import 'dock_splitter.dart';
 import 'find_in_files_dialog.dart';
@@ -94,6 +95,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   KeymapProfileDto? _keymapProfile;
   List<JobInfoDto> _jobs = const <JobInfoDto>[];
   String _bottomTab = 'run'; // 'run' | 'problems' | 'debug' | 'polyglot' | 'git' | 'terminal' | 'profiler' | 'tools'
+  bool _agentViewOpen = false;
+  bool _agentViewMounted = false;
+  bool _agentRunning = false;
+  final GlobalKey<MachAgentWorkspacePaneState> _agentWorkspaceKey =
+      GlobalKey<MachAgentWorkspacePaneState>();
+  Map<String, dynamic>? _pendingAgentAttachment;
+  String? _pendingAgentPrompt;
   String _problemsSummary = 'Problems: 0 errors, 0 warnings across open buffers';
   String _debugSummary = 'Debugger: idle (click Go, Flutter, or Java to launch adapter)';
   bool _debugAttached = false;
@@ -4510,6 +4518,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
           value: 'localHistory',
           child: Text('Show Local History…', style: TextStyle(color: tokens.textPrimary, fontSize: 12)),
         ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          value: 'askAgent',
+          child: Text('Ask AI Agent about This File… (Alt+2)', style: TextStyle(color: tokens.accent, fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
       ],
     );
     if (!mounted || action == null) return;
@@ -4536,6 +4549,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         await _openGoToLineDialog();
       case 'localHistory':
         await _openLocalHistoryDialog();
+      case 'askAgent':
+        _openAgentWithActiveFile();
     }
   }
 
@@ -4802,6 +4817,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       case 'window.toggleProjectDock':
         await _updateLayout(_layout.copyWith(showProject: !_layout.showProject));
         return;
+      case 'window.toggleAgentView':
+        _setAgentViewOpen(!_agentViewOpen);
+        return;
       case 'window.toggleRunDock':
         await _updateLayout(_layout.copyWith(showBottom: !_layout.showBottom));
         return;
@@ -5051,6 +5069,10 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             _openWorkspaceFolderDialog,
         const SingleActivator(LogicalKeyboardKey.digit1, alt: true): () =>
             _invokeCommand('window.toggleProjectDock'),
+        const SingleActivator(LogicalKeyboardKey.digit2, alt: true): () =>
+            _invokeCommand('window.toggleAgentView'),
+        const SingleActivator(LogicalKeyboardKey.keyG, control: true, shift: true): () =>
+            _invokeCommand('window.toggleAgentView'),
         const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
             _invokeCommand('window.toggleRunDock'),
         const SingleActivator(LogicalKeyboardKey.digit6, alt: true): () =>
@@ -5232,51 +5254,54 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                               border: Border.all(color: tokens.borderSubtle),
                                             ),
                                             clipBehavior: Clip.antiAlias,
-                                            child: Column(
-                                              children: <Widget>[
-                                                if (_openTabs.isNotEmpty) _buildEditorTabs(tokens),
-                                                if (_openTabs.isNotEmpty && _showFindBar)
-                                                  FindReplaceBar(
-                                                    findController: _findController,
-                                                    replaceController: _replaceController,
-                                                    findFocusNode: _findFocusNode,
-                                                    showReplace: _showReplaceRow,
-                                                    caseSensitive: _findCaseSensitive,
-                                                    wholeWord: _findWholeWord,
-                                                    useRegex: _findRegex,
-                                                    matchCount: _findMatches.length,
-                                                    activeMatchIndex: _activeFindMatchIndex,
-                                                    errorText: _findError,
-                                                    onQueryChanged: (_) => _runFindInDoc(),
-                                                    onToggleReplace: () => setState(() => _showReplaceRow = !_showReplaceRow),
-                                                    onToggleCase: () {
-                                                      setState(() => _findCaseSensitive = !_findCaseSensitive);
-                                                      _runFindInDoc();
-                                                    },
-                                                    onToggleWholeWord: () {
-                                                      setState(() => _findWholeWord = !_findWholeWord);
-                                                      _runFindInDoc();
-                                                    },
-                                                    onToggleRegex: () {
-                                                      setState(() => _findRegex = !_findRegex);
-                                                      _runFindInDoc();
-                                                    },
-                                                    onNextMatch: () => _jumpToFindMatch(_activeFindMatchIndex + 1),
-                                                    onPrevMatch: () => _jumpToFindMatch(_activeFindMatchIndex - 1),
-                                                    onReplaceOne: () => _replaceInDoc(replaceAll: false),
-                                                    onReplaceAll: () => _replaceInDoc(replaceAll: true),
-                                                    onClose: _closeFindBar,
+                                            child: _buildCenterIsland(
+                                              tokens,
+                                              Column(
+                                                children: <Widget>[
+                                                  if (_openTabs.isNotEmpty) _buildEditorTabs(tokens),
+                                                  if (_openTabs.isNotEmpty && _showFindBar)
+                                                    FindReplaceBar(
+                                                      findController: _findController,
+                                                      replaceController: _replaceController,
+                                                      findFocusNode: _findFocusNode,
+                                                      showReplace: _showReplaceRow,
+                                                      caseSensitive: _findCaseSensitive,
+                                                      wholeWord: _findWholeWord,
+                                                      useRegex: _findRegex,
+                                                      matchCount: _findMatches.length,
+                                                      activeMatchIndex: _activeFindMatchIndex,
+                                                      errorText: _findError,
+                                                      onQueryChanged: (_) => _runFindInDoc(),
+                                                      onToggleReplace: () => setState(() => _showReplaceRow = !_showReplaceRow),
+                                                      onToggleCase: () {
+                                                        setState(() => _findCaseSensitive = !_findCaseSensitive);
+                                                        _runFindInDoc();
+                                                      },
+                                                      onToggleWholeWord: () {
+                                                        setState(() => _findWholeWord = !_findWholeWord);
+                                                        _runFindInDoc();
+                                                      },
+                                                      onToggleRegex: () {
+                                                        setState(() => _findRegex = !_findRegex);
+                                                        _runFindInDoc();
+                                                      },
+                                                      onNextMatch: () => _jumpToFindMatch(_activeFindMatchIndex + 1),
+                                                      onPrevMatch: () => _jumpToFindMatch(_activeFindMatchIndex - 1),
+                                                      onReplaceOne: () => _replaceInDoc(replaceAll: false),
+                                                      onReplaceAll: () => _replaceInDoc(replaceAll: true),
+                                                      onClose: _closeFindBar,
+                                                    ),
+                                                  if (_buildDiskConflictBanner(tokens) case final Widget conflictBanner)
+                                                    conflictBanner,
+                                                  Expanded(
+                                                    child: _buildEditorArea(tokens),
                                                   ),
-                                                if (_buildDiskConflictBanner(tokens) case final Widget conflictBanner)
-                                                  conflictBanner,
-                                                Expanded(
-                                                  child: _buildEditorArea(tokens),
-                                                ),
-                                                ValueListenableBuilder<EditorDisplaySnapshotDto>(
-                                                  valueListenable: _snapshotNotifier,
-                                                  builder: (_, _, _) => _buildBreadcrumbBar(tokens),
-                                                ),
-                                              ],
+                                                  ValueListenableBuilder<EditorDisplaySnapshotDto>(
+                                                    valueListenable: _snapshotNotifier,
+                                                    builder: (_, _, _) => _buildBreadcrumbBar(tokens),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -5789,6 +5814,200 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
   }
 
+  void _setAgentViewOpen(bool open) {
+    setState(() {
+      _agentViewOpen = open;
+      if (open) _agentViewMounted = true;
+      _statusMessage = open ? 'Agent Workspace (Alt+2 to return to Code)' : 'Code Editor';
+    });
+  }
+
+  void _openAgentWithActiveFile() {
+    final String path = _activeSnapshot.path;
+    final Map<String, dynamic>? att = path.isNotEmpty
+        ? <String, dynamic>{
+            'path': path,
+            if (_activeSnapshot.activeLine > 0) 'startLine': _activeSnapshot.activeLine,
+          }
+        : null;
+    if (_agentViewMounted && _agentWorkspaceKey.currentState != null) {
+      setState(() => _agentViewOpen = true);
+      if (att != null) {
+        _agentWorkspaceKey.currentState!.attachContextAndFocus(att);
+      }
+      return;
+    }
+    setState(() {
+      _pendingAgentAttachment = att;
+      _pendingAgentPrompt = null;
+      _agentViewMounted = true;
+      _agentViewOpen = true;
+    });
+  }
+
+  Future<void> _openFileFromAgent(String path, {int? line}) async {
+    final String clean = path.trim();
+    if (clean.isEmpty) return;
+    setState(() => _agentViewOpen = false);
+    await _openWorkspaceFile(clean);
+    if (line != null && line > 0 && mounted) {
+      await _jumpToProblem(<String, dynamic>{
+        'path': clean,
+        'line': line,
+        'col': 1,
+      });
+    }
+  }
+
+  List<String> _workspaceRelativeFiles() {
+    final List<String> files = <String>[];
+    for (final Map<String, dynamic> entry in _treeEntries) {
+      if (entry['isDir'] == true) continue;
+      final String rel = (entry['relPath'] as String?) ?? (entry['path'] as String?) ?? '';
+      if (rel.isNotEmpty) files.add(rel);
+    }
+    return files;
+  }
+
+  Widget _buildCenterIsland(MachTokens tokens, Widget codeIsland) {
+    if (!_agentViewMounted) {
+      return codeIsland;
+    }
+    return IndexedStack(
+      index: _agentViewOpen ? 1 : 0,
+      children: <Widget>[
+        ExcludeFocus(
+          excluding: _agentViewOpen,
+          child: codeIsland,
+        ),
+        ExcludeFocus(
+          excluding: !_agentViewOpen,
+          child: MachAgentWorkspacePane(
+            key: _agentWorkspaceKey,
+            client: widget.client,
+            workspaceDir: _currentWorkspaceDir,
+            activeFilePath: _activeSnapshot.path,
+            workspaceFiles: _workspaceRelativeFiles(),
+            uiFontSize: _uiFontSize,
+            initialAttachment: _pendingAgentAttachment,
+            initialPrompt: _pendingAgentPrompt,
+            onSwitchToCode: () => _setAgentViewOpen(false),
+            onOpenFileInCode: _openFileFromAgent,
+            onRunningChanged: (bool running) {
+              if (mounted && _agentRunning != running) {
+                setState(() => _agentRunning = running);
+              }
+            },
+            onTurnCompleted: () {
+              unawaited(_pollWorkspaceChanges());
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCodeAgentModeSwitcher(
+    MachTokens tokens,
+    double barFont,
+    BorderRadius radius, {
+    required bool compact,
+  }) {
+    Widget segment({
+      required Key key,
+      required bool active,
+      required IconData icon,
+      required String label,
+      required String tooltip,
+      required VoidCallback onTap,
+      bool showLiveDot = false,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(tokens.cornerRadius * 0.55),
+          child: Container(
+            height: 26,
+            padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 9),
+            decoration: BoxDecoration(
+              color: active ? tokens.selectionBg : tokens.panelBg,
+              borderRadius: BorderRadius.circular(tokens.cornerRadius * 0.55),
+              border: active ? Border.all(color: tokens.accent) : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: active ? tokens.accent : tokens.textSecondary,
+                ),
+                if (!compact) ...<Widget>[
+                  const SizedBox(width: 5),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: active ? tokens.textPrimary : tokens.textSecondary,
+                      fontSize: (barFont - 0.5).clamp(11.0, 15.0),
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+                if (showLiveDot) ...<Widget>[
+                  const SizedBox(width: 5),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: tokens.runGreen,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const Key('mach_code_agent_mode_switcher'),
+      height: 32,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: tokens.panelBg,
+        borderRadius: radius,
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          segment(
+            key: const Key('mach_mode_code_btn'),
+            active: !_agentViewOpen,
+            icon: Icons.code,
+            label: 'Code',
+            tooltip: 'Code Viewer (Alt+2)',
+            onTap: () => _setAgentViewOpen(false),
+          ),
+          const SizedBox(width: 2),
+          segment(
+            key: const Key('mach_mode_agent_btn'),
+            active: _agentViewOpen,
+            icon: Icons.auto_awesome,
+            label: 'Agent',
+            tooltip: 'AI Agent Workspace (Alt+2)',
+            showLiveDot: _agentRunning,
+            onTap: () => _setAgentViewOpen(true),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildEditorArea(MachTokens tokens) {
     if (_openTabs.isEmpty) {
       return _buildEmptyEditorCanvas(tokens);
@@ -6116,8 +6335,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
               final width = constraints.maxWidth;
               final compact = width < 750;
               final searchWidth = switch (width) {
-                >= 950 => (width - 774).clamp(176.0, 360.0),
-                >= 810 => 120.0,
+                >= 1060 => (width - 920).clamp(140.0, 320.0),
+                >= 860 => 110.0,
                 _ => 32.0,
               };
               final sync = [
@@ -6213,7 +6432,11 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: _buildCodeAgentModeSwitcher(tokens, barFont, radius, compact: width < 820),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
                     child: Tooltip(
                       message: 'Search Everywhere (Ctrl+Shift+A)',
                       child: Ink(
@@ -6510,6 +6733,13 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             icon: Icons.folder_outlined,
             active: _layout.showProject,
             onPressed: () => _invokeCommand('window.toggleProjectDock'),
+          ),
+          stripeButton(
+            tooltip: 'AI Agent Plane (Alt+2)',
+            icon: Icons.auto_awesome,
+            active: _agentViewOpen,
+            showAlertDot: _agentRunning && !_agentViewOpen,
+            onPressed: () => _invokeCommand('window.toggleAgentView'),
           ),
           stripeButton(
             tooltip: 'Git Version Control',
@@ -7169,6 +7399,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                             }
                                           });
                                         } else {
+                                          if (_agentViewOpen) {
+                                            setState(() => _agentViewOpen = false);
+                                          }
                                           _openWorkspaceFile(fullPath);
                                         }
                                       },

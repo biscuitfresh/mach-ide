@@ -63,6 +63,7 @@ var packageLayers = map[string]int{
 	"mach.dev/engine/refactor":   4,
 	"mach.dev/engine/runengine":  4,
 	"mach.dev/engine/plugins":    4,
+	"mach.dev/engine/agents":     4,
 
 	// L5: Engine Facade & Canonical Catalog
 	"mach.dev/engine/catalog": 5,
