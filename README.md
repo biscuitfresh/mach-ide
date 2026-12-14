@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="assets/logo.png" alt="" width="52" align="middle" />
-  Mach IDE v1.6.0
+  Mach IDE v1.6.1
 </h1>
 
 <p align="center">
@@ -32,8 +32,10 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.6.0
+## Highlights in v1.6.1
 
+- **Agent cancellation** now saves the stopped state before closing a workspace. A process that exits later can no longer overwrite chat history or recreate a removed workspace directory.
+- **Editor scrolling** reuses line measurements and gutter digits on large files. Updating syntax highlights now refreshes the affected lines even when their text stays the same.
 - **Agent workspace** opens in the editor area with **Alt+2**. Attach the current file, send a prompt, and switch back to code while the reply streams. Reopen previous chats from the project's history.
 - **Local agent discovery** finds Claude Code, Codex, Gemini CLI, Antigravity (`agy`), Grok, GitHub Copilot CLI, OpenCode, and Aider. Open **Agent → Agents** to rescan or add a custom CLI.
 - **Antigravity support** shows tool calls and resumes the same conversation on follow-up prompts. Leave the model set to **Default model** to use your CLI settings.
@@ -80,8 +82,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.6.0
-sudo apt install ./dist/mach-ide_1.6.0_amd64.deb
+./scripts/build-deb.sh 1.6.1
+sudo apt install ./dist/mach-ide_1.6.1_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci

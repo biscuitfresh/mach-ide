@@ -654,7 +654,11 @@ func runCI() error {
 			if err := runCmd(flutterDir, nil, flutterBin, "analyze"); err != nil {
 				return err
 			}
-			if err := runCmd(flutterDir, nil, flutterBin, "test"); err != nil {
+			// Keep the frame budget isolated from parallel widget test processes.
+			if err := runCmd(flutterDir, nil, flutterBin, "test", "--exclude-tags", "performance"); err != nil {
+				return err
+			}
+			if err := runCmd(flutterDir, nil, flutterBin, "test", "test/editor_m3_test.dart", "--tags", "performance", "--reporter", "expanded"); err != nil {
 				return err
 			}
 		}
