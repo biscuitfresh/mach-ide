@@ -1,11 +1,69 @@
 package text_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"mach.dev/engine/text"
 )
+
+func TestLineCoordinatesAcrossLeaves(t *testing.T) {
+	// Exercise short lines and a line spanning multiple leaves and internal nodes.
+	src := strings.Repeat("a\r\n🚀\n", 1200) + strings.Repeat("界", 15000) + "\n\nend\n"
+	r := text.MustRope(src)
+	want := text.LineCol{}
+	for offset := 0; offset <= len(src); offset++ {
+		got, err := r.ByteToLineCol(offset)
+		if offset < len(src) && !utf8.RuneStart(src[offset]) {
+			if !errors.Is(err, text.ErrUnaligned) {
+				t.Fatalf("offset %d: expected ErrUnaligned, got %v", offset, err)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Fatalf("offset %d: got %+v, %v, want %+v", offset, got, err, want)
+		}
+		if back, err := r.LineColToByte(want); err != nil || back != offset {
+			t.Fatalf("%+v: got offset %d, %v, want %d", want, back, err, offset)
+		}
+		if offset == len(src) {
+			break
+		}
+		if src[offset] == '\n' {
+			want.Line++
+			want.Col = 0
+		} else {
+			_, width := utf8.DecodeRuneInString(src[offset:])
+			want.Col += width
+		}
+	}
+}
+
+func BenchmarkLineColToByte(b *testing.B) {
+	const block = "func helper() int {\n\treturn 1\n}\n\n"
+	r := text.MustRope(strings.Repeat(block, 3000))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		if _, err := r.LineColToByte(text.LineCol{Line: i % 12000}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkByteToLineCol(b *testing.B) {
+	const block = "func helper() int {\n\treturn 1\n}\n\n"
+	r := text.MustRope(strings.Repeat(block, 3000))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		// Map successive closing braces, as the editor does for fold ranges.
+		off := (i%3000+1)*len(block) - 2
+		if _, err := r.ByteToLineCol(off); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func TestRopeInsertDeleteAndCoordinates(t *testing.T) {
 	base := strings.Repeat("package main\nfunc hello() { /* 🚀 */ }\n", 300)

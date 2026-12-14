@@ -70,9 +70,9 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	s := session.New(vfs.NewMemFS())
 	defer s.Close()
 
-	// 1. Newer release available (1.8.0 -> 1.9.0).
+	// 1. Newer release available (1.8.1 -> 1.9.0).
 	req1, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.8.0",
+		"currentVersion": "1.8.1",
 		"endpointUrl":    srv.URL,
 	})
 	raw1, err := s.Dispatch("session.checkUpdate", req1)
@@ -81,7 +81,7 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	}
 	m1 := raw1.(map[string]any)
 	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.9.0" {
-		t.Fatalf("expected updateAvailable=true for 1.8.0->1.9.0, got %+v", m1)
+		t.Fatalf("expected updateAvailable=true for 1.8.1->1.9.0, got %+v", m1)
 	}
 
 	// 2. Already up to date (1.9.0 vs 1.9.0).
@@ -94,7 +94,7 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 		t.Fatal(err)
 	}
 	if raw2.(map[string]any)["updateAvailable"] != false {
-		t.Fatalf("expected updateAvailable=false when already on 1.8.0, got %+v", raw2)
+		t.Fatalf("expected updateAvailable=false when already on 1.9.0, got %+v", raw2)
 	}
 
 	// 3. Disabling checkForUpdates preference skips network entirely.

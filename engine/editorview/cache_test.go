@@ -187,3 +187,18 @@ func TestCacheStaleGutterWhileTypingAndAsyncRefresh(t *testing.T) {
 
 func BenchmarkDisplaySnapshotUncached(b *testing.B) { benchSnapshots(b, nil) }
 func BenchmarkDisplaySnapshotCached(b *testing.B)   { benchSnapshots(b, NewCache()) }
+
+func BenchmarkDiscoverFoldRanges(b *testing.B) {
+	src := mixedGoSource(2000)
+	rp := text.MustRope(src)
+	tree, err := syntax.Parse(doc.LangGo, []byte(src))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(DiscoverFoldRanges(rp, tree, 0, rp.LineCount())) == 0 {
+			b.Fatal("expected fold ranges")
+		}
+	}
+}

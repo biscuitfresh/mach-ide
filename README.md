@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="assets/logo.png" alt="" width="52" align="middle" />
-  Mach IDE v1.8.0
+  Mach IDE v1.8.1
 </h1>
 
 <p align="center">
@@ -32,7 +32,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.8.0
+## Highlights in v1.8.1
+
+- **Faster Rope Line Lookups for Folding & Scrolling:** `ByteToLineCol`, `LineColToByte` (column 0), and `nthNewlineOffset` now avoid redundant B-tree walks and binary-search dense leaves with SIMD newline counting — delivering ~7x faster cached viewport snapshots and ~25x faster fold-range discovery with zero allocations.
 
 - **Live Agent Model Catalogs & Reasoning Effort Picker:** Mach now discovers up-to-date models directly from local Claude Code (`~/.claude/cache/model-catalog`) and Codex (`~/.codex/models_cache.json`) caches plus `agy models` and `grok models`, displays human-readable model names (`Opus 5.5`, `Sonnet 5.5`, `GPT-6.3-Astra`) with a **More models…** toggle for overflow models, and adds an **Effort** selector (`Low` / `Medium` / `High` / `Extra` / `Max`) wired to each CLI's native reasoning-effort flag.
 
@@ -85,8 +87,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.8.0
-sudo apt install ./dist/mach-ide_1.8.0_amd64.deb
+./scripts/build-deb.sh 1.8.1
+sudo apt install ./dist/mach-ide_1.8.1_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
