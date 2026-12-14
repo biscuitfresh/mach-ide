@@ -11,15 +11,15 @@ void main() {
       final FallbackPreviewEngineClient client = FallbackPreviewEngineClient(
         previewUpdateInfo: <String, dynamic>{
           'updateAvailable': true,
-          'latestVersion': '1.9.0',
-          'tagName': 'v1.9.0',
-          'releaseName': 'Mach IDE v1.9.0',
+          'latestVersion': '1.10.0',
+          'tagName': 'v1.10.0',
+          'releaseName': 'Mach IDE v1.10.0',
           'releaseNotes': '- Click-to-update installer\n- SHA-256 checksum verification',
-          'releaseUrl': 'https://github.com/biscuitfresh/mach-ide/releases/tag/v1.9.0',
-          'assetName': 'mach-ide_1.9.0_amd64.deb',
-          'assetUrl': 'https://github.com/biscuitfresh/mach-ide/releases/download/v1.9.0/mach-ide_1.9.0_amd64.deb',
+          'releaseUrl': 'https://github.com/biscuitfresh/mach-ide/releases/tag/v1.10.0',
+          'assetName': 'mach-ide_1.10.0_amd64.deb',
+          'assetUrl': 'https://github.com/biscuitfresh/mach-ide/releases/download/v1.10.0/mach-ide_1.10.0_amd64.deb',
           'assetSize': 42000000,
-          'checksumsUrl': 'https://github.com/biscuitfresh/mach-ide/releases/download/v1.9.0/SHA256SUMS.txt',
+          'checksumsUrl': 'https://github.com/biscuitfresh/mach-ide/releases/download/v1.10.0/SHA256SUMS.txt',
           'canAutoInstall': true,
           'installStrategy': 'deb-pkexec',
         },
@@ -28,16 +28,16 @@ void main() {
       await tester.pumpWidget(MachApp(client: client));
       await tester.pumpAndSettle();
 
-      // 1. Status bar shows Update v1.9.0 pill.
+      // 1. Status bar shows Update v1.10.0 pill.
       final Finder pill = find.byKey(const Key('mach_update_available_pill'));
       expect(pill, findsOneWidget);
-      expect(find.text('Update v1.9.0'), findsOneWidget);
+      expect(find.text('Update v1.10.0'), findsOneWidget);
 
       // 2. Clicking the pill opens MachUpdateDialog (does NOT auto-install before approval).
       await tester.tap(pill);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('mach_update_dialog')), findsOneWidget);
-      expect(find.textContaining('mach-ide_1.9.0_amd64.deb'), findsOneWidget);
+      expect(find.textContaining('mach-ide_1.10.0_amd64.deb'), findsOneWidget);
       expect(find.text('SHA-256 verified'), findsOneWidget);
       expect(client.dispatchedCommands, isNot(contains('session.installUpdate')));
 

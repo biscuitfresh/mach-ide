@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="assets/logo.png" alt="" width="52" align="middle" />
-  Mach IDE v1.8.1
+  Mach IDE v1.9.0
 </h1>
 
 <p align="center">
@@ -32,7 +32,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.8.1
+## Highlights in v1.9.0
+
+- **Antigravity Interactive Permissions (`agy acp`) & Run Output Auto-Follow:** In **Default** and **Auto-edit** modes, Mach uses `agy acp` to surface live tool permission requests directly in Agent chat (**Allow once** / **Deny**), exposes `agent.respondPermission` for headless clients, and improves Run Output log auto-following when scrolling.
 
 - **Faster Rope Line Lookups for Folding & Scrolling:** `ByteToLineCol`, `LineColToByte` (column 0), and `nthNewlineOffset` now avoid redundant B-tree walks and binary-search dense leaves with SIMD newline counting — delivering ~7x faster cached viewport snapshots and ~25x faster fold-range discovery with zero allocations.
 
@@ -43,7 +45,7 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 - **Editor scrolling** reuses line measurements and gutter digits on large files. Updating syntax highlights now refreshes the affected lines even when their text stays the same.
 - **Agent workspace** opens in the editor area with **Alt+2**. Attach the current file, send a prompt, and switch back to code while the reply streams. Reopen previous chats from the project's history.
 - **Local agent discovery** finds Claude Code, Codex, Gemini CLI, Antigravity (`agy`), Grok, GitHub Copilot CLI, OpenCode, and Aider. Open **Agent → Agents** to rescan or add a custom CLI.
-- **Antigravity support** shows tool calls and resumes the same conversation on follow-up prompts. Leave the model set to **Default model** to use your CLI settings.
+- **Antigravity support** shows tool calls and resumes the same conversation on follow-up prompts. In **Default** and **Auto-edit**, Mach uses `agy acp` to show permission requests in chat. Review the action and choose **Allow once** or **Deny**. **Stop reply** cancels the turn. Leave the model set to **Default model** to use your CLI settings. Headless clients can opt in with `interactivePermissions: true` in `agent.send`, read `permission` from `agent.poll`, and dispatch `agent.respondPermission` with the thread, run and request IDs and an `allow-once` or `deny` decision.
 
 ## Previous highlights
 
@@ -87,8 +89,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.8.1
-sudo apt install ./dist/mach-ide_1.8.1_amd64.deb
+./scripts/build-deb.sh 1.9.0
+sudo apt install ./dist/mach-ide_1.9.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
