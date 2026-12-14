@@ -161,6 +161,7 @@ type Session struct {
 	watchDiskHashes   map[doc.DocID][32]byte
 	streamRunner      *runengine.StreamRunner
 	agentMgr          *agents.Manager
+	updateMgr         *updateInstaller
 }
 
 // New creates a Session over fsys with all built-in Engine commands registered.
@@ -214,6 +215,7 @@ func New(fsys vfs.FS) *Session {
 		watchDiskHashes: make(map[doc.DocID][32]byte),
 		streamRunner:    runengine.NewStreamRunner(),
 		agentMgr:        agents.NewManager(agentOpts),
+		updateMgr:       newUpdateInstaller(),
 		gitGutter:      make(map[string]map[int]editorview.GitGutterMark),
 		gitHunks:       make(map[string][]vcs.DiffHunk),
 		navIndex:       -1,
@@ -311,6 +313,9 @@ func (s *Session) Close() {
 	}
 	if s.agentMgr != nil {
 		s.agentMgr.StopAll()
+	}
+	if s.updateMgr != nil {
+		s.updateMgr.Close()
 	}
 	s.fallbackDiags.close()
 	s.viewCache.Close()
@@ -1560,6 +1565,7 @@ func NewDefaultRegistry() *CommandRegistry {
 	registerTier1GitAndNavCommands(reg)
 	registerTier2CanvasIntelCommands(reg)
 	registerTier3WorkspaceToolsCommands(reg)
+	registerUpdateInstallCommands(reg)
 	registerAgentCommands(reg)
 
 	return reg

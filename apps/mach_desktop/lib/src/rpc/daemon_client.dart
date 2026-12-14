@@ -902,12 +902,19 @@ class FallbackPreviewEngineClient implements MachEngineClient {
   FallbackPreviewEngineClient({
     this.enableStreamingRun = false,
     this.enableLiveFileWatch = false,
+    this.previewUpdateInfo,
   }) {
     _buffer = _defaultSource;
   }
 
   final bool enableStreamingRun;
   final bool enableLiveFileWatch;
+  final Map<String, dynamic>? previewUpdateInfo;
+  Map<String, dynamic> _previewUpdateStatus = const <String, dynamic>{
+    'updateId': '',
+    'stage': 'idle',
+    'running': false,
+  };
 
   @override
   bool get supportsStreamingRun => enableStreamingRun;
@@ -2985,14 +2992,52 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         };
       case 'session.checkUpdate':
         final String cur = (params['currentVersion'] as String?) ?? '1.6.1';
+        if (previewUpdateInfo != null) {
+          return <String, dynamic>{
+            'enabled': _previewCheckForUpdates,
+            'checked': true,
+            'currentVersion': cur,
+            ...previewUpdateInfo!,
+          };
+        }
         return <String, dynamic>{
           'enabled': _previewCheckForUpdates,
           'checked': false,
           'currentVersion': cur,
           'latestVersion': cur,
           'updateAvailable': false,
+          'canAutoInstall': false,
+          'installStrategy': 'manual',
           'releaseUrl': 'https://github.com/biscuitfresh/mach-ide/releases',
         };
+      case 'session.installUpdate':
+        if (params['approved'] != true) {
+          throw Exception('explicit user approval (approved: true) is required');
+        }
+        final String ver = (params['version'] as String?) ?? '1.7.0';
+        final String assetName = (params['assetName'] as String?) ?? 'mach-ide_${ver}_amd64.deb';
+        final String strategy = (params['strategy'] as String?) ?? 'deb-pkexec';
+        final int assetSize = (params['assetSize'] as num?)?.toInt() ?? 42000000;
+        _previewUpdateStatus = <String, dynamic>{
+          'updateId': 'upd-preview-1',
+          'stage': 'ready_to_restart',
+          'running': false,
+          'version': ver,
+          'assetName': assetName,
+          'strategy': strategy,
+          'downloadedBytes': assetSize,
+          'totalBytes': assetSize,
+          'progressPct': 100.0,
+          'sha256': 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+          'checksumVerified': true,
+          'downloadedPath': '/tmp/mach-updates/$ver/$assetName',
+          'installCommand': 'sudo apt install "/tmp/mach-updates/$ver/$assetName"',
+          'message': 'Mach IDE v$ver installed! Restart Mach IDE to launch the new version.',
+          'needsRestart': true,
+        };
+        return Map<String, dynamic>.from(_previewUpdateStatus);
+      case 'session.updateStatus':
+        return Map<String, dynamic>.from(_previewUpdateStatus);
       case 'code.signatureHelp':
         return <String, dynamic>{
           'signatures': <Map<String, dynamic>>[
