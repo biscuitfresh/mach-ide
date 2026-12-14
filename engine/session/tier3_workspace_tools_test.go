@@ -63,16 +63,16 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v1.8.0","name":"Mach IDE v1.8.0","html_url":"https://github.com/biscuitfresh/mach-ide/releases/tag/v1.8.0"}`))
+		_, _ = w.Write([]byte(`{"tag_name":"v1.9.0","name":"Mach IDE v1.9.0","html_url":"https://github.com/biscuitfresh/mach-ide/releases/tag/v1.9.0"}`))
 	}))
 	defer srv.Close()
 
 	s := session.New(vfs.NewMemFS())
 	defer s.Close()
 
-	// 1. Newer release available (1.7.0 -> 1.8.0).
+	// 1. Newer release available (1.8.0 -> 1.9.0).
 	req1, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.7.0",
+		"currentVersion": "1.8.0",
 		"endpointUrl":    srv.URL,
 	})
 	raw1, err := s.Dispatch("session.checkUpdate", req1)
@@ -80,13 +80,13 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 		t.Fatalf("session.checkUpdate: %v", err)
 	}
 	m1 := raw1.(map[string]any)
-	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.8.0" {
-		t.Fatalf("expected updateAvailable=true for 1.7.0->1.8.0, got %+v", m1)
+	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.9.0" {
+		t.Fatalf("expected updateAvailable=true for 1.8.0->1.9.0, got %+v", m1)
 	}
 
-	// 2. Already up to date (1.8.0 vs 1.8.0).
+	// 2. Already up to date (1.9.0 vs 1.9.0).
 	req2, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.8.0",
+		"currentVersion": "1.9.0",
 		"endpointUrl":    srv.URL,
 	})
 	raw2, err := s.Dispatch("session.checkUpdate", req2)

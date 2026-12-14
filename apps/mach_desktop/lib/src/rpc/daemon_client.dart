@@ -3051,7 +3051,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'truncated': false,
         };
       case 'session.checkUpdate':
-        final String cur = (params['currentVersion'] as String?) ?? '1.7.0';
+        final String cur = (params['currentVersion'] as String?) ?? '1.8.0';
         if (previewUpdateInfo != null) {
           return <String, dynamic>{
             'enabled': _previewCheckForUpdates,
@@ -3074,7 +3074,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         if (params['approved'] != true) {
           throw Exception('explicit user approval (approved: true) is required');
         }
-        final String ver = (params['version'] as String?) ?? '1.7.0';
+        final String ver = (params['version'] as String?) ?? '1.8.0';
         final String assetName = (params['assetName'] as String?) ?? 'mach-ide_${ver}_amd64.deb';
         final String strategy = (params['strategy'] as String?) ?? 'deb-pkexec';
         final int assetSize = (params['assetSize'] as num?)?.toInt() ?? 42000000;
