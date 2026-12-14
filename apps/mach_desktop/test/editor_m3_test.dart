@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -105,165 +104,155 @@ void main() {
     );
   });
 
+  test('CodeCanvas caches distinct syntax spans and evicts old lines', () {
+    const text = '\tfoo bar';
+    const first = TokenSpanDto(startCol: 1, endCol: 4, kind: 'keyword');
+    const second = TokenSpanDto(startCol: 5, endCol: 8, kind: 'function');
+    final spans = [first, second];
+    EditorDisplaySnapshotDto snapshot(List<DisplayLineDto> rows) =>
+        EditorDisplaySnapshotDto(
+          docId: 'cache.go',
+          path: 'cache.go',
+          language: 'go',
+          revision: 1,
+          dirty: false,
+          totalLines: 50000,
+          startLine: 0,
+          activeLine: 0,
+          lines: rows,
+        );
+
+    final box = CodeCanvasRenderBox(
+      snapshot: snapshot([]),
+      tokens: MachTokens.islandsDark,
+      fontSize: 14,
+    );
+    addTearDown(box.dispose);
+    box.layout(BoxConstraints.tight(const Size(1280, 900)));
+    void paintTokens() => _paintFrame(box, snapshot([
+          DisplayLineDto(lineNumber: 1, text: text, tokens: spans),
+        ]));
+
+    paintTokens();
+    expect(box.debugCachedLineWidth(text, spans: [first, second]), isNotNull);
+    spans[0] = const TokenSpanDto(startCol: 1, endCol: 4, kind: 'comment');
+    expect(box.debugCachedLineWidth(text, spans: spans), isNull);
+    paintTokens();
+    expect(box.debugCachedLineWidth(text, spans: spans), isNotNull);
+    spans[0] = const TokenSpanDto(startCol: 1, endCol: 3, kind: 'comment');
+    expect(box.debugCachedLineWidth(text, spans: spans), isNull);
+    paintTokens();
+    expect(box.debugCachedLineWidth(text, spans: [first, second]), isNotNull);
+
+    for (int i = 0; i < 540; i += 30) {
+      final rows = List.generate(
+        30,
+        (j) => DisplayLineDto(lineNumber: i + j + 1, text: 'line ${i + j}'),
+      );
+      _paintFrame(box, snapshot(rows));
+    }
+    expect(box.debugCachedLineWidth(text, spans: spans), isNull);
+    expect(box.debugCachedLineWidth('line 539'), isNotNull);
+    box.tabSize = 8;
+    expect(box.debugCachedLineWidth('line 539'), isNull);
+  });
+
   test('M3 120 Hz budget: painting/scrolling a 50,000-line virtualized Go buffer stays <= 8 ms p99',
       () {
     const int totalLines = 50000;
     const int viewportRows = 55;
 
-    // Prebuild 60 consecutive scrolled viewport snapshots over a 50,000-line file.
-    final List<EditorDisplaySnapshotDto> frames = List<EditorDisplaySnapshotDto>.generate(
-      60,
-      (int frameIdx) {
-        final int startLine = frameIdx * 800;
-        final List<DisplayLineDto> rows = List<DisplayLineDto>.generate(
-          viewportRows,
-          (int i) {
-            final int ln = startLine + i + 1;
-            final String lineText =
-                'func worker_$ln(ctx context.Context, v int) int { return v + $ln }';
-            return DisplayLineDto(
-              lineNumber: ln,
-              byteOffsetStart: (startLine + i) * 72,
-              text: lineText,
-              foldable: i % 10 == 0,
-              gutterIcon: i % 15 == 0 ? 'run.test' : '',
-              tokens: <TokenSpanDto>[
-                const TokenSpanDto(startCol: 0, endCol: 4, kind: 'keyword'),
-                TokenSpanDto(startCol: 5, endCol: 12 + ln.toString().length, kind: 'function'),
-              ],
-            );
-          },
-          growable: false,
-        );
-        return EditorDisplaySnapshotDto(
-          docId: 'bench_50k.go',
-          path: 'bench_50k.go',
-          language: 'go',
-          revision: frameIdx + 1,
-          dirty: true,
-          totalLines: totalLines,
-          startLine: startLine,
-          activeLine: startLine + 5,
-          selections: <SelectionViewDto>[
-            SelectionViewDto(
-              anchorLine: startLine + 5,
-              anchorCol: 5,
-              headLine: startLine + 5,
-              headCol: 18,
-              anchorOffset: (startLine + 5) * 72 + 5,
-              headOffset: (startLine + 5) * 72 + 18,
-            ),
-          ],
-          lines: rows,
-        );
-      },
-      growable: false,
-    );
+    EditorDisplaySnapshotDto viewport(int startLine) {
+      final List<DisplayLineDto> rows = List<DisplayLineDto>.generate(
+        viewportRows,
+        (int i) {
+          final int ln = startLine + i + 1;
+          final String lineText =
+              'func worker_$ln(ctx context.Context, v int) int { return v + $ln }';
+          return DisplayLineDto(
+            lineNumber: ln,
+            byteOffsetStart: (startLine + i) * 72,
+            text: lineText,
+            foldable: i % 10 == 0,
+            gutterIcon: i % 15 == 0 ? 'run.test' : '',
+            tokens: <TokenSpanDto>[
+              const TokenSpanDto(startCol: 0, endCol: 4, kind: 'keyword'),
+              TokenSpanDto(startCol: 5, endCol: 12 + ln.toString().length, kind: 'function'),
+            ],
+          );
+        },
+        growable: false,
+      );
+      return EditorDisplaySnapshotDto(
+        docId: 'bench_50k.go',
+        path: 'bench_50k.go',
+        language: 'go',
+        revision: startLine + 1,
+        dirty: true,
+        totalLines: totalLines,
+        startLine: startLine,
+        activeLine: startLine + 5,
+        selections: <SelectionViewDto>[
+          SelectionViewDto(
+            anchorLine: startLine + 5,
+            anchorCol: 5,
+            headLine: startLine + 5,
+            headCol: 18,
+            anchorOffset: (startLine + 5) * 72 + 5,
+            headOffset: (startLine + 5) * 72 + 18,
+          ),
+        ],
+        lines: rows,
+      );
+    }
 
     final CodeCanvasRenderBox box = CodeCanvasRenderBox(
-      snapshot: frames.first,
+      snapshot: viewport(0),
       tokens: MachTokens.islandsDark,
       fontSize: 13.5,
       hasFocus: true,
     );
     box.layout(BoxConstraints.tight(const Size(1280, 900)));
 
-    // Warm up paragraph/font shaping once.
-    void paintFrame(EditorDisplaySnapshotDto snap) {
-      box.snapshot = snap;
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final Canvas canvas = Canvas(recorder);
-      final _DirectCanvasPaintingContext ctx = _DirectCanvasPaintingContext(
-        canvas,
-        const Rect.fromLTWH(0, 0, 1280, 900),
-      );
-      box.paint(ctx, Offset.zero);
-      final ui.Picture pic = recorder.endRecording();
-      pic.dispose();
+    // Keep the original ratio of one cold jump to 59 three-line scrolls.
+    // With only 60 observations p99 was the slowest frame. Six hundred
+    // measurements also exercise eviction from the 512-entry paragraph caches.
+    const int framesPerWindow = 60;
+    const int windows = 10;
+    final frameUs = <int>[];
+    final jumpUs = <int>[];
+    final sw = Stopwatch();
+    try {
+      for (int w = 0; w < 5; w++) {
+        _paintFrame(box, viewport(w * 800));
+      }
+      for (int window = 0; window < windows; window++) {
+        final int start = 1000 + window * 5000;
+        for (int i = 0; i < framesPerWindow; i++) {
+          final snap = viewport(start + i * 3);
+          sw
+            ..reset()
+            ..start();
+          _paintFrame(box, snap);
+          sw.stop();
+          frameUs.add(sw.elapsedMicroseconds);
+          if (i == 0) jumpUs.add(sw.elapsedMicroseconds);
+        }
+      }
+    } finally {
+      box.dispose();
     }
-
-    // Warm up JIT + font shaping over 5 frames (realistic steady-state scrolling
-    // steps by 3 lines per frame + typing edits on the active line).
-    final List<EditorDisplaySnapshotDto> scrollFrames = List<EditorDisplaySnapshotDto>.generate(
-      60,
-      (int frameIdx) {
-        final int startLine = 1000 + frameIdx * 3;
-        final List<DisplayLineDto> rows = List<DisplayLineDto>.generate(
-          viewportRows,
-          (int i) {
-            final int ln = startLine + i + 1;
-            final String lineText =
-                'func worker_$ln(ctx context.Context, v int) int { return v + $ln }';
-            return DisplayLineDto(
-              lineNumber: ln,
-              byteOffsetStart: (startLine + i) * 72,
-              text: lineText,
-              foldable: i % 10 == 0,
-              gutterIcon: i % 15 == 0 ? 'run.test' : '',
-              tokens: <TokenSpanDto>[
-                const TokenSpanDto(startCol: 0, endCol: 4, kind: 'keyword'),
-                TokenSpanDto(startCol: 5, endCol: 12 + ln.toString().length, kind: 'function'),
-              ],
-            );
-          },
-          growable: false,
-        );
-        return EditorDisplaySnapshotDto(
-          docId: 'bench_50k.go',
-          path: 'bench_50k.go',
-          language: 'go',
-          revision: frameIdx + 1,
-          dirty: true,
-          totalLines: totalLines,
-          startLine: startLine,
-          activeLine: startLine + 5,
-          selections: <SelectionViewDto>[
-            SelectionViewDto(
-              anchorLine: startLine + 5,
-              anchorCol: 5,
-              headLine: startLine + 5,
-              headCol: 18,
-              anchorOffset: (startLine + 5) * 72 + 5,
-              headOffset: (startLine + 5) * 72 + 18,
-            ),
-          ],
-          lines: rows,
-        );
-      },
-      growable: false,
-    );
-
-    for (int w = 0; w < 5; w++) {
-      paintFrame(frames[w]);
-    }
-
-    final List<double> frameMs = <double>[];
-    final Stopwatch sw = Stopwatch();
-    for (final EditorDisplaySnapshotDto snap in scrollFrames) {
-      sw
-        ..reset()
-        ..start();
-      paintFrame(snap);
-      sw.stop();
-      frameMs.add(sw.elapsedMicroseconds / 1000.0);
-    }
-    box.dispose();
-    frameMs.sort();
-    final double p50 = frameMs[frameMs.length ~/ 2];
-    final double p99 = frameMs[(frameMs.length * 0.99).floor().clamp(0, frameMs.length - 1)];
-    final double p99Limit = Platform.environment['CI'] == 'true' ? 16.0 : 8.0;
-    expect(
-      p50,
-      lessThanOrEqualTo(8.0),
-      reason: '120 Hz p50 frame paint time was ${p50.toStringAsFixed(2)} ms (budget <= 8.0 ms)',
-    );
-    expect(
-      p99,
-      lessThanOrEqualTo(p99Limit),
-      reason:
-          '120 Hz p99 frame paint time was ${p99.toStringAsFixed(2)} ms (budget <= ${p99Limit.toStringAsFixed(1)} ms)',
-    );
-  });
+    frameUs.sort();
+    jumpUs.sort();
+    final p50 = frameUs[(frameUs.length * .50).ceil() - 1] / 1000;
+    final p99 = frameUs[(frameUs.length * .99).ceil() - 1] / 1000;
+    final stats = 'CodeCanvas ${frameUs.length} frames (ms) '
+        'p50=$p50 p99=$p99 max=${frameUs.last / 1000} '
+        'jump median=${(jumpUs[windows ~/ 2 - 1] + jumpUs[windows ~/ 2]) / 2000}';
+    debugPrint(stats);
+    expect(p50, lessThanOrEqualTo(8.0), reason: stats);
+    expect(p99, lessThanOrEqualTo(8.0), reason: stats);
+  }, tags: 'performance');
 
   testWidgets(
       'Editor UX: wheel scroll, smooth scroll, PageDown auto-scroll, Ctrl+Backspace, Ctrl+Delete, Ctrl+D, Ctrl+/, Ctrl+A',
@@ -337,6 +326,19 @@ void main() {
     expect(client.dispatchedCommands, contains('editor.deleteWordForward'));
     expect(client.dispatchedCommands, contains('editor.selectAll'));
   });
+}
+
+void _paintFrame(CodeCanvasRenderBox box, EditorDisplaySnapshotDto snap) {
+  box.snapshot = snap;
+  final ui.PictureRecorder recorder = ui.PictureRecorder();
+  final Canvas canvas = Canvas(recorder);
+  final _DirectCanvasPaintingContext ctx = _DirectCanvasPaintingContext(
+    canvas,
+    const Rect.fromLTWH(0, 0, 1280, 900),
+  );
+  box.paint(ctx, Offset.zero);
+  final ui.Picture pic = recorder.endRecording();
+  pic.dispose();
 }
 
 class _DirectCanvasPaintingContext extends PaintingContext {

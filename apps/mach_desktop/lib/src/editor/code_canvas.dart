@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -140,6 +139,44 @@ class CodeCanvas extends LeafRenderObjectWidget {
   }
 }
 
+// Line numbers and offsets change when scrolling or editing above a row.
+// Only the text and the complete set of syntax spans affect its layout.
+class _LineKey {
+  const _LineKey(this.text, this.spans);
+
+  final String text;
+  final List<TokenSpanDto> spans;
+
+  @override
+  int get hashCode => text.hashCode;
+
+  @override
+  bool operator ==(Object other) {
+    if (other is! _LineKey || text != other.text || spans.length != other.spans.length) {
+      return false;
+    }
+    for (int i = 0; i < spans.length; i++) {
+      final a = spans[i];
+      final b = other.spans[i];
+      if (a.startCol != b.startCol || a.endCol != b.endCol || a.kind != b.kind) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+class _CachedLine {
+  const _CachedLine(this.key, this.paragraph, this.isAscii, this.hasTabs, this.byteLength, this.indent);
+
+  final _LineKey key;
+  final ui.Paragraph paragraph;
+  final bool isAscii;
+  final bool hasTabs;
+  final int byteLength;
+  final int indent;
+}
+
 class CodeCanvasRenderBox extends RenderBox {
   CodeCanvasRenderBox({
     required EditorDisplaySnapshotDto snapshot,
@@ -186,8 +223,7 @@ class CodeCanvasRenderBox extends RenderBox {
 
   // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
   late ui.ParagraphStyle _codeParagraphStyle;
-  late ui.ParagraphStyle _gutterRightStyle;
-  late ui.ParagraphStyle _badgeLeftStyle;
+  late ui.ParagraphStyle _smallTextStyle;
   late ui.TextStyle _plainStyle;
   late ui.TextStyle _gutterActiveStyle;
   late ui.TextStyle _gutterMutedStyle;
@@ -212,10 +248,10 @@ class CodeCanvasRenderBox extends RenderBox {
   late Paint _errorPaint;
 
   static const int _maxParagraphCacheEntries = 512;
-  final LinkedHashMap<String, ui.Paragraph> _codeParaCache =
-      LinkedHashMap<String, ui.Paragraph>();
-  final LinkedHashMap<String, ui.Paragraph> _gutterParaCache =
-      LinkedHashMap<String, ui.Paragraph>();
+  final _codeParaCache = <_LineKey, _CachedLine>{};
+  static const int _wrapGlyph = 10;
+  static const int _glyphsPerStyle = _wrapGlyph + 1;
+  final _gutterGlyphs = List<ui.Paragraph?>.filled(2 * _glyphsPerStyle, null);
 
   static const double gutterWidth = 84.0;
   static const double horizontalPadding = 12.0;
@@ -237,14 +273,7 @@ class CodeCanvasRenderBox extends RenderBox {
       fontWeight: baseWeight,
       maxLines: 1,
     );
-    _gutterRightStyle = ui.ParagraphStyle(
-      fontFamily: kMachCodeFontFamily,
-      fontSize: _fontSize - 1.0,
-      fontWeight: baseWeight,
-      textAlign: ui.TextAlign.right,
-      maxLines: 1,
-    );
-    _badgeLeftStyle = ui.ParagraphStyle(
+    _smallTextStyle = ui.ParagraphStyle(
       fontFamily: kMachCodeFontFamily,
       fontSize: _fontSize - 1.0,
       fontWeight: baseWeight,
@@ -349,14 +378,14 @@ class CodeCanvasRenderBox extends RenderBox {
   }
 
   void _clearParagraphCaches() {
-    for (final ui.Paragraph p in _codeParaCache.values) {
-      p.dispose();
+    for (final line in _codeParaCache.values) {
+      line.paragraph.dispose();
     }
     _codeParaCache.clear();
-    for (final ui.Paragraph p in _gutterParaCache.values) {
-      p.dispose();
+    for (final glyph in _gutterGlyphs) {
+      glyph?.dispose();
     }
-    _gutterParaCache.clear();
+    _gutterGlyphs.fillRange(0, _gutterGlyphs.length, null);
   }
 
   @override
@@ -716,9 +745,8 @@ class CodeCanvasRenderBox extends RenderBox {
   bool hitTestSelf(Offset position) => true;
 
   /// Returns the cached paragraph width for [lineText] (used in resize regression tests).
-  double? debugCachedLineWidth(String lineText) {
-    final ui.Paragraph? para = _codeParaCache[lineText];
-    return para?.longestLine;
+  double? debugCachedLineWidth(String lineText, {List<TokenSpanDto> spans = const []}) {
+    return _codeParaCache[_LineKey(lineText, spans)]?.paragraph.longestLine;
   }
 
   /// Number of visible rows fitting in the current painted viewport height.
@@ -807,10 +835,10 @@ class CodeCanvasRenderBox extends RenderBox {
 
       final DisplayLineDto row = _snapshot.lines[i];
       final bool isActive = (row.lineNumber - 1) == _snapshot.activeLine;
-      final bool isAscii = _isAscii(row.text);
-      final bool hasTabs = row.text.contains('\t');
-      final int rowByteLen = isAscii ? row.text.length : utf8.encode(row.text).length;
-      final int rowByteEnd = row.byteOffsetStart + rowByteLen;
+      final line = _getTokenizedLine(row);
+      final bool isAscii = line.isAscii;
+      final bool hasTabs = line.hasTabs;
+      final int rowByteEnd = row.byteOffsetStart + line.byteLength;
 
       if (row.isDebugActiveLine) {
         canvas.drawRect(
@@ -867,19 +895,11 @@ class CodeCanvasRenderBox extends RenderBox {
       }
 
       // 2a. Subtle vertical indent guides at each leading tab stop (active block guide highlighted)
-      if (row.text.isNotEmpty) {
-        final int firstCu = row.text.codeUnitAt(0);
-        if (firstCu == 0x20 || firstCu == 0x09) {
-          final int leadVisCols = _leadingVisualIndentCols(row.text, _tabSize);
-          for (int gCol = _tabSize; gCol <= leadVisCols; gCol += _tabSize) {
-            final double gx = codeStartX + gCol * glyphW;
-            final Paint gPaint =
-                (activeIndentStop > 0 && gCol == activeIndentStop)
-                    ? activeIndentGuidePaint
-                    : indentGuidePaint;
-            canvas.drawLine(Offset(gx, rowTop), Offset(gx, rowTop + rowH), gPaint);
-          }
-        }
+      for (int gCol = _tabSize; gCol <= line.indent; gCol += _tabSize) {
+        final double gx = codeStartX + gCol * glyphW;
+        final Paint gPaint =
+            gCol == activeIndentStop ? activeIndentGuidePaint : indentGuidePaint;
+        canvas.drawLine(Offset(gx, rowTop), Offset(gx, rowTop + rowH), gPaint);
       }
 
       // 2a-ii. Subtle word occurrence highlights matching the identifier under primary caret
@@ -1091,11 +1111,7 @@ class CodeCanvasRenderBox extends RenderBox {
         );
       }
 
-      // 4. Line number (or wrap continuation glyph `↳`) in gutter (LRU-cached)
-      final String gutterLabel =
-          row.wrapSegment == 0 ? row.lineNumber.toString().padLeft(4) : '   ↳';
-      final ui.Paragraph lineNumPara = _getGutterParagraph(gutterLabel, isActive);
-      canvas.drawParagraph(lineNumPara, Offset(offset.dx + 4.0, rowTop + 2.0));
+      _paintLineNumber(canvas, row, isActive, offset.dx + 4.0, rowTop + 2.0);
 
       // 4. Crisp vector fold chevron (`▸` collapsed / `▾` expanded) with hover/click pill
       if (row.foldable || row.folded) {
@@ -1160,8 +1176,7 @@ class CodeCanvasRenderBox extends RenderBox {
       }
 
       // 6. Syntax-highlighted source line via cached ParagraphBuilder
-      final ui.Paragraph codePara =
-          _getTokenizedLineParagraph(row, isAscii, hasTabs);
+      final ui.Paragraph codePara = line.paragraph;
       canvas.drawParagraph(codePara, Offset(codeStartX, rowTop + 2.0));
 
       // 6b. Live diagnostic squiggle underlines (error / warning / info)
@@ -1378,49 +1393,75 @@ class CodeCanvasRenderBox extends RenderBox {
     canvas.drawPath(play, Paint()..color = _tokens.runGreen);
   }
 
-  ui.Paragraph _getGutterParagraph(String label, bool isActive) {
-    final String key = isActive ? 'A:$label' : 'M:$label';
-    final ui.Paragraph? cached = _gutterParaCache.remove(key);
-    if (cached != null) {
-      _gutterParaCache[key] = cached;
-      return cached;
+  // Shape only the ten digits and the wrap marker in each gutter style.
+  // Reuse them even when jumping to a completely new viewport.
+  void _paintLineNumber(Canvas canvas, DisplayLineDto row, bool active, double x, double y) {
+    const double available = gutterWidth - 40.0;
+    if (row.wrapSegment != 0) {
+      final glyph = _gutterGlyph(_wrapGlyph, active);
+      canvas.drawParagraph(glyph, Offset(x + available - glyph.longestLine, y));
+      return;
     }
-    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_gutterRightStyle)
-      ..pushStyle(isActive ? _gutterActiveStyle : _gutterMutedStyle)
-      ..addText(label);
-    final ui.Paragraph built = pb.build()
-      ..layout(const ui.ParagraphConstraints(width: gutterWidth - 40.0));
-    _gutterParaCache[key] = built;
-    if (_gutterParaCache.length > _maxParagraphCacheEntries) {
-      final String oldest = _gutterParaCache.keys.first;
-      _gutterParaCache.remove(oldest)?.dispose();
+
+    // JetBrains Mono has tabular digits. Fit wide numbers inside the
+    // gutter even at large font sizes without dropping any leading digits.
+    int number = row.lineNumber;
+    int digits = 1;
+    for (int n = number; n >= 10; n ~/= 10) {
+      digits++;
     }
-    return built;
+    final double step = _gutterGlyph(0, active).longestLine;
+    final double width = digits * step;
+    if (width > available) {
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.scale(available / width, 1);
+      x = width;
+      y = 0;
+    } else {
+      x += available;
+    }
+    do {
+      x -= step;
+      canvas.drawParagraph(_gutterGlyph(number % 10, active), Offset(x, y));
+      number ~/= 10;
+    } while (number > 0);
+    if (width > available) canvas.restore();
+  }
+
+  ui.Paragraph _gutterGlyph(int digit, bool active) {
+    final int index = active ? _glyphsPerStyle + digit : digit;
+    final cached = _gutterGlyphs[index];
+    if (cached != null) return cached;
+    final pb = ui.ParagraphBuilder(_smallTextStyle)
+      ..pushStyle(active ? _gutterActiveStyle : _gutterMutedStyle)
+      ..addText(digit == _wrapGlyph ? '↳' : digit.toString());
+    return _gutterGlyphs[index] = pb.build()
+      ..layout(const ui.ParagraphConstraints(width: double.infinity));
   }
 
   ui.Paragraph _buildEphemeralLeftParagraph(String text, ui.TextStyle style, double width) {
-    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_badgeLeftStyle)
+    final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_smallTextStyle)
       ..pushStyle(style)
       ..addText(text);
     return pb.build()..layout(ui.ParagraphConstraints(width: width));
   }
 
-  ui.Paragraph _getTokenizedLineParagraph(
-    DisplayLineDto row,
-    bool isAscii,
-    bool hasTabs,
-  ) {
-    final String cacheKey = row.tokens.isEmpty
-        ? row.text
-        : '${row.text}|${row.tokens.length}:${row.tokens.first.startCol}:${row.tokens.last.endCol}';
-    final ui.Paragraph? cached = _codeParaCache.remove(cacheKey);
+  _CachedLine _getTokenizedLine(DisplayLineDto row) {
+    final key = _LineKey(row.text, row.tokens);
+    final cached = _codeParaCache.remove(key);
     if (cached != null) {
-      _codeParaCache[cacheKey] = cached;
+      _codeParaCache[cached.key] = cached;
       return cached;
     }
+    return _buildLine(key);
+  }
 
+  _CachedLine _buildLine(_LineKey key) {
     final ui.ParagraphBuilder pb = ui.ParagraphBuilder(_codeParagraphStyle);
-    final String src = row.text;
+    final String src = key.text;
+    final bool isAscii = _isAscii(src);
+    final bool hasTabs = src.contains('\t');
     int visCol = 0;
     void addSpanText(String chunk) {
       if (!hasTabs) {
@@ -1432,12 +1473,12 @@ class CodeCanvasRenderBox extends RenderBox {
       pb.addText(expanded);
     }
 
-    if (src.isEmpty || row.tokens.isEmpty) {
+    if (src.isEmpty || key.spans.isEmpty) {
       pb.pushStyle(_plainStyle);
       addSpanText(src);
     } else {
       int cursor = 0;
-      for (final TokenSpanDto tok in row.tokens) {
+      for (final TokenSpanDto tok in key.spans) {
         final int s = (isAscii ? tok.startCol : _byteColToUtf16Index(src, tok.startCol))
             .clamp(cursor, src.length);
         final int e = (isAscii ? tok.endCol : _byteColToUtf16Index(src, tok.endCol))
@@ -1462,12 +1503,20 @@ class CodeCanvasRenderBox extends RenderBox {
     }
     final ui.Paragraph built = pb.build()
       ..layout(const ui.ParagraphConstraints(width: double.infinity));
-    _codeParaCache[cacheKey] = built;
+    // The snapshot owns its list. Keep the stored key stable across edits.
+    final line = _CachedLine(
+      key.spans.isEmpty ? _LineKey(src, const []) : _LineKey(src, List.of(key.spans, growable: false)),
+      built,
+      isAscii,
+      hasTabs,
+      isAscii ? src.length : utf8.encode(src).length,
+      _leadingVisualIndentCols(src, _tabSize),
+    );
+    _codeParaCache[line.key] = line;
     if (_codeParaCache.length > _maxParagraphCacheEntries) {
-      final String oldest = _codeParaCache.keys.first;
-      _codeParaCache.remove(oldest)?.dispose();
+      _codeParaCache.remove(_codeParaCache.keys.first)?.paragraph.dispose();
     }
-    return built;
+    return line;
   }
 
   static int _logicalToVisualCol(String s, int utf16Index, int tabSize) {
