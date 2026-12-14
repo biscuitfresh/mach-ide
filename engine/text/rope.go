@@ -908,15 +908,6 @@ func (r Rope) ByteToLineCol(offset int) (LineCol, error) {
 	if r.root == nil {
 		return LineCol{Line: 0, Col: 0}, nil
 	}
-	line := r.countLinesBefore(offset)
-	lineStart, _, err := r.lineByteBounds(line)
-	if err != nil {
-		return LineCol{}, err
-	}
-	return LineCol{Line: line, Col: offset - lineStart}, nil
-}
-
-func (r Rope) countLinesBefore(offset int) int {
 	n := r.root
 	pos := 0
 	lines := 0
@@ -931,13 +922,26 @@ func (r Rope) countLinesBefore(offset int) int {
 			pos = next
 		}
 	}
-	return lines + strings.Count(n.text[:offset-pos], "\n")
+	// The line usually starts in this leaf. Finding the last newline here
+	// avoids looking up both line boundaries from the root for every offset.
+	prefix := n.text[:offset-pos]
+	if local := strings.Count(prefix, "\n"); local > 0 {
+		start := strings.LastIndexByte(prefix, '\n') + 1
+		return LineCol{Line: lines + local, Col: len(prefix) - start}, nil
+	}
+	// A long line can span arbitrarily many leaves. Use subtree counts to
+	// locate its start without walking backward through all of them.
+	return LineCol{Line: lines, Col: offset - r.lineStart(lines)}, nil
 }
 
 // LineColToByte converts a 0-based (Line, Col) into a byte offset in O(log N).
 func (r Rope) LineColToByte(lc LineCol) (int, error) {
 	if lc.Line < 0 || lc.Col < 0 || lc.Line >= r.LineCount() {
 		return 0, ErrInvalidLine
+	}
+	// Viewport boundaries only need the line start, always a rune boundary.
+	if lc.Col == 0 {
+		return r.lineStart(lc.Line), nil
 	}
 	lineStart, lineEnd, err := r.lineByteBounds(lc.Line)
 	if err != nil {
@@ -966,6 +970,13 @@ func (r Rope) LineText(line int) (string, error) {
 	return strings.TrimSuffix(s, "\r"), nil
 }
 
+func (r Rope) lineStart(line int) int {
+	if line == 0 {
+		return 0
+	}
+	return r.nthNewlineOffset(line-1) + 1
+}
+
 func (r Rope) lineByteBounds(targetLine int) (int, int, error) {
 	if targetLine < 0 || targetLine >= r.LineCount() {
 		return 0, 0, ErrInvalidLine
@@ -973,15 +984,11 @@ func (r Rope) lineByteBounds(targetLine int) (int, int, error) {
 	if r.root == nil {
 		return 0, 0, nil
 	}
-	lineStart := 0
-	if targetLine > 0 {
-		lineStart = r.nthNewlineOffset(targetLine-1) + 1
-	}
 	lineEnd := r.root.sum.Bytes
 	if targetLine < r.root.sum.Lines {
 		lineEnd = r.nthNewlineOffset(targetLine)
 	}
-	return lineStart, lineEnd, nil
+	return r.lineStart(targetLine), lineEnd, nil
 }
 
 // nthNewlineOffset finds the byte offset of the k-th (0-indexed) '\n' in O(log N).
@@ -1000,9 +1007,22 @@ func (r Rope) nthNewlineOffset(k int) int {
 		}
 	}
 	rem := k - seenNL
+	// Count newlines in bulk to narrow the search on dense leaves. For
+	// just a few remaining newlines, direct IndexByte calls are cheaper.
 	cur := 0
+	end := len(n.text)
+	for rem >= 8 && end-cur > 64 {
+		mid := cur + (end-cur)/2
+		count := strings.Count(n.text[cur:mid], "\n")
+		if rem < count {
+			end = mid
+		} else {
+			cur = mid
+			rem -= count
+		}
+	}
 	for {
-		idx := strings.IndexByte(n.text[cur:], '\n')
+		idx := strings.IndexByte(n.text[cur:end], '\n')
 		if idx < 0 {
 			return pos + len(n.text)
 		}
