@@ -342,3 +342,41 @@ func TestSendPollStopAndPersistence(t *testing.T) {
 		t.Fatalf("expected stopped status, got %q", stopped.Thread.Messages[1].Status)
 	}
 }
+
+func TestLateAgentExitAfterStopCannotRewriteThread(t *testing.T) {
+	for _, stopAll := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopAll=%t", stopAll), func(t *testing.T) {
+			root := t.TempDir()
+			mgr := NewManager(ManagerOptions{
+				PersistEnabled:   true,
+				GlobalConfigPath: filepath.Join(root, "agents.json"),
+			})
+			mgr.SetWorkspace(root)
+			th := &Thread{
+				ID: "thread", Running: true, ActiveRunID: "old-run",
+				Messages: []Message{{Role: "assistant", Status: "streaming"}},
+			}
+			mgr.threads[th.ID] = th
+			mgr.threadOrder = []string{th.ID}
+			mgr.runs[th.ID] = &activeRun{runID: th.ActiveRunID, cancel: func() {}}
+			if stopAll {
+				mgr.StopAll()
+			} else if err := mgr.Stop(th.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate workspace cleanup before the cancelled subprocess exits.
+			dir := filepath.Dir(workspaceThreadsPath(root))
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			mgr.finishRun(th.ID, "old-run", 0, "stale-session", "error", "late exit", time.Now())
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("late exit recreated the workspace directory: %v", err)
+			}
+			if th.ExternalSessionID != "" || th.Messages[0].Status != "stopped" {
+				t.Fatalf("unexpected thread after cancellation: %+v", th)
+			}
+		})
+	}
+}

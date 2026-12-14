@@ -981,13 +981,14 @@ func (m *Manager) finishRun(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if active, ok := m.runs[threadID]; ok && active.runID == runID {
-		delete(m.runs, threadID)
-	}
-	th, ok := m.threads[threadID]
-	if !ok {
+	// Stop and StopAll revoke ownership before cancelling the process. A
+	// late exit must not rewrite a closed workspace or a subsequent turn.
+	active := m.runs[threadID]
+	th := m.threads[threadID]
+	if active == nil || active.runID != runID || th == nil || th.ActiveRunID != runID {
 		return
 	}
+	delete(m.runs, threadID)
 	if externalSessionID != "" {
 		th.ExternalSessionID = externalSessionID
 	}
@@ -1011,10 +1012,8 @@ func (m *Manager) finishRun(
 			}
 		}
 	}
-	if th.ActiveRunID == runID {
-		th.Running = false
-		th.ActiveRunID = ""
-	}
+	th.Running = false
+	th.ActiveRunID = ""
 	th.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	m.saveWorkspaceThreadsLocked()
 }
@@ -1048,12 +1047,7 @@ func (m *Manager) Stop(threadID string) error {
 	if run != nil {
 		delete(m.runs, cleanID)
 	}
-	th.Running = false
-	th.ActiveRunID = ""
-	if n := len(th.Messages); n > 0 && th.Messages[n-1].Status == "streaming" {
-		th.Messages[n-1].Status = "stopped"
-	}
-	th.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	markThreadStopped(th)
 	m.saveWorkspaceThreadsLocked()
 	m.mu.Unlock()
 
@@ -1061,6 +1055,21 @@ func (m *Manager) Stop(threadID string) error {
 		run.cancel()
 	}
 	return nil
+}
+
+func markThreadStopped(th *Thread) {
+	th.Running = false
+	th.ActiveRunID = ""
+	th.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if n := len(th.Messages); n > 0 && th.Messages[n-1].Status == "streaming" {
+		msg := &th.Messages[n-1]
+		msg.Status = "stopped"
+		for i := range msg.ToolCalls {
+			if msg.ToolCalls[i].Status == "running" {
+				msg.ToolCalls[i].Status = "error"
+			}
+		}
+	}
 }
 
 // StopAll cancels every active agent subprocess (called on Session.Close / workspace switch).
@@ -1072,10 +1081,12 @@ func (m *Manager) StopAll() {
 			cancels = append(cancels, run.cancel)
 		}
 		delete(m.runs, id)
+		if th := m.threads[id]; th != nil {
+			markThreadStopped(th)
+		}
 	}
-	for _, th := range m.threads {
-		th.Running = false
-		th.ActiveRunID = ""
+	if len(cancels) > 0 {
+		m.saveWorkspaceThreadsLocked()
 	}
 	m.mu.Unlock()
 
