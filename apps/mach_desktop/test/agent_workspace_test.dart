@@ -123,13 +123,13 @@ void main() {
       }
 
       await select('provider', 'Codex');
-      await select('model', 'gpt-5.3-codex');
+      await select('model', 'GPT-6.2-Sol');
       await select('permission', 'Auto-edit');
       await tester.tap(field);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(client.dispatchedCommands.where((id) => id == 'agent.send'), hasLength(1));
-      expect(find.text('gpt-5.3-codex'), findsWidgets);
+      expect(find.text('GPT-6.2-Sol'), findsWidgets);
       expect(find.text('Auto-edit'), findsOneWidget);
       expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     },
@@ -188,6 +188,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Antigravity'), findsNWidgets(2));
     expect(find.text('gemini-4-neon-high'), findsNWidgets(2));
+  });
+
+  testWidgets('Model picker shows main models, expands overflow models, and sends chosen effort', (tester) async {
+    final client = FallbackPreviewEngineClient();
+    await showPane(tester, client);
+    await tester.tap(find.byKey(const Key('mach_agent_model_dropdown')));
+    await tester.pumpAndSettle();
+    expect(find.text('Opus 5.5'), findsOneWidget);
+    expect(find.text('Sonnet 5.5'), findsOneWidget);
+    expect(find.text('Sonnet 4.6'), findsNothing);
+    expect(find.text('More models (1)…'), findsOneWidget);
+
+    await tester.tap(find.text('More models (1)…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sonnet 4.6'), findsOneWidget);
+    await tester.tap(find.text('Opus 5.5'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('mach_agent_effort_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('High'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('mach_agent_prompt_input')), 'Deep dive');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_agent_send_btn')));
+    await tester.pumpAndSettle();
+    expect(client.dispatchedCommands, contains('agent.send'));
   });
 
   testWidgets('Failed sends retain the draft and its attached file', (tester) async {

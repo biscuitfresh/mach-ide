@@ -128,11 +128,24 @@ func DefaultProbeVersion(ctx context.Context, binaryPath string) (string, bool, 
 	return truncateText(firstLine, 80), true, ""
 }
 
-// DiscoverTemplates probes all built-in coding agent CLIs concurrently.
+// DiscoverTemplates probes all built-in coding agent CLIs concurrently using
+// DefaultProbeModels to discover live model catalogs.
 func DiscoverTemplates(
 	ctx context.Context,
 	lookPath LookPathFunc,
 	probeVersion ProbeVersionFunc,
+	configuredByKind map[string]ProviderConfig,
+) []DetectedAgent {
+	return DiscoverTemplatesWithModels(ctx, lookPath, probeVersion, DefaultProbeModels, configuredByKind)
+}
+
+// DiscoverTemplatesWithModels probes all built-in coding agent CLIs concurrently
+// and enriches installed providers with live ModelOptions via probeModels.
+func DiscoverTemplatesWithModels(
+	ctx context.Context,
+	lookPath LookPathFunc,
+	probeVersion ProbeVersionFunc,
+	probeModels ProbeModelsFunc,
 	configuredByKind map[string]ProviderConfig,
 ) []DetectedAgent {
 	if lookPath == nil {
@@ -140,6 +153,9 @@ func DiscoverTemplates(
 	}
 	if probeVersion == nil {
 		probeVersion = DefaultProbeVersion
+	}
+	if probeModels == nil {
+		probeModels = DefaultProbeModels
 	}
 
 	templates := BuiltInTemplates()
@@ -157,6 +173,7 @@ func DiscoverTemplates(
 				Protocol:        t.Protocol,
 				DefaultModel:    t.DefaultModel,
 				SuggestedModels: append([]string(nil), t.SuggestedModels...),
+				ModelOptions:    FallbackModelOptions(t.SuggestedModels),
 				InstallHint:     t.InstallHint,
 				Source:          "missing",
 			}
@@ -189,6 +206,10 @@ func DiscoverTemplates(
 				if usable {
 					det.Installed = true
 					det.Source = src
+					if liveModels := probeModels(ctx, t.Kind, resolved); len(liveModels) > 0 {
+						det.ModelOptions = liveModels
+						det.SuggestedModels = ModelIDsFromOptions(liveModels)
+					}
 					break
 				}
 				det.Installed = false

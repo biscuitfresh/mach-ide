@@ -50,10 +50,13 @@ class MachAgentWorkspacePane extends StatefulWidget {
 
 class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
   static const String _manageAgentsSentinel = '__mach_manage_agents__';
+  static const String _showMoreModelsSentinel = '__mach_show_more_models__';
+  static const String _showFewerModelsSentinel = '__mach_show_fewer_models__';
 
   bool _sidebarOpen = false;
   bool _sending = false;
   bool _loading = true;
+  bool _showOverflowModels = false;
   String? _bannerError;
 
   List<Map<String, dynamic>> _detected = const <Map<String, dynamic>>[];
@@ -63,7 +66,10 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
 
   String _selectedProviderId = '';
   String _selectedModel = '';
+  String _selectedEffort = '';
   String _selectedPermissionMode = 'default';
+
+  final GlobalKey<PopupMenuButtonState<String>> _modelMenuKey = GlobalKey<PopupMenuButtonState<String>>();
 
   final List<Map<String, dynamic>> _attachments = <Map<String, dynamic>>[];
   final TextEditingController _promptController = TextEditingController();
@@ -180,7 +186,9 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
         if (_selectedProviderId != nextProvider) {
           _selectedProviderId = nextProvider;
           _selectedModel = (providerObj?['defaultModel'] as String?) ?? '';
+          _selectedEffort = (providerObj?['defaultEffort'] as String?) ?? '';
           _selectedPermissionMode = (providerObj?['permissionMode'] as String?) ?? 'default';
+          _showOverflowModels = false;
         }
         _loading = false;
       });
@@ -298,6 +306,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
           _selectedProviderId = pid;
         }
         _selectedModel = (th['model'] as String?) ?? (_activeProvider?['defaultModel'] as String?) ?? '';
+        _selectedEffort = (th['effort'] as String?) ?? (_activeProvider?['defaultEffort'] as String?) ?? '';
         final String pm = (th['permissionMode'] as String?) ?? '';
         _selectedPermissionMode = pm.isNotEmpty ? pm : 'default';
       });
@@ -316,6 +325,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
         'title': 'New chat',
         if (_selectedProviderId.isNotEmpty) 'providerId': _selectedProviderId,
         if (_selectedModel.isNotEmpty) 'model': _selectedModel,
+        if (_selectedEffort.isNotEmpty) 'effort': _selectedEffort,
         'permissionMode': _selectedPermissionMode,
       });
       if (!mounted || raw is! Map<String, dynamic>) return;
@@ -359,11 +369,14 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
     }
     final Map<String, dynamic>? prov = _findProvider(_providers, nextId);
     final String nextModel = (prov?['defaultModel'] as String?) ?? '';
+    final String nextEffort = (prov?['defaultEffort'] as String?) ?? '';
     final String nextPerm = (prov?['permissionMode'] as String?) ?? 'default';
     setState(() {
       _selectedProviderId = nextId;
       _selectedModel = nextModel;
+      _selectedEffort = nextEffort;
       _selectedPermissionMode = nextPerm;
+      _showOverflowModels = false;
     });
     final String? tid = _activeThread?['id'] as String?;
     if (tid != null && tid.isNotEmpty) {
@@ -372,6 +385,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
           'threadId': tid,
           'providerId': nextId,
           'model': nextModel,
+          'effort': nextEffort,
           'permissionMode': nextPerm,
         });
         if (mounted && raw is Map<String, dynamic> && raw['thread'] is Map<String, dynamic>) {
@@ -383,13 +397,50 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
   }
 
   Future<void> _onModelChanged(String nextModel) async {
-    setState(() => _selectedModel = nextModel);
+    if (nextModel == _showMoreModelsSentinel) {
+      setState(() => _showOverflowModels = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _modelMenuKey.currentState?.showButtonMenu();
+      });
+      return;
+    }
+    if (nextModel == _showFewerModelsSentinel) {
+      setState(() => _showOverflowModels = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _modelMenuKey.currentState?.showButtonMenu();
+      });
+      return;
+    }
+    final List<Map<String, dynamic>> opts = _providerModelOptions(_activeProvider);
+    final List<String> allowedEfforts = _effortLevelsForSelection(opts, nextModel);
+    String nextEffort = _selectedEffort;
+    if (nextEffort.isNotEmpty && !allowedEfforts.contains(nextEffort)) {
+      nextEffort = '';
+    }
+    setState(() {
+      _selectedModel = nextModel;
+      _selectedEffort = nextEffort;
+    });
     final String? tid = _activeThread?['id'] as String?;
     if (tid != null && tid.isNotEmpty) {
       try {
         await widget.client.dispatchCommand('agent.updateThread', <String, dynamic>{
           'threadId': tid,
           'model': nextModel,
+          'effort': nextEffort,
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _onEffortChanged(String nextEffort) async {
+    setState(() => _selectedEffort = nextEffort);
+    final String? tid = _activeThread?['id'] as String?;
+    if (tid != null && tid.isNotEmpty) {
+      try {
+        await widget.client.dispatchCommand('agent.updateThread', <String, dynamic>{
+          'threadId': tid,
+          'effort': nextEffort,
         });
       } catch (_) {}
     }
@@ -471,6 +522,7 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
         if (_activeThread?['id'] != null) 'threadId': _activeThread!['id'],
         'providerId': _selectedProviderId,
         if (_selectedModel.isNotEmpty) 'model': _selectedModel,
+        if (_selectedEffort.isNotEmpty) 'effort': _selectedEffort,
         'permissionMode': _selectedPermissionMode,
         'prompt': prompt,
         if (sentAttachments.isNotEmpty) 'attachments': sentAttachments,
@@ -1475,6 +1527,80 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
     );
   }
 
+  List<Map<String, dynamic>> _providerModelOptions(Map<String, dynamic>? provider) {
+    final List<dynamic>? rawOpts = provider?['modelOptions'] as List<dynamic>?;
+    if (rawOpts != null && rawOpts.isNotEmpty) {
+      return rawOpts.whereType<Map<String, dynamic>>().toList(growable: false);
+    }
+    final List<dynamic>? flat = provider?['models'] as List<dynamic>?;
+    if (flat == null || flat.isEmpty) return const <Map<String, dynamic>>[];
+    return <Map<String, dynamic>>[
+      for (final String m in flat.whereType<String>())
+        if (m.trim().isNotEmpty) <String, dynamic>{'id': m.trim(), 'name': m.trim(), 'section': 'main'},
+    ];
+  }
+
+  String _modelDisplayName(List<Map<String, dynamic>> opts, String modelId) {
+    if (modelId.isEmpty) return 'Default model';
+    for (final Map<String, dynamic> opt in opts) {
+      if (opt['id'] == modelId) {
+        final String name = (opt['name'] as String?)?.trim() ?? '';
+        return name.isNotEmpty ? name : modelId;
+      }
+    }
+    return modelId;
+  }
+
+  Map<String, dynamic>? _modelOptionForSelection(List<Map<String, dynamic>> opts, String modelId) {
+    if (modelId.isNotEmpty) {
+      for (final Map<String, dynamic> opt in opts) {
+        if (opt['id'] == modelId) return opt;
+      }
+      return null;
+    }
+    for (final Map<String, dynamic> opt in opts) {
+      final List<dynamic>? lvls = opt['effortLevels'] as List<dynamic>?;
+      if (lvls != null && lvls.isNotEmpty) return opt;
+    }
+    return null;
+  }
+
+  List<String> _effortLevelsForSelection(List<Map<String, dynamic>> opts, String modelId) {
+    final Map<String, dynamic>? opt = _modelOptionForSelection(opts, modelId);
+    final List<dynamic>? raw = opt?['effortLevels'] as List<dynamic>?;
+    if (raw == null || raw.isEmpty) return const <String>[];
+    return raw.whereType<String>().where((String s) => s.trim().isNotEmpty).toList(growable: false);
+  }
+
+  String _defaultEffortForSelection(List<Map<String, dynamic>> opts, String modelId) {
+    final Map<String, dynamic>? opt = _modelOptionForSelection(opts, modelId);
+    return (opt?['defaultEffort'] as String?)?.trim() ?? '';
+  }
+
+  String _formatEffortLabel(String effort) {
+    switch (effort.toLowerCase()) {
+      case 'none':
+        return 'None';
+      case 'low':
+        return 'Low';
+      case 'medium':
+        return 'Medium';
+      case 'high':
+        return 'High';
+      case 'xhigh':
+        return 'Extra';
+      case 'max':
+        return 'Max';
+      case 'ultra':
+        return 'Ultra';
+      case 'persistent':
+        return 'Persistent';
+      default:
+        if (effort.isEmpty) return 'Default';
+        return '${effort[0].toUpperCase()}${effort.substring(1)}';
+    }
+  }
+
   Widget _composerMenu(
     MachTokens tokens, {
     required bool small,
@@ -1486,70 +1612,89 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
     required ValueChanged<String> onSelected,
     Widget? icon,
     bool iconOnly = false,
+    GlobalKey<PopupMenuButtonState<String>>? menuKey,
+    Set<String> dividerBeforeKeys = const <String>{},
   }) {
-    return Flexible(
-      flex: iconOnly ? 0 : 1,
-      child: PopupMenuButton<String>(
-        key: Key('mach_agent_${id}_dropdown'),
-        tooltip: '$tooltip · $label',
-        color: tokens.panelBg,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.cornerRadius),
-          side: BorderSide(color: tokens.borderSubtle),
-        ),
-        onSelected: onSelected,
-        itemBuilder: (context) => [
-          for (final entry in options.entries)
-            PopupMenuItem(
-              height: 36,
-              value: entry.key,
-              child: Row(
-                children: [
-                  if (id == 'provider') ...[
-                    if (entry.key == _manageAgentsSentinel)
-                      const Icon(Icons.tune, size: 16)
-                    else
-                      AgentIcon(_findProvider(_providers, entry.key)?['kind'] ?? entry.key, size: 16),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: Text(
-                      entry.value,
-                      style: TextStyle(color: tokens.textPrimary, fontSize: 12.5),
-                    ),
-                  ),
-                  if (entry.key == value) Icon(Icons.check, size: 16, color: tokens.accent),
+    final Widget button = PopupMenuButton<String>(
+      key: menuKey ?? Key('mach_agent_${id}_dropdown'),
+      tooltip: '$tooltip · $label',
+      color: tokens.panelBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cornerRadius),
+        side: BorderSide(color: tokens.borderSubtle),
+      ),
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        for (final entry in options.entries) ...[
+          if (dividerBeforeKeys.contains(entry.key)) const PopupMenuDivider(height: 8),
+          PopupMenuItem(
+            height: 36,
+            value: entry.key,
+            child: Row(
+              children: [
+                if (id == 'provider') ...[
+                  if (entry.key == _manageAgentsSentinel)
+                    const Icon(Icons.tune, size: 16)
+                  else
+                    AgentIcon(_findProvider(_providers, entry.key)?['kind'] ?? entry.key, size: 16),
+                  const SizedBox(width: 8),
                 ],
-              ),
-            ),
-        ],
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: small ? 4 : 7, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ?icon,
-              if (!iconOnly) ...[
-                if (icon != null) const SizedBox(width: 5),
-                Flexible(
+                if (id == 'model' &&
+                    (entry.key == _showMoreModelsSentinel || entry.key == _showFewerModelsSentinel)) ...[
+                  Icon(
+                    entry.key == _showMoreModelsSentinel ? Icons.unfold_more : Icons.unfold_less,
+                    size: 15,
+                    color: tokens.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
                   child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    entry.value,
                     style: TextStyle(
-                      fontWeight: FontWeight.w500,
-                      fontSize: 12,
-                      color: id == 'provider' ? tokens.textPrimary : tokens.textSecondary,
+                      color: (entry.key == _showMoreModelsSentinel || entry.key == _showFewerModelsSentinel)
+                          ? tokens.textSecondary
+                          : tokens.textPrimary,
+                      fontSize: 12.5,
                     ),
                   ),
                 ),
-                const SizedBox(width: 3),
-                Icon(Icons.expand_more, size: 14, color: tokens.textSecondary),
+                if (entry.key == value) Icon(Icons.check, size: 16, color: tokens.accent),
               ],
-            ],
+            ),
           ),
+        ],
+      ],
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: small ? 4 : 7, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?icon,
+            if (!iconOnly) ...[
+              if (icon != null) const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w500,
+                    fontSize: 12,
+                    color: id == 'provider' ? tokens.textPrimary : tokens.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 3),
+              Icon(Icons.expand_more, size: 14, color: tokens.textSecondary),
+            ],
+          ],
         ),
       ),
+    );
+    return Flexible(
+      flex: iconOnly ? 0 : 1,
+      child: menuKey != null ? KeyedSubtree(key: Key('mach_agent_${id}_dropdown'), child: button) : button,
     );
   }
 
@@ -1557,7 +1702,44 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
     final file = widget.activeFilePath;
     final hasActiveFile = file.isNotEmpty && !_attachments.any((a) => a['path'] == file);
     final provider = _activeProvider;
-    final models = <String>{'', ...?(provider?['models'] as List?)?.whereType<String>(), _selectedModel};
+    final modelOptions = _providerModelOptions(provider);
+    final mainModels = modelOptions.where((m) => (m['section'] as String?) != 'overflow').toList(growable: false);
+    final overflowModels = modelOptions.where((m) => (m['section'] as String?) == 'overflow').toList(growable: false);
+    final Map<String, String> modelMenuEntries = <String, String>{'': 'Default model'};
+    final Set<String> modelDividers = <String>{};
+    for (final m in mainModels) {
+      final id = (m['id'] as String?) ?? '';
+      if (id.isEmpty) continue;
+      final display = (m['name'] as String?)?.trim() ?? '';
+      modelMenuEntries[id] = display.isNotEmpty ? display : id;
+    }
+    if (_selectedModel.isNotEmpty && !modelMenuEntries.containsKey(_selectedModel)) {
+      modelMenuEntries[_selectedModel] = _modelDisplayName(modelOptions, _selectedModel);
+    }
+    if (overflowModels.isNotEmpty) {
+      if (_showOverflowModels) {
+        String? firstOverflowId;
+        for (final m in overflowModels) {
+          final id = (m['id'] as String?) ?? '';
+          if (id.isEmpty || modelMenuEntries.containsKey(id)) continue;
+          firstOverflowId ??= id;
+          final display = (m['name'] as String?)?.trim() ?? '';
+          modelMenuEntries[id] = display.isNotEmpty ? display : id;
+        }
+        if (firstOverflowId != null) modelDividers.add(firstOverflowId);
+        modelDividers.add(_showFewerModelsSentinel);
+        modelMenuEntries[_showFewerModelsSentinel] = 'Fewer models';
+      } else {
+        modelDividers.add(_showMoreModelsSentinel);
+        modelMenuEntries[_showMoreModelsSentinel] = 'More models (${overflowModels.length})…';
+      }
+    }
+    final effortLevels = _effortLevelsForSelection(modelOptions, _selectedModel);
+    final defaultEffort = _defaultEffortForSelection(modelOptions, _selectedModel);
+    final Map<String, String> effortMenuEntries = <String, String>{
+      '': defaultEffort.isNotEmpty ? '${_formatEffortLabel(defaultEffort)} (default)' : 'Default effort',
+      for (final lvl in effortLevels) lvl: _formatEffortLabel(lvl),
+    };
     final modes = {'default': 'Default', 'auto-edit': 'Auto-edit', 'full-auto': 'Full auto'};
     final name = provider?['name'] as String? ?? 'Add agent';
     final radius = BorderRadius.circular(tokens.cornerRadius * 1.3);
@@ -1747,18 +1929,39 @@ class MachAgentWorkspacePaneState extends State<MachAgentWorkspacePane> {
                               iconOnly: tiny,
                               onSelected: _onProviderChanged,
                             ),
-                            if (models.length > 1)
+                            if (modelMenuEntries.length > 1)
                               _composerMenu(
                                 tokens,
                                 small: small,
                                 id: 'model',
                                 tooltip: 'Model',
                                 value: _selectedModel,
-                                label: _selectedModel.isEmpty ? 'Default model' : _selectedModel,
-                                options: {for (final m in models) m: m.isEmpty ? 'Default model' : m},
+                                label: _modelDisplayName(modelOptions, _selectedModel),
+                                options: modelMenuEntries,
                                 icon: tiny ? const Icon(Icons.layers_outlined, size: 16) : null,
                                 iconOnly: tiny,
+                                menuKey: _modelMenuKey,
+                                dividerBeforeKeys: modelDividers,
                                 onSelected: _onModelChanged,
+                              ),
+                            if (effortLevels.isNotEmpty)
+                              _composerMenu(
+                                tokens,
+                                small: small,
+                                id: 'effort',
+                                tooltip: 'Reasoning effort',
+                                value: _selectedEffort,
+                                label: _selectedEffort.isEmpty
+                                    ? (defaultEffort.isNotEmpty ? _formatEffortLabel(defaultEffort) : 'Effort')
+                                    : _formatEffortLabel(_selectedEffort),
+                                options: effortMenuEntries,
+                                icon: Icon(
+                                  Icons.psychology_outlined,
+                                  size: 16,
+                                  color: _selectedEffort.isEmpty ? tokens.textSecondary : tokens.accent,
+                                ),
+                                iconOnly: tiny,
+                                onSelected: _onEffortChanged,
                               ),
                             _composerMenu(
                               tokens,

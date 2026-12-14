@@ -80,7 +80,7 @@ func registerAgentCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "agent.upsertProvider",
 		Summary:     "Add or update a built-in or custom CLI AI coding agent provider in ~/.mach/agents.json",
-		ParamSchema: `{"id": "optional string", "kind": "claude|codex|gemini|antigravity|agy|grok|copilot|opencode|aider|custom", "name": "optional string", "binaryPath": "optional string", "defaultModel": "optional string", "models": "optional []string", "permissionMode": "optional default|auto-edit|full-auto", "protocol": "optional claude-stream-json|codex-jsonl|gemini-stream-json|antigravity-stream-json|plain", "extraArgs": "optional []string", "env": "optional map[string]string", "enabled": "optional bool", "description": "optional string"}`,
+		ParamSchema: `{"id": "optional string", "kind": "claude|codex|gemini|antigravity|agy|grok|copilot|opencode|aider|custom", "name": "optional string", "binaryPath": "optional string", "defaultModel": "optional string", "defaultEffort": "optional string", "models": "optional []string", "permissionMode": "optional default|auto-edit|full-auto", "protocol": "optional claude-stream-json|codex-jsonl|gemini-stream-json|antigravity-stream-json|plain", "extraArgs": "optional []string", "env": "optional map[string]string", "enabled": "optional bool", "description": "optional string"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				ID             string            `json:"id"`
@@ -89,6 +89,7 @@ func registerAgentCommands(reg *CommandRegistry) {
 				Description    string            `json:"description"`
 				BinaryPath     string            `json:"binaryPath"`
 				DefaultModel   string            `json:"defaultModel"`
+				DefaultEffort  string            `json:"defaultEffort"`
 				Models         []string          `json:"models"`
 				PermissionMode string            `json:"permissionMode"`
 				Protocol       string            `json:"protocol"`
@@ -113,6 +114,7 @@ func registerAgentCommands(reg *CommandRegistry) {
 				Description:    p.Description,
 				BinaryPath:     p.BinaryPath,
 				DefaultModel:   p.DefaultModel,
+				DefaultEffort:  p.DefaultEffort,
 				Models:         p.Models,
 				PermissionMode: p.PermissionMode,
 				Protocol:       p.Protocol,
@@ -173,12 +175,13 @@ func registerAgentCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "agent.createThread",
 		Summary:     "Create a new AI agent conversation thread in the active workspace",
-		ParamSchema: `{"title": "optional string", "providerId": "optional string", "model": "optional string", "permissionMode": "optional default|auto-edit|full-auto"}`,
+		ParamSchema: `{"title": "optional string", "providerId": "optional string", "model": "optional string", "effort": "optional string", "permissionMode": "optional default|auto-edit|full-auto"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				Title          string `json:"title"`
 				ProviderID     string `json:"providerId"`
 				Model          string `json:"model"`
+				Effort         string `json:"effort"`
 				PermissionMode string `json:"permissionMode"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
@@ -187,7 +190,7 @@ func registerAgentCommands(reg *CommandRegistry) {
 			s.mu.RLock()
 			wsRoot := s.workspace.RootDir
 			s.mu.RUnlock()
-			th, err := s.agentMgr.CreateThread(p.Title, p.ProviderID, p.Model, p.PermissionMode, wsRoot)
+			th, err := s.agentMgr.CreateThread(p.Title, p.ProviderID, p.Model, p.Effort, p.PermissionMode, wsRoot)
 			if err != nil {
 				return nil, mapAgentErr(err)
 			}
@@ -220,20 +223,21 @@ func registerAgentCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "agent.updateThread",
-		Summary:     "Update an AI agent thread's title, provider, model, or permission mode",
-		ParamSchema: `{"threadId": "string", "title": "optional string", "providerId": "optional string", "model": "optional string", "permissionMode": "optional default|auto-edit|full-auto"}`,
+		Summary:     "Update an AI agent thread's title, provider, model, effort, or permission mode",
+		ParamSchema: `{"threadId": "string", "title": "optional string", "providerId": "optional string", "model": "optional string", "effort": "optional string", "permissionMode": "optional default|auto-edit|full-auto"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				ThreadID       string  `json:"threadId"`
 				Title          *string `json:"title"`
 				ProviderID     *string `json:"providerId"`
 				Model          *string `json:"model"`
+				Effort         *string `json:"effort"`
 				PermissionMode *string `json:"permissionMode"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
 			}
-			th, err := s.agentMgr.UpdateThread(p.ThreadID, p.Title, p.ProviderID, p.Model, p.PermissionMode)
+			th, err := s.agentMgr.UpdateThread(p.ThreadID, p.Title, p.ProviderID, p.Model, p.Effort, p.PermissionMode)
 			if err != nil {
 				return nil, mapAgentErr(err)
 			}
@@ -267,12 +271,13 @@ func registerAgentCommands(reg *CommandRegistry) {
 	reg.Register(CommandSpec{
 		ID:          "agent.send",
 		Summary:     "Send a prompt (with optional file attachments) to an AI coding agent and start streaming its reply",
-		ParamSchema: `{"threadId": "optional string", "providerId": "optional string", "model": "optional string", "permissionMode": "optional default|auto-edit|full-auto", "prompt": "string", "attachments": "optional [{path, startLine, endLine, excerpt}]"}`,
+		ParamSchema: `{"threadId": "optional string", "providerId": "optional string", "model": "optional string", "effort": "optional string", "permissionMode": "optional default|auto-edit|full-auto", "prompt": "string", "attachments": "optional [{path, startLine, endLine, excerpt}]"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				ThreadID       string              `json:"threadId"`
 				ProviderID     string              `json:"providerId"`
 				Model          string              `json:"model"`
+				Effort         string              `json:"effort"`
 				PermissionMode string              `json:"permissionMode"`
 				Prompt         string              `json:"prompt"`
 				Attachments    []agents.Attachment `json:"attachments"`
@@ -296,6 +301,7 @@ func registerAgentCommands(reg *CommandRegistry) {
 				ThreadID:       p.ThreadID,
 				ProviderID:     p.ProviderID,
 				Model:          p.Model,
+				Effort:         p.Effort,
 				PermissionMode: p.PermissionMode,
 				Prompt:         p.Prompt,
 				Attachments:    p.Attachments,
