@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,25 +188,33 @@ func TestM6AlphaSelfHostingFlutterDartWorkflow(t *testing.T) {
 		t.Fatalf("expected attached flutter daemon app session, got %+v", ds)
 	}
 
+	// Measure the same p95 budget as the daemon test, including the first
+	// atomic save, Local History, and the round trip to the live helper.
+	const saves = 25
+	var latencies [saves]time.Duration
 	insRaw, _ := json.Marshal(map[string]any{"docId": mainDart, "offset": 0, "text": "// brokenCall()\n"})
-	if _, err := s.Dispatch("doc.insert", insRaw); err != nil {
-		t.Fatalf("doc.insert: %v", err)
-	}
-
-	saveStart := time.Now()
 	saveRaw, _ := json.Marshal(map[string]any{"docId": mainDart})
-	saveRes, err := s.Dispatch("doc.save", saveRaw)
-	saveReloadMs := float64(time.Since(saveStart).Microseconds()) / 1000.0
-	if err != nil {
-		t.Fatalf("doc.save: %v", err)
+	for i := range latencies {
+		if _, err := s.Dispatch("doc.insert", insRaw); err != nil {
+			t.Fatalf("doc.insert: %v", err)
+		}
+		start := time.Now()
+		saveRes, err := s.Dispatch("doc.save", saveRaw)
+		latencies[i] = time.Since(start)
+		if err != nil {
+			t.Fatalf("doc.save: %v", err)
+		}
+		sm := saveRes.(map[string]any)
+		rep, _ := sm["hotReloadReport"].(*langflutter.HotReloadReport)
+		if sm["triggeredHotReload"] != true || rep == nil || !rep.DaemonAttached || rep.Status != "ok" {
+			t.Fatalf("expected live Stateful Hot Reload on doc.save, got %+v", sm)
+		}
 	}
-	sm := saveRes.(map[string]any)
-	rep := sm["hotReloadReport"].(*langflutter.HotReloadReport)
-	if sm["triggeredHotReload"] != true || rep == nil || !rep.DaemonAttached || rep.Status != "ok" {
-		t.Fatalf("expected live Stateful Hot Reload on doc.save, got %+v", sm)
-	}
-	if saveReloadMs > 50.0 {
-		t.Fatalf("P7 doc.save -> Hot Reload took %.2fms > 50ms", saveReloadMs)
+	slices.Sort(latencies[:])
+	p95 := latencies[saves*95/100]
+	t.Logf("P7 doc.save -> Hot Reload: p50=%v p95=%v max=%v", latencies[saves/2], p95, latencies[saves-1])
+	if p95 > 50*time.Millisecond {
+		t.Fatalf("P7 doc.save -> Hot Reload p95=%v > 50ms", p95)
 	}
 
 	// Verify live Dart LSP diagnostic reached EditorDisplaySnapshot.
