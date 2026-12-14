@@ -2,7 +2,6 @@ package vfs
 
 import (
 	"io"
-	"os"
 	"time"
 )
 
@@ -45,8 +44,9 @@ func readFileShared(path string) ([]byte, error) {
 // the Go toolchain's robustio package) because an external process, such as
 // antivirus or a search indexer, can briefly hold either file. Everywhere else
 // it is a plain os.Rename.
+// On Windows the rename itself uses POSIX semantics where available (see platformRename).
 func renameReplace(oldPath, newPath string) error {
-	return renameWithRetry(os.Rename, isTransientRenameErr, oldPath, newPath, renameRetryBudget, renameAccessDeniedLimit)
+	return renameWithRetry(platformRename, isTransientRenameErr, oldPath, newPath, renameRetryBudget, renameAccessDeniedLimit)
 }
 
 func renameWithRetry(
