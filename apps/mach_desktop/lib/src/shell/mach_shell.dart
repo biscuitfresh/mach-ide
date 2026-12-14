@@ -38,6 +38,7 @@ import 'side_by_side_diff_dialog.dart';
 import 'terminal_panel.dart';
 import 'three_way_merge_dialog.dart';
 import 'tools_profiler_panels.dart';
+import 'update_dialog.dart';
 import 'vcs_panel.dart';
 import 'welcome_screen.dart';
 
@@ -153,7 +154,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   String _markdownPreviewText = '';
   Map<String, dynamic>? _lastHttpResponse;
   String _updateAvailableVersion = '';
-  String _updateReleaseUrl = '';
+  Map<String, dynamic>? _updateInfo;
 
   TerminalTabSession? get _activeTerminalTab {
     if (_terminalTabs.isEmpty) return null;
@@ -450,6 +451,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       Future<void>.microtask(_bootstrapFromDaemon);
       Future<void>.microtask(_checkForUpdatesOnStartup);
     } else {
+      Future<void>.microtask(_checkForUpdatesOnStartup);
       Future<void>.microtask(() async {
         try {
           await _loadKeymapAndJobs();
@@ -875,15 +877,37 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       if (!mounted || raw is! Map<String, dynamic>) return;
       if (raw['updateAvailable'] == true) {
         final String latest = (raw['latestVersion'] as String?) ?? '';
-        final String url = (raw['releaseUrl'] as String?) ?? '';
         if (latest.isNotEmpty) {
           setState(() {
             _updateAvailableVersion = latest;
-            _updateReleaseUrl = url;
+            _updateInfo = Map<String, dynamic>.from(raw);
           });
         }
       }
     } catch (_) {}
+  }
+
+  Future<void> _openUpdateDialog({bool forceRefresh = false}) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext ctx) => MachUpdateDialog(
+        client: widget.client,
+        currentVersion: kMachVersion,
+        initialCheckResult: forceRefresh ? null : _updateInfo,
+        onQuitToFinishUpdate: () async {
+          try {
+            await widget.client.dispatchCommand('doc.saveAll', const <String, dynamic>{'reason': 'update'});
+          } catch (_) {}
+          if (widget.client is UnixSocketEngineClient) {
+            exit(0);
+          } else if (mounted) {
+            setState(() => _statusMessage = 'Ready to restart Mach IDE to finish update.');
+          }
+        },
+      ),
+    );
   }
 
   Future<void> _splitTerminalSession() async {
@@ -4296,6 +4320,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         client: widget.client,
         initialPrefs: initialPrefs,
         initialSection: initialSection,
+        onCheckForUpdates: () => unawaited(_openUpdateDialog(forceRefresh: true)),
       ),
     );
     if (updated == null || !mounted) return;
@@ -11807,45 +11832,44 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       style: TextStyle(color: tokens.textSecondary, fontSize: statusFont),
                     ),
                   ),
-                  if (_updateAvailableVersion.isNotEmpty) ...<Widget>[
-                    const SizedBox(width: 12),
-                    Tooltip(
-                      message: 'New Mach IDE release available: $_updateReleaseUrl (click to copy URL)',
-                      child: InkWell(
-                        key: const Key('mach_update_available_pill'),
-                        borderRadius: BorderRadius.circular(4),
-                        onTap: () async {
-                          final String url = _updateReleaseUrl.isNotEmpty
-                              ? _updateReleaseUrl
-                              : 'https://github.com/biscuitfresh/mach-ide/releases';
-                          await Clipboard.setData(ClipboardData(text: url));
-                          if (mounted) {
-                            setState(() => _statusMessage = 'Copied release URL: $url');
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: tokens.accent.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(color: tokens.accent),
-                          ),
-                          child: Text(
-                            'Update v$_updateAvailableVersion',
-                            style: TextStyle(
-                              color: tokens.accent,
-                              fontSize: (statusFont - 0.5).clamp(10.5, 15.0),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
           ),
+          if (_updateAvailableVersion.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 10),
+            Tooltip(
+              message: 'Mach IDE v$_updateAvailableVersion is available — click to review & install',
+              child: InkWell(
+                key: const Key('mach_update_available_pill'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => unawaited(_openUpdateDialog()),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: tokens.accent.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: tokens.accent),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.system_update_alt, size: (statusFont - 0.5).clamp(11.0, 15.0), color: tokens.accent),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Update v$_updateAvailableVersion',
+                        style: TextStyle(
+                          color: tokens.accent,
+                          fontSize: (statusFont - 0.5).clamp(10.5, 15.0),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(width: 10),
           InkWell(
             onTap: () => _adjustZoom(-0.10),

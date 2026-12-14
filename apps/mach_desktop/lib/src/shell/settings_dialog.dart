@@ -15,11 +15,13 @@ class MachSettingsDialog extends StatefulWidget {
     required this.client,
     required this.initialPrefs,
     this.initialSection = 'general',
+    this.onCheckForUpdates,
   });
 
   final MachEngineClient client;
   final Map<String, dynamic> initialPrefs;
   final String initialSection;
+  final VoidCallback? onCheckForUpdates;
 
   @override
   State<MachSettingsDialog> createState() => _MachSettingsDialogState();
@@ -664,6 +666,27 @@ class _MachSettingsDialogState extends State<MachSettingsDialog> {
           value: _checkForUpdates,
           onChanged: (bool v) => setState(() => _checkForUpdates = v),
         ),
+        if (widget.onCheckForUpdates != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const Key('mach_settings_check_updates_now_btn'),
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  widget.onCheckForUpdates!.call();
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: tokens.accent,
+                  side: BorderSide(color: tokens.borderSubtle),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                ),
+                icon: const Icon(Icons.system_update_alt, size: 14),
+                label: const Text('Check for Updates Now…', style: TextStyle(fontSize: 12)),
+              ),
+            ),
+          ),
         _stepperRow(
           tokens,
           label: 'Undo History Depth',

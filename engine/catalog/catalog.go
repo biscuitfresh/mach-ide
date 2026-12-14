@@ -254,5 +254,7 @@ func Items() []Item {
 		{ID: "workspace.inspect", Menu: "Help", MenuPath: []string{"Help", "Inspect Workspace"}, Label: "Inspect Workspace", ExpectedReach: ReachEngine},
 		{ID: "session.ping", Menu: "Help", MenuPath: []string{"Help", "Engine Health Ping"}, Label: "Engine Health Ping", ExpectedReach: ReachEngine},
 		{ID: "session.checkUpdate", Menu: "Help", MenuPath: []string{"Help", "Check for Updates…"}, Label: "Check for Updates…", ExpectedReach: ReachEngine},
+		{ID: "session.installUpdate", Menu: "Help", MenuPath: []string{"Help", "Install Update…"}, Label: "Install Approved Update…", ExpectedReach: ReachEngine},
+		{ID: "session.updateStatus", Menu: "Help", MenuPath: []string{"Help", "Update Progress Status"}, Label: "Update Progress Status", ExpectedReach: ReachEngine},
 	}
 }

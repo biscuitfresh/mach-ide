@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	defaultCurrentVersion    = "1.6.1"
+	defaultCurrentVersion    = "1.7.0"
 	defaultGithubReleaseAPI  = "https://api.github.com/repos/biscuitfresh/mach-ide/releases/latest"
 	defaultGithubReleasesURL = "https://github.com/biscuitfresh/mach-ide/releases"
 )
@@ -63,7 +64,7 @@ func isNewerSemver(current, candidate string) bool {
 
 func isAllowedUpdateEndpoint(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || u.User != nil {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -74,6 +75,123 @@ func isAllowedUpdateEndpoint(raw string) bool {
 		return true
 	}
 	return false
+}
+
+func isAllowedUpdateDownloadURL(raw string) bool {
+	if strings.ContainsRune(raw, '\x00') {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "https" {
+		switch host {
+		case "github.com",
+			"api.github.com",
+			"objects.githubusercontent.com",
+			"release-assets.githubusercontent.com",
+			"github-releases.githubusercontent.com":
+			return true
+		}
+		return false
+	}
+	if u.Scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		return true
+	}
+	return false
+}
+
+type githubReleaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}
+
+type selectedReleaseAsset struct {
+	Asset          githubReleaseAsset
+	ChecksumsURL   string
+	CanAutoInstall bool
+	Strategy       string // "deb-pkexec" | "macos-app-zip" | "macos-dmg" | "windows-inno-setup" | "manual"
+	Reason         string
+}
+
+func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) selectedReleaseAsset {
+	var out selectedReleaseAsset
+	out.Strategy = "manual"
+
+	for _, a := range assets {
+		if strings.EqualFold(strings.TrimSpace(a.Name), "SHA256SUMS.txt") &&
+			isAllowedUpdateDownloadURL(a.BrowserDownloadURL) {
+			out.ChecksumsURL = strings.TrimSpace(a.BrowserDownloadURL)
+			break
+		}
+	}
+
+	pick := func(match func(lower string) bool) (githubReleaseAsset, bool) {
+		for _, a := range assets {
+			lower := strings.ToLower(strings.TrimSpace(a.Name))
+			if match(lower) && isAllowedUpdateDownloadURL(a.BrowserDownloadURL) {
+				return a, true
+			}
+		}
+		return githubReleaseAsset{}, false
+	}
+
+	switch strings.ToLower(goos) {
+	case "linux":
+		archSuffix := "_" + strings.ToLower(goarch) + ".deb"
+		if a, ok := pick(func(l string) bool { return strings.HasSuffix(l, archSuffix) }); ok {
+			out.Asset = a
+			out.CanAutoInstall = true
+			out.Strategy = "deb-pkexec"
+			return out
+		}
+		if a, ok := pick(func(l string) bool { return strings.Contains(l, "linux-"+strings.ToLower(goarch)) && strings.HasSuffix(l, ".tar.gz") }); ok {
+			out.Asset = a
+			out.CanAutoInstall = false
+			out.Strategy = "manual"
+			out.Reason = fmt.Sprintf("No .deb installer found for linux/%s; download the archive from GitHub Releases.", goarch)
+			return out
+		}
+		out.Reason = fmt.Sprintf("No Linux (%s) installer asset found in this release.", goarch)
+
+	case "darwin":
+		if a, ok := pick(func(l string) bool { return strings.HasSuffix(l, "-macos.zip") }); ok {
+			out.Asset = a
+			out.CanAutoInstall = true
+			out.Strategy = "macos-app-zip"
+			return out
+		}
+		if a, ok := pick(func(l string) bool { return strings.HasSuffix(l, ".dmg") }); ok {
+			out.Asset = a
+			out.CanAutoInstall = true
+			out.Strategy = "macos-dmg"
+			return out
+		}
+		out.Reason = "No macOS .zip or .dmg installer asset found in this release."
+
+	case "windows":
+		if a, ok := pick(func(l string) bool { return strings.HasSuffix(l, "-setup.exe") || strings.HasSuffix(l, ".exe") }); ok {
+			out.Asset = a
+			out.CanAutoInstall = true
+			out.Strategy = "windows-inno-setup"
+			return out
+		}
+		if a, ok := pick(func(l string) bool { return strings.Contains(l, "windows") && strings.HasSuffix(l, ".zip") }); ok {
+			out.Asset = a
+			out.CanAutoInstall = false
+			out.Strategy = "manual"
+			out.Reason = "Only a portable .zip was found; extract it manually to update."
+			return out
+		}
+		out.Reason = "No Windows installer asset found in this release."
+
+	default:
+		out.Reason = fmt.Sprintf("Automatic update installation is not supported on %s/%s.", goos, goarch)
+	}
+	return out
 }
 
 func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
@@ -124,13 +242,16 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 
 	reg.Register(CommandSpec{
 		ID:          "session.checkUpdate",
-		Summary:     "Check GitHub Releases for a newer Mach IDE version (honors preferences.checkForUpdates)",
-		ParamSchema: `{"currentVersion": "optional string", "offline": "optional bool", "endpointUrl": "optional string"}`,
+		Summary:     "Check GitHub Releases for a newer Mach IDE version and matching OS installer asset (honors preferences.checkForUpdates unless forced)",
+		ParamSchema: `{"currentVersion": "optional string", "offline": "optional bool", "force": "optional bool", "endpointUrl": "optional string", "targetOs": "optional string", "targetArch": "optional string"}`,
 		Run: func(s *Session, raw json.RawMessage) (any, error) {
 			var p struct {
 				CurrentVersion string `json:"currentVersion"`
 				Offline        bool   `json:"offline"`
+				Force          bool   `json:"force"`
 				EndpointURL    string `json:"endpointUrl"`
+				TargetOS       string `json:"targetOs"`
+				TargetArch     string `json:"targetArch"`
 			}
 			if err := decodeStrict(raw, &p); err != nil {
 				return nil, err
@@ -146,13 +267,15 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 			s.mu.RLock()
 			enabled := s.prefs.CheckForUpdates
 			s.mu.RUnlock()
-			if !enabled {
+			if !enabled && !p.Force {
 				return map[string]any{
 					"enabled":         false,
 					"checked":         false,
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 				}, nil
 			}
@@ -163,6 +286,8 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 				}, nil
 			}
@@ -175,7 +300,7 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 				return nil, fmt.Errorf("%w: endpointUrl must target api.github.com or loopback", ErrInvalidParams)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 			if err != nil {
@@ -184,7 +309,7 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("User-Agent", "Mach-IDE/"+cur)
 
-			resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 			if err != nil {
 				return map[string]any{
 					"enabled":         true,
@@ -192,6 +317,8 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 					"error":           err.Error(),
 				}, nil
@@ -204,11 +331,13 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 					"error":           fmt.Sprintf("HTTP %d", resp.StatusCode),
 				}, nil
 			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
 			if err != nil {
 				return map[string]any{
 					"enabled":         true,
@@ -216,14 +345,18 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 					"error":           err.Error(),
 				}, nil
 			}
 			var release struct {
-				TagName string `json:"tag_name"`
-				HTMLURL string `json:"html_url"`
-				Name    string `json:"name"`
+				TagName string               `json:"tag_name"`
+				HTMLURL string               `json:"html_url"`
+				Name    string               `json:"name"`
+				Body    string               `json:"body"`
+				Assets  []githubReleaseAsset `json:"assets"`
 			}
 			if err := json.Unmarshal(body, &release); err != nil {
 				return map[string]any{
@@ -232,6 +365,8 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 					"currentVersion":  cur,
 					"latestVersion":   cur,
 					"updateAvailable": false,
+					"canAutoInstall":  false,
+					"installStrategy": "manual",
 					"releaseUrl":      defaultGithubReleasesURL,
 					"error":           "invalid release JSON",
 				}, nil
@@ -241,6 +376,19 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 			if relURL == "" {
 				relURL = defaultGithubReleasesURL
 			}
+			targetOS := strings.TrimSpace(p.TargetOS)
+			if targetOS == "" {
+				targetOS = runtime.GOOS
+			}
+			targetArch := strings.TrimSpace(p.TargetArch)
+			if targetArch == "" {
+				targetArch = runtime.GOARCH
+			}
+			sel := selectReleaseAsset(release.Assets, targetOS, targetArch)
+			notes := strings.TrimSpace(release.Body)
+			if len(notes) > 16000 {
+				notes = notes[:16000] + "\n…"
+			}
 			return map[string]any{
 				"enabled":         true,
 				"checked":         true,
@@ -248,8 +396,16 @@ func registerTier3WorkspaceToolsCommands(reg *CommandRegistry) {
 				"latestVersion":   strings.TrimPrefix(latest, "v"),
 				"tagName":         latest,
 				"releaseName":     strings.TrimSpace(release.Name),
+				"releaseNotes":    notes,
 				"updateAvailable": isNewerSemver(cur, latest),
 				"releaseUrl":      relURL,
+				"assetName":       sel.Asset.Name,
+				"assetUrl":        sel.Asset.BrowserDownloadURL,
+				"assetSize":       sel.Asset.Size,
+				"checksumsUrl":    sel.ChecksumsURL,
+				"canAutoInstall":  sel.CanAutoInstall,
+				"installStrategy": sel.Strategy,
+				"installReason":   sel.Reason,
 			}, nil
 		},
 	})
