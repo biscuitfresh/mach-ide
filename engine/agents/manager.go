@@ -40,6 +40,7 @@ type Manager struct {
 
 	lookPath     LookPathFunc
 	probeVersion ProbeVersionFunc
+	probeModels  ProbeModelsFunc
 }
 
 // ManagerOptions customizes storage and binary probing (used for tests and OSFS).
@@ -48,6 +49,7 @@ type ManagerOptions struct {
 	PersistEnabled   bool
 	LookPath         LookPathFunc
 	ProbeVersion     ProbeVersionFunc
+	ProbeModels      ProbeModelsFunc
 }
 
 // NewManager constructs an Agent Manager. When PersistEnabled is true, it loads
@@ -61,6 +63,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		persistEnabled:   opts.PersistEnabled,
 		lookPath:         opts.LookPath,
 		probeVersion:     opts.ProbeVersion,
+		probeModels:      opts.ProbeModels,
 	}
 	if m.persistEnabled {
 		if m.globalConfigPath == "" {
@@ -129,6 +132,7 @@ func (m *Manager) saveGlobalConfigLocked() {
 			p.Installed = false
 			p.ResolvedBin = ""
 			p.Version = ""
+			p.ModelOptions = nil
 			cfg.Providers = append(cfg.Providers, p)
 		}
 	}
@@ -241,9 +245,10 @@ func (m *Manager) Discover(ctx context.Context, refresh bool) []DetectedAgent {
 	}
 	lookPath := m.lookPath
 	probeVersion := m.probeVersion
+	probeModels := m.probeModels
 	m.mu.RUnlock()
 
-	detected := DiscoverTemplates(ctx, lookPath, probeVersion, byKind)
+	detected := DiscoverTemplatesWithModels(ctx, lookPath, probeVersion, probeModels, byKind)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -259,14 +264,22 @@ func (m *Manager) Discover(ctx context.Context, refresh bool) []DetectedAgent {
 				continue
 			}
 			tpl, _ := TemplateByKind(det.Kind)
+			seededModels := append([]string(nil), det.SuggestedModels...)
+			if len(seededModels) == 0 {
+				seededModels = append([]string(nil), tpl.SuggestedModels...)
+			}
+			defaultModel := tpl.DefaultModel
+			if len(det.ModelOptions) > 0 && defaultModel != "" && !modelOptionsContain(det.ModelOptions, defaultModel) {
+				defaultModel = ""
+			}
 			p := ProviderConfig{
 				ID:             det.Kind,
 				Kind:           det.Kind,
 				Name:           det.Name,
 				Description:    det.Description,
 				BinaryPath:     det.BinaryPath,
-				DefaultModel:   tpl.DefaultModel,
-				Models:         append([]string(nil), tpl.SuggestedModels...),
+				DefaultModel:   defaultModel,
+				Models:         seededModels,
 				PermissionMode: PermissionDefault,
 				Protocol:       det.Protocol,
 				Enabled:        true,
@@ -300,6 +313,9 @@ func (m *Manager) annotateDetectedLocked(raw []DetectedAgent) []DetectedAgent {
 		cp := d
 		if d.SuggestedModels != nil {
 			cp.SuggestedModels = append([]string(nil), d.SuggestedModels...)
+		}
+		if d.ModelOptions != nil {
+			cp.ModelOptions = CloneModelOptions(d.ModelOptions)
 		}
 		if cfg, ok := byKind[d.Kind]; ok {
 			cp.Configured = true
@@ -349,11 +365,20 @@ func (m *Manager) ListProviders(ctx context.Context) []ProviderConfig {
 			cp.Installed = det.Installed
 			cp.ResolvedBin = det.BinaryPath
 			cp.Version = det.Version
+			if len(det.ModelOptions) > 0 {
+				cp.ModelOptions = mergeProviderModelOptions(det.ModelOptions, cp.Models, cp.Kind)
+				if len(cp.Models) == 0 || matchesTemplateModels(cp.Kind, cp.Models) {
+					cp.Models = ModelIDsFromOptions(cp.ModelOptions)
+				}
+			}
 		} else if strings.TrimSpace(cp.BinaryPath) != "" {
 			if resolved, _, ok := lookPath(cp.BinaryPath); ok {
 				cp.Installed = true
 				cp.ResolvedBin = resolved
 			}
+		}
+		if len(cp.ModelOptions) == 0 && len(cp.Models) > 0 {
+			cp.ModelOptions = FallbackModelOptions(cp.Models)
 		}
 		out = append(out, cp)
 	}
@@ -449,6 +474,7 @@ func (m *Manager) UpsertProvider(cfg ProviderConfig) (ProviderConfig, error) {
 		Description:    desc,
 		BinaryPath:     bin,
 		DefaultModel:   defaultModel,
+		DefaultEffort:  NormalizeEffort(cfg.DefaultEffort),
 		Models:         append([]string(nil), models...),
 		PermissionMode: NormalizePermissionMode(cfg.PermissionMode),
 		Protocol:       proto,
@@ -531,6 +557,7 @@ func (m *Manager) ListThreads() []ThreadSummary {
 			Title:        th.Title,
 			ProviderID:   th.ProviderID,
 			Model:        th.Model,
+			Effort:       th.Effort,
 			MessageCount: len(th.Messages),
 			LastPreview:  preview,
 			Running:      th.Running,
@@ -546,9 +573,9 @@ func (m *Manager) ListThreads() []ThreadSummary {
 	return out
 }
 
-// CreateThread creates a new conversation thread bound to a provider and optional model.
-func (m *Manager) CreateThread(title, providerID, model, permissionMode, workingDir string) (Thread, error) {
-	if strings.ContainsRune(title, '\x00') || strings.ContainsRune(model, '\x00') || strings.ContainsRune(workingDir, '\x00') {
+// CreateThread creates a new conversation thread bound to a provider and optional model/effort.
+func (m *Manager) CreateThread(title, providerID, model, effort, permissionMode, workingDir string) (Thread, error) {
+	if strings.ContainsRune(title, '\x00') || strings.ContainsRune(model, '\x00') || strings.ContainsRune(effort, '\x00') || strings.ContainsRune(workingDir, '\x00') {
 		return Thread{}, fmt.Errorf("%w: input contains NUL byte", ErrInvalidInput)
 	}
 
@@ -569,11 +596,15 @@ func (m *Manager) CreateThread(title, providerID, model, permissionMode, working
 		}
 	}
 	effModel := strings.TrimSpace(model)
+	effEffort := NormalizeEffort(effort)
 	effPerm := strings.TrimSpace(permissionMode)
 	if pid != "" {
 		if p, ok := m.providers[pid]; ok {
 			if effModel == "" {
 				effModel = p.DefaultModel
+			}
+			if effEffort == "" {
+				effEffort = NormalizeEffort(p.DefaultEffort)
 			}
 			if effPerm == "" {
 				effPerm = p.PermissionMode
@@ -596,6 +627,7 @@ func (m *Manager) CreateThread(title, providerID, model, permissionMode, working
 		Title:          tTitle,
 		ProviderID:     pid,
 		Model:          effModel,
+		Effort:         effEffort,
 		PermissionMode: effPerm,
 		WorkingDir:     wd,
 		Messages:       []Message{},
@@ -623,8 +655,8 @@ func (m *Manager) GetThread(threadID string) (Thread, error) {
 	return cloneThread(th), nil
 }
 
-// UpdateThread updates a thread's title, provider, model, or permission mode.
-func (m *Manager) UpdateThread(threadID string, title, providerID, model, permissionMode *string) (Thread, error) {
+// UpdateThread updates a thread's title, provider, model, effort, or permission mode.
+func (m *Manager) UpdateThread(threadID string, title, providerID, model, effort, permissionMode *string) (Thread, error) {
 	cleanID := strings.TrimSpace(threadID)
 	if cleanID == "" {
 		return Thread{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
@@ -657,6 +689,12 @@ func (m *Manager) UpdateThread(threadID string, title, providerID, model, permis
 			return Thread{}, fmt.Errorf("%w: model contains NUL byte", ErrInvalidInput)
 		}
 		th.Model = strings.TrimSpace(*model)
+	}
+	if effort != nil {
+		if strings.ContainsRune(*effort, '\x00') {
+			return Thread{}, fmt.Errorf("%w: effort contains NUL byte", ErrInvalidInput)
+		}
+		th.Effort = NormalizeEffort(*effort)
 	}
 	if permissionMode != nil && strings.TrimSpace(*permissionMode) != "" {
 		th.PermissionMode = NormalizePermissionMode(strings.TrimSpace(*permissionMode))
@@ -696,6 +734,7 @@ type SendRequest struct {
 	ThreadID       string
 	ProviderID     string
 	Model          string
+	Effort         string
 	PermissionMode string
 	Prompt         string
 	Attachments    []Attachment
@@ -729,6 +768,7 @@ func (m *Manager) Send(req SendRequest) (PollSnapshot, error) {
 			Title:          truncateText(firstNonEmptyLine(prompt), 64),
 			ProviderID:     strings.TrimSpace(req.ProviderID),
 			Model:          strings.TrimSpace(req.Model),
+			Effort:         NormalizeEffort(req.Effort),
 			PermissionMode: NormalizePermissionMode(req.PermissionMode),
 			WorkingDir:     strings.TrimSpace(req.WorkingDir),
 			Messages:       []Message{},
@@ -774,6 +814,11 @@ func (m *Manager) Send(req SendRequest) (PollSnapshot, error) {
 	} else if th.Model == "" {
 		th.Model = provider.DefaultModel
 	}
+	if strings.TrimSpace(req.Effort) != "" {
+		th.Effort = NormalizeEffort(req.Effort)
+	} else if th.Effort == "" {
+		th.Effort = NormalizeEffort(provider.DefaultEffort)
+	}
 	if strings.TrimSpace(req.PermissionMode) != "" {
 		th.PermissionMode = NormalizePermissionMode(req.PermissionMode)
 	} else if th.PermissionMode == "" {
@@ -807,6 +852,7 @@ func (m *Manager) Send(req SendRequest) (PollSnapshot, error) {
 		ProviderID:   provider.ID,
 		ProviderName: provider.Name,
 		Model:        th.Model,
+		Effort:       th.Effort,
 		CreatedAt:    now,
 	}
 	th.Messages = append(th.Messages, userMsg, assistantMsg)
@@ -844,11 +890,12 @@ func (m *Manager) Send(req SendRequest) (PollSnapshot, error) {
 	}
 
 	fullPrompt := FormatPromptWithAttachments(prompt, req.Attachments)
-	inv := BuildInvocation(
+	inv := BuildInvocationWithEffort(
 		provider,
 		resolvedBin,
 		fullPrompt,
 		th.Model,
+		th.Effort,
 		th.PermissionMode,
 		th.ExternalSessionID,
 		th.WorkingDir,
@@ -1120,11 +1167,63 @@ func cloneProvider(p ProviderConfig) ProviderConfig {
 	if p.Models != nil {
 		cp.Models = append([]string(nil), p.Models...)
 	}
+	if p.ModelOptions != nil {
+		cp.ModelOptions = CloneModelOptions(p.ModelOptions)
+	}
 	if p.ExtraArgs != nil {
 		cp.ExtraArgs = append([]string(nil), p.ExtraArgs...)
 	}
 	cp.Env = cloneStringMap(p.Env)
 	return cp
+}
+
+func modelOptionsContain(opts []ModelOption, id string) bool {
+	for _, opt := range opts {
+		if opt.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesTemplateModels(kind string, models []string) bool {
+	tpl, ok := TemplateByKind(kind)
+	if !ok || len(models) != len(tpl.SuggestedModels) {
+		return false
+	}
+	for i := range models {
+		if models[i] != tpl.SuggestedModels[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeProviderModelOptions(live []ModelOption, configured []string, kind string) []ModelOption {
+	out := CloneModelOptions(live)
+	if len(configured) == 0 || matchesTemplateModels(kind, configured) {
+		return out
+	}
+	seen := make(map[string]struct{}, len(out))
+	for _, opt := range out {
+		seen[opt.ID] = struct{}{}
+	}
+	for _, raw := range configured {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, ModelOption{
+			ID:      id,
+			Name:    id,
+			Section: "main",
+		})
+	}
+	return out
 }
 
 func cloneThread(th *Thread) Thread {

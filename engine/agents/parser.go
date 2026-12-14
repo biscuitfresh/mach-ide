@@ -48,7 +48,7 @@ func FormatPromptWithAttachments(prompt string, attachments []Attachment) string
 }
 
 // BuildInvocation constructs the CLI command and arguments for executing a turn
-// against a configured coding agent.
+// against a configured coding agent without an explicit effort override.
 func BuildInvocation(
 	provider ProviderConfig,
 	binary string,
@@ -58,9 +58,28 @@ func BuildInvocation(
 	resumeSessionID string,
 	workingDir string,
 ) Invocation {
+	return BuildInvocationWithEffort(provider, binary, prompt, model, "", permissionMode, resumeSessionID, workingDir)
+}
+
+// BuildInvocationWithEffort constructs the CLI command and arguments for executing
+// a turn against a configured coding agent, including an optional reasoning effort level.
+func BuildInvocationWithEffort(
+	provider ProviderConfig,
+	binary string,
+	prompt string,
+	model string,
+	effort string,
+	permissionMode string,
+	resumeSessionID string,
+	workingDir string,
+) Invocation {
 	effectiveModel := strings.TrimSpace(model)
 	if effectiveModel == "" {
 		effectiveModel = strings.TrimSpace(provider.DefaultModel)
+	}
+	effectiveEffort := NormalizeEffort(effort)
+	if effectiveEffort == "" {
+		effectiveEffort = NormalizeEffort(provider.DefaultEffort)
 	}
 	perm := NormalizePermissionMode(permissionMode)
 	if strings.TrimSpace(permissionMode) == "" {
@@ -87,6 +106,9 @@ func BuildInvocation(
 		if effectiveModel != "" {
 			args = append(args, "--model", effectiveModel)
 		}
+		if effectiveEffort != "" {
+			args = append(args, "--effort", effectiveEffort)
+		}
 		if strings.TrimSpace(resumeSessionID) != "" {
 			args = append(args, "--resume", strings.TrimSpace(resumeSessionID))
 		}
@@ -104,6 +126,9 @@ func BuildInvocation(
 			if effectiveModel != "" {
 				args = append(args, "--model", effectiveModel)
 			}
+			if effectiveEffort != "" {
+				args = append(args, "-c", "model_reasoning_effort="+effectiveEffort)
+			}
 			switch perm {
 			case PermissionAutoEdit:
 				args = append(args, "--full-auto")
@@ -119,6 +144,9 @@ func BuildInvocation(
 			}
 			if effectiveModel != "" {
 				args = append(args, "--model", effectiveModel)
+			}
+			if effectiveEffort != "" {
+				args = append(args, "-c", "model_reasoning_effort="+effectiveEffort)
 			}
 			switch perm {
 			case PermissionAutoEdit:
@@ -152,6 +180,9 @@ func BuildInvocation(
 		if effectiveModel != "" {
 			args = append(args, "--model", effectiveModel)
 		}
+		if effectiveEffort != "" {
+			args = append(args, "--effort", effectiveEffort)
+		}
 		if id := strings.TrimSpace(resumeSessionID); id != "" {
 			args = append(args, "--conversation", id)
 		}
@@ -174,6 +205,9 @@ func BuildInvocation(
 		}
 		if effectiveModel != "" {
 			args = append(args, "--model", effectiveModel)
+		}
+		if effectiveEffort != "" {
+			args = append(args, "--reasoning-effort", effectiveEffort)
 		}
 		if strings.TrimSpace(resumeSessionID) != "" {
 			args = append(args, "--resume", strings.TrimSpace(resumeSessionID))
@@ -209,11 +243,12 @@ func BuildInvocation(
 		args = append(args, provider.ExtraArgs...)
 
 	default:
-		// Custom CLI agent: support `{prompt}` / `{model}` / `{cwd}` placeholders in ExtraArgs;
+		// Custom CLI agent: support `{prompt}` / `{model}` / `{effort}` / `{cwd}` placeholders in ExtraArgs;
 		// if no `{prompt}` placeholder is present, append prompt as the final positional argument.
 		hasPromptPlaceholder := false
 		for _, raw := range provider.ExtraArgs {
 			replaced := strings.ReplaceAll(raw, "{model}", effectiveModel)
+			replaced = strings.ReplaceAll(replaced, "{effort}", effectiveEffort)
 			replaced = strings.ReplaceAll(replaced, "{cwd}", workingDir)
 			if strings.Contains(replaced, "{prompt}") {
 				hasPromptPlaceholder = true

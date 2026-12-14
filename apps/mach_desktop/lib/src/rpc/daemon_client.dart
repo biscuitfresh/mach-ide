@@ -941,8 +941,38 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       'description': 'Anthropic Claude Code CLI with streaming JSON, tools, and session resume',
       'binaryPath': '/usr/local/bin/claude',
       'resolvedBin': '/usr/local/bin/claude',
-      'defaultModel': 'sonnet',
-      'models': <String>['sonnet', 'opus', 'haiku'],
+      'defaultModel': '',
+      'models': <String>['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-6'],
+      'modelOptions': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'claude-opus-5-5',
+          'name': 'Opus 5.5',
+          'section': 'main',
+          'effortLevels': <String>['low', 'medium', 'high', 'xhigh', 'max'],
+          'defaultEffort': 'medium',
+        },
+        <String, dynamic>{
+          'id': 'claude-sonnet-5-5',
+          'name': 'Sonnet 5.5',
+          'section': 'main',
+          'effortLevels': <String>['low', 'medium', 'high', 'xhigh', 'max'],
+          'defaultEffort': 'medium',
+        },
+        <String, dynamic>{
+          'id': 'claude-haiku-5-5',
+          'name': 'Haiku 5.5',
+          'section': 'main',
+          'effortLevels': <String>['low', 'medium', 'high'],
+          'defaultEffort': 'medium',
+        },
+        <String, dynamic>{
+          'id': 'claude-sonnet-4-6',
+          'name': 'Sonnet 4.6',
+          'section': 'overflow',
+          'effortLevels': <String>['low', 'medium', 'high'],
+          'defaultEffort': 'medium',
+        },
+      ],
       'permissionMode': 'default',
       'protocol': 'claude-stream-json',
       'enabled': true,
@@ -958,8 +988,31 @@ class FallbackPreviewEngineClient implements MachEngineClient {
       'description': 'OpenAI Codex CLI (`codex exec --json`) with reasoning traces and session resume',
       'binaryPath': '/usr/local/bin/codex',
       'resolvedBin': '/usr/local/bin/codex',
-      'defaultModel': 'gpt-5.4',
-      'models': <String>['gpt-5.4', 'gpt-5.3-codex', 'o3'],
+      'defaultModel': 'gpt-6.3-astra',
+      'models': <String>['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-astra'],
+      'modelOptions': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'gpt-6.3-astra',
+          'name': 'GPT-6.3-Astra',
+          'section': 'main',
+          'effortLevels': <String>['low', 'medium', 'high', 'xhigh', 'max'],
+          'defaultEffort': 'low',
+        },
+        <String, dynamic>{
+          'id': 'gpt-6.2-sol',
+          'name': 'GPT-6.2-Sol',
+          'section': 'main',
+          'effortLevels': <String>['low', 'medium', 'high', 'xhigh', 'max'],
+          'defaultEffort': 'low',
+        },
+        <String, dynamic>{
+          'id': 'gpt-6-astra',
+          'name': 'GPT-6-Astra',
+          'section': 'overflow',
+          'effortLevels': <String>['low', 'medium', 'high'],
+          'defaultEffort': 'medium',
+        },
+      ],
       'permissionMode': 'auto-edit',
       'protocol': 'codex-jsonl',
       'enabled': true,
@@ -2406,6 +2459,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
               : 'New chat',
           'providerId': pid,
           'model': (params['model'] as String?) ?? '',
+          'effort': (params['effort'] as String?) ?? '',
           'permissionMode': (params['permissionMode'] as String?) ?? 'default',
           'messages': <Map<String, dynamic>>[],
           'running': false,
@@ -2435,6 +2489,9 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           if (params['model'] is String) {
             t['model'] = (params['model'] as String).trim();
           }
+          if (params['effort'] is String) {
+            t['effort'] = (params['effort'] as String).trim();
+          }
           if (params['permissionMode'] is String && (params['permissionMode'] as String).trim().isNotEmpty) {
             t['permissionMode'] = (params['permissionMode'] as String).trim();
           }
@@ -2462,6 +2519,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
             'title': prompt.length > 48 ? '${prompt.substring(0, 47)}…' : prompt,
             'providerId': reqPid.isNotEmpty ? reqPid : (_previewAgentProviders.isNotEmpty ? _previewAgentProviders.first['id'] : 'claude'),
             'model': (params['model'] as String?) ?? '',
+            'effort': (params['effort'] as String?) ?? '',
             'permissionMode': (params['permissionMode'] as String?) ?? 'default',
             'messages': <Map<String, dynamic>>[],
             'running': false,
@@ -2472,6 +2530,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
         }
         if (reqPid.isNotEmpty) targetTh['providerId'] = reqPid;
         if ((params['model'] as String?)?.isNotEmpty == true) targetTh['model'] = params['model'];
+        if (params['effort'] is String) targetTh['effort'] = (params['effort'] as String).trim();
         final List<dynamic> msgs = targetTh['messages'] as List<dynamic>;
         if (msgs.isEmpty && (targetTh['title'] == 'New chat' || (targetTh['title'] as String).isEmpty)) {
           targetTh['title'] = prompt.length > 48 ? '${prompt.substring(0, 47)}…' : prompt;
@@ -2509,6 +2568,7 @@ class FallbackPreviewEngineClient implements MachEngineClient {
           'providerId': prov['id'],
           'providerName': prov['name'],
           'model': targetTh['model'] ?? prov['defaultModel'] ?? 'sonnet',
+          if ((targetTh['effort'] as String?)?.isNotEmpty == true) 'effort': targetTh['effort'],
           'durationMs': 420,
           'inputTokens': 240,
           'outputTokens': 88,

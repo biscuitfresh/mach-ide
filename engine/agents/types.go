@@ -30,36 +30,49 @@ const (
 	PermissionFullAuto = "full-auto"
 )
 
+// ModelOption describes an available model for an agent provider, including
+// human-readable display metadata, catalog section ("main" or "overflow"),
+// and supported reasoning/effort levels.
+type ModelOption struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	Section       string   `json:"section,omitempty"` // "main" (default) | "overflow"
+	EffortLevels  []string `json:"effortLevels,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+}
+
 // ProviderTemplate defines a well-known coding agent CLI that Mach can
 // auto-discover and add in one click (similar to T3 Code).
 type ProviderTemplate struct {
-	Kind            string   `json:"kind"`
-	Name            string   `json:"name"`
-	Description     string   `json:"description"`
-	BinaryNames     []string `json:"binaryNames"`
-	Protocol        string   `json:"protocol"`
-	DefaultModel    string   `json:"defaultModel,omitempty"`
-	SuggestedModels []string `json:"suggestedModels,omitempty"`
-	InstallHint     string   `json:"installHint"`
-	DocsURL         string   `json:"docsUrl,omitempty"`
+	Kind            string        `json:"kind"`
+	Name            string        `json:"name"`
+	Description     string        `json:"description"`
+	BinaryNames     []string      `json:"binaryNames"`
+	Protocol        string        `json:"protocol"`
+	DefaultModel    string        `json:"defaultModel,omitempty"`
+	SuggestedModels []string      `json:"suggestedModels,omitempty"`
+	InstallHint     string        `json:"installHint"`
+	DocsURL         string        `json:"docsUrl,omitempty"`
 }
 
 // DetectedAgent summarizes local availability of one well-known agent CLI.
 type DetectedAgent struct {
-	Kind            string   `json:"kind"`
-	Name            string   `json:"name"`
-	Description     string   `json:"description"`
-	Installed       bool     `json:"installed"`
-	BinaryPath      string   `json:"binaryPath,omitempty"`
-	Version         string   `json:"version,omitempty"`
-	Source          string   `json:"source"` // "path" | "local-bin" | "configured" | "missing"
-	Protocol        string   `json:"protocol"`
-	DefaultModel    string   `json:"defaultModel,omitempty"`
-	SuggestedModels []string `json:"suggestedModels,omitempty"`
-	InstallHint     string   `json:"installHint"`
-	Configured      bool     `json:"configured"`
-	ProviderID      string   `json:"providerId,omitempty"`
-	StatusNote      string   `json:"statusNote,omitempty"`
+	Kind            string        `json:"kind"`
+	Name            string        `json:"name"`
+	Description     string        `json:"description"`
+	Installed       bool          `json:"installed"`
+	BinaryPath      string        `json:"binaryPath,omitempty"`
+	Version         string        `json:"version,omitempty"`
+	Source          string        `json:"source"` // "path" | "local-bin" | "configured" | "missing"
+	Protocol        string        `json:"protocol"`
+	DefaultModel    string        `json:"defaultModel,omitempty"`
+	SuggestedModels []string      `json:"suggestedModels,omitempty"`
+	ModelOptions    []ModelOption `json:"modelOptions,omitempty"`
+	InstallHint     string        `json:"installHint"`
+	Configured      bool          `json:"configured"`
+	ProviderID      string        `json:"providerId,omitempty"`
+	StatusNote      string        `json:"statusNote,omitempty"`
 }
 
 // ProviderConfig is a user-configured agent entry persisted in `~/.mach/agents.json`.
@@ -70,6 +83,7 @@ type ProviderConfig struct {
 	Description    string            `json:"description,omitempty"`
 	BinaryPath     string            `json:"binaryPath,omitempty"` // explicit override or resolved path
 	DefaultModel   string            `json:"defaultModel,omitempty"`
+	DefaultEffort  string            `json:"defaultEffort,omitempty"`
 	Models         []string          `json:"models,omitempty"`
 	PermissionMode string            `json:"permissionMode,omitempty"` // "default" | "auto-edit" | "full-auto"
 	Protocol       string            `json:"protocol,omitempty"`
@@ -79,10 +93,11 @@ type ProviderConfig struct {
 	BuiltIn        bool              `json:"builtIn,omitempty"`
 
 	// Live status fields populated on read (never treated as authoritative on disk).
-	Installed   bool   `json:"installed"`
-	ResolvedBin string `json:"resolvedBin,omitempty"`
-	Version     string `json:"version,omitempty"`
-	InstallHint string `json:"installHint,omitempty"`
+	Installed    bool          `json:"installed"`
+	ResolvedBin  string        `json:"resolvedBin,omitempty"`
+	Version      string        `json:"version,omitempty"`
+	InstallHint  string        `json:"installHint,omitempty"`
+	ModelOptions []ModelOption `json:"modelOptions,omitempty"`
 }
 
 // Attachment represents a workspace file (or line range) attached to a user prompt.
@@ -116,6 +131,7 @@ type Message struct {
 	ProviderID   string       `json:"providerId,omitempty"`
 	ProviderName string       `json:"providerName,omitempty"`
 	Model        string       `json:"model,omitempty"`
+	Effort       string       `json:"effort,omitempty"`
 	DurationMs   int64        `json:"durationMs,omitempty"`
 	CostUSD      float64      `json:"costUsd,omitempty"`
 	InputTokens  int          `json:"inputTokens,omitempty"`
@@ -129,6 +145,7 @@ type Thread struct {
 	Title             string    `json:"title"`
 	ProviderID        string    `json:"providerId"`
 	Model             string    `json:"model,omitempty"`
+	Effort            string    `json:"effort,omitempty"`
 	PermissionMode    string    `json:"permissionMode,omitempty"`
 	ExternalSessionID string    `json:"externalSessionId,omitempty"`
 	WorkingDir        string    `json:"workingDir,omitempty"`
@@ -145,6 +162,7 @@ type ThreadSummary struct {
 	Title        string `json:"title"`
 	ProviderID   string `json:"providerId"`
 	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
 	MessageCount int    `json:"messageCount"`
 	LastPreview  string `json:"lastPreview,omitempty"`
 	Running      bool   `json:"running"`
@@ -279,4 +297,43 @@ func NormalizePermissionMode(mode string) string {
 	default:
 		return PermissionDefault
 	}
+}
+
+// NormalizeEffort sanitizes a reasoning/effort level string, rejecting control
+// characters or whitespace and returning a lowercase token (or "" if empty/invalid).
+func NormalizeEffort(effort string) string {
+	var b []byte
+	for i := 0; i < len(effort); i++ {
+		c := effort[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			if len(b) == 0 {
+				continue
+			}
+			// Reject internal whitespace; allow trailing whitespace.
+			rest := effort[i:]
+			allSpace := true
+			for j := 0; j < len(rest); j++ {
+				if rest[j] != ' ' && rest[j] != '\t' && rest[j] != '\r' && rest[j] != '\n' {
+					allSpace = false
+					break
+				}
+			}
+			if allSpace {
+				break
+			}
+			return ""
+		}
+		if c >= 'A' && c <= 'Z' {
+			c = c - 'A' + 'a'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b = append(b, c)
+			if len(b) > 32 {
+				return ""
+			}
+			continue
+		}
+		return ""
+	}
+	return string(b)
 }
