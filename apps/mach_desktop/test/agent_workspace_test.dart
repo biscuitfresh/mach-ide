@@ -190,6 +190,43 @@ void main() {
     expect(find.text('gemini-4-neon-high'), findsNWidgets(2));
   });
 
+  for (final choice in ['Allow once', 'Deny', 'Stop reply']) {
+    testWidgets('Antigravity permission request supports $choice', (tester) async {
+      final client = _PermissionClient();
+      await showPane(tester, client, width: 340);
+      await tester.ensureVisible(find.byKey(const Key('mach_agent_inline_add_antigravity')));
+      await tester.tap(find.byKey(const Key('mach_agent_inline_add_antigravity')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('mach_agent_prompt_input')), 'Review changes');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mach_agent_send_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      expect(client.interactive, isTrue);
+      expect(find.text('git status && git log -n 10 --oneline'), findsOneWidget);
+      await tester.tap(find.text(choice));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      if (choice == 'Stop reply') {
+        expect(client.decisions, isEmpty);
+        expect(client.dispatchedCommands, contains('agent.stop'));
+      } else {
+        expect(client.decisions, [
+          {
+            'threadId': client.threadId,
+            'runId': 'run-1',
+            'requestId': 'ask-1',
+            'decision': choice == 'Allow once' ? 'allow-once' : 'deny',
+          },
+        ]);
+      }
+      expect(find.text('Allow once'), findsNothing);
+      expect(find.byKey(const Key('mach_agent_prompt_input')), findsOneWidget);
+    });
+  }
+
   testWidgets('Model picker shows main models, expands overflow models, and sends chosen effort', (tester) async {
     final client = FallbackPreviewEngineClient();
     await showPane(tester, client);
@@ -260,5 +297,37 @@ class _FailingSendClient extends FallbackPreviewEngineClient {
   Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params) {
     if (id == 'agent.send') throw StateError('Agent unavailable');
     return super.dispatchCommand(id, params);
+  }
+}
+
+class _PermissionClient extends FallbackPreviewEngineClient {
+  final decisions = <Map<String, dynamic>>[];
+  bool interactive = false;
+  String? threadId;
+
+  @override
+  Future<dynamic> dispatchCommand(String id, Map<String, dynamic> params) async {
+    if (id == 'agent.respondPermission') {
+      decisions.add(params);
+      return {'decision': params['decision']};
+    }
+    final result = await super.dispatchCommand(id, params);
+    if (id == 'agent.send' || (id == 'agent.poll' && decisions.isEmpty)) {
+      if (id == 'agent.send') {
+        interactive = params['interactivePermissions'] == true;
+        threadId = result['thread']['id'] as String;
+      }
+      result['thread']['running'] = true;
+      result['running'] = true;
+      result['runId'] = 'run-1';
+      if (id == 'agent.poll') {
+        result['permission'] = <String, dynamic>{
+          'id': 'ask-1',
+          'details': 'git status && git log -n 10 --oneline',
+          'canAllowOnce': true,
+        };
+      }
+    }
+    return result;
   }
 }

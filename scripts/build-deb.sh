@@ -7,13 +7,13 @@
 #   ./scripts/build-deb.sh [version]
 #
 # Example:
-#   ./scripts/build-deb.sh 1.8.1
-#   sudo apt install ./dist/mach-ide_1.8.1_amd64.deb
+#   ./scripts/build-deb.sh 1.9.0
+#   sudo apt install ./dist/mach-ide_1.9.0_amd64.deb
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-1.8.1}"
+VERSION="${1:-1.9.0}"
 OUT_DIR="${ROOT_DIR}/dist"
 
 if ! command -v dpkg-deb >/dev/null 2>&1; then

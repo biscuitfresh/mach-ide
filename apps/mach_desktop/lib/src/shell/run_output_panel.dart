@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import '../theme/mach_tokens.dart';
 
@@ -288,6 +289,24 @@ class _MachRunOutputPanelState extends State<MachRunOutputPanel> {
   String? _selectedTestId;
   bool _failedOnly = false;
   int _lastLineCount = 0;
+  int _lastFallbackChars = 0;
+
+  /// True while the viewport is sitting on the latest line. Flutter debug and
+  /// `flutter run` append to [MachRunOutputPanel.fallbackText]; Go and Java
+  /// runs append [StreamRunState.lines]. Scrolling up to read pauses this.
+  bool _pinToBottom = true;
+  bool _applyingTail = false;
+  int _tailGen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastLineCount = widget.streamRun?.lines.length ?? 0;
+    _lastFallbackChars = widget.fallbackText.length;
+    if (_lastLineCount > 0 || _lastFallbackChars > 0) {
+      _scheduleFollowTail();
+    }
+  }
 
   @override
   void didUpdateWidget(covariant MachRunOutputPanel oldWidget) {
@@ -296,21 +315,85 @@ class _MachRunOutputPanelState extends State<MachRunOutputPanel> {
       _selectedTestId = null;
       _failedOnly = false;
       _lastLineCount = 0;
+      _pinToBottom = true;
     }
     final int count = widget.streamRun?.lines.length ?? 0;
-    if (count > _lastLineCount && _selectedTestId == null) {
-      _lastLineCount = count;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_consoleScroll.hasClients) return;
-        _consoleScroll.jumpTo(_consoleScroll.position.maxScrollExtent);
-      });
+    final bool linesGrew = count > _lastLineCount;
+    final bool showingFallback = widget.streamRun == null;
+    final bool fallbackGrew =
+        showingFallback && widget.fallbackText.length > _lastFallbackChars;
+    // A new launch replaces a long log with a short status line.
+    if (showingFallback && widget.fallbackText.length + 64 < _lastFallbackChars) {
+      _pinToBottom = true;
+    }
+    _lastLineCount = count;
+    _lastFallbackChars = widget.fallbackText.length;
+    if (_selectedTestId == null && _pinToBottom && (linesGrew || fallbackGrew)) {
+      _scheduleFollowTail();
     }
   }
 
   @override
   void dispose() {
+    _tailGen++;
     _consoleScroll.dispose();
     super.dispose();
+  }
+
+  bool _onConsoleScroll(ScrollNotification notification) {
+    if (_applyingTail || notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    final bool atBottom = notification.metrics.maxScrollExtent - notification.metrics.pixels <= 48;
+    if (notification is UserScrollNotification) {
+      // forward moves toward offset 0 (older lines). reverse moves toward the tail.
+      if (notification.direction == ScrollDirection.forward) {
+        _pinToBottom = false;
+      } else if (notification.direction == ScrollDirection.reverse && atBottom) {
+        _pinToBottom = true;
+      }
+      return false;
+    }
+    if (notification is ScrollEndNotification) {
+      _pinToBottom = atBottom;
+    }
+    return false;
+  }
+
+  void _scheduleFollowTail() {
+    final int gen = ++_tailGen;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToTail(gen));
+  }
+
+  void _jumpToTail(int gen, [int attempt = 0]) {
+    if (!mounted || gen != _tailGen || !_pinToBottom) return;
+    if (!_consoleScroll.hasClients || !_consoleScroll.position.hasContentDimensions) {
+      if (attempt < 8) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToTail(gen, attempt + 1));
+      }
+      return;
+    }
+    final ScrollPosition position = _consoleScroll.position;
+    final double gap = position.maxScrollExtent - position.pixels;
+    if (gap > 1) {
+      _applyingTail = true;
+      position.jumpTo(position.maxScrollExtent);
+      _applyingTail = false;
+    }
+    // ListView estimates extent until the new rows lay out, so the first
+    // jump can land short of the real tail. Check again next frame.
+    final bool stillShort = _consoleScroll.hasClients &&
+        _consoleScroll.position.maxScrollExtent - _consoleScroll.position.pixels > 1;
+    if (attempt < 8 && (stillShort || attempt == 0)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToTail(gen, attempt + 1));
+    }
+  }
+
+  Widget _consoleView(Widget scrollView) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onConsoleScroll,
+      child: scrollView,
+    );
   }
 
   String _formatDuration(int ms) {
@@ -324,17 +407,20 @@ class _MachRunOutputPanelState extends State<MachRunOutputPanel> {
     final StreamRunState? run = widget.streamRun;
 
     if (run == null) {
-      return SelectionArea(
-        key: const Key('mach_output_selectable_text'),
-        child: SingleChildScrollView(
-          child: SizedBox(
-            width: double.infinity,
-            child: Text(
-              widget.fallbackText,
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontFamily: kMachCodeFontFamily,
-                fontSize: 12,
+      return _consoleView(
+        SelectionArea(
+          key: const Key('mach_output_selectable_text'),
+          child: SingleChildScrollView(
+            controller: _consoleScroll,
+            child: SizedBox(
+              width: double.infinity,
+              child: Text(
+                widget.fallbackText,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: kMachCodeFontFamily,
+                  fontSize: 12,
+                ),
               ),
             ),
           ),
@@ -611,73 +697,75 @@ class _MachRunOutputPanelState extends State<MachRunOutputPanel> {
                 Container(width: 1, color: tokens.borderSubtle),
               ],
               Expanded(
-                child: SelectionArea(
-                  key: const Key('mach_output_selectable_text'),
-                  child: selectedNode != null && selectedNode.output.isNotEmpty
-                      ? SingleChildScrollView(
-                          padding: const EdgeInsets.all(8),
-                          child: SizedBox(
-                            width: double.infinity,
-                            child: Text(
-                              selectedNode.output,
-                              style: TextStyle(
-                                color: selectedNode.status == 'failed'
-                                    ? tokens.errorRed
-                                    : tokens.textPrimary,
-                                fontFamily: kMachCodeFontFamily,
-                                fontSize: 12,
+                child: _consoleView(
+                  SelectionArea(
+                    key: const Key('mach_output_selectable_text'),
+                    child: selectedNode != null && selectedNode.output.isNotEmpty
+                        ? SingleChildScrollView(
+                            padding: const EdgeInsets.all(8),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: Text(
+                                selectedNode.output,
+                                style: TextStyle(
+                                  color: selectedNode.status == 'failed'
+                                      ? tokens.errorRed
+                                      : tokens.textPrimary,
+                                  fontFamily: kMachCodeFontFamily,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
-                          ),
-                        )
-                      : ListView.builder(
-                          controller: _consoleScroll,
-                          padding: const EdgeInsets.all(8),
-                          itemCount: run.lines.length,
-                          itemBuilder: (BuildContext ctx, int idx) {
-                            final StreamLineDto ln = run.lines[idx];
-                            final Color lineColor = ln.stream == 'stderr'
-                                ? tokens.errorRed
-                                : (ln.stream == 'system'
-                                    ? tokens.textSecondary
-                                    : tokens.textPrimary);
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 1),
-                              child: Wrap(
-                                spacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: <Widget>[
-                                  Text(
-                                    ln.text,
-                                    style: TextStyle(
-                                      color: lineColor,
-                                      fontFamily: kMachCodeFontFamily,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  for (final StreamStackLinkDto link in ln.stackLinks)
-                                    InkWell(
-                                      key: Key('mach_run_stack_link_${link.path}_${link.line}'),
-                                      onTap: () => widget.onJumpToStackLink(
-                                        link.path,
-                                        link.line,
-                                        link.column,
+                          )
+                        : ListView.builder(
+                            controller: _consoleScroll,
+                            padding: const EdgeInsets.all(8),
+                            itemCount: run.lines.length,
+                            itemBuilder: (BuildContext ctx, int idx) {
+                              final StreamLineDto ln = run.lines[idx];
+                              final Color lineColor = ln.stream == 'stderr'
+                                  ? tokens.errorRed
+                                  : (ln.stream == 'system'
+                                      ? tokens.textSecondary
+                                      : tokens.textPrimary);
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 1),
+                                child: Wrap(
+                                  spacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: <Widget>[
+                                    Text(
+                                      ln.text,
+                                      style: TextStyle(
+                                        color: lineColor,
+                                        fontFamily: kMachCodeFontFamily,
+                                        fontSize: 12,
                                       ),
-                                      child: Text(
-                                        '↗ ${link.path}:${link.line}',
-                                        style: TextStyle(
-                                          color: tokens.accent,
-                                          fontFamily: kMachCodeFontFamily,
-                                          fontSize: 11.5,
-                                          decoration: TextDecoration.underline,
+                                    ),
+                                    for (final StreamStackLinkDto link in ln.stackLinks)
+                                      InkWell(
+                                        key: Key('mach_run_stack_link_${link.path}_${link.line}'),
+                                        onTap: () => widget.onJumpToStackLink(
+                                          link.path,
+                                          link.line,
+                                          link.column,
+                                        ),
+                                        child: Text(
+                                          '↗ ${link.path}:${link.line}',
+                                          style: TextStyle(
+                                            color: tokens.accent,
+                                            fontFamily: kMachCodeFontFamily,
+                                            fontSize: 11.5,
+                                            decoration: TextDecoration.underline,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
                 ),
               ),
             ],

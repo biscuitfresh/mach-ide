@@ -17,8 +17,10 @@ import (
 )
 
 type activeRun struct {
-	runID  string
-	cancel context.CancelFunc
+	runID      string
+	cancel     context.CancelFunc
+	permission *PermissionRequest
+	decision   chan bool
 }
 
 // Manager coordinates AI coding agent discovery, provider configurations,
@@ -642,12 +644,16 @@ func (m *Manager) CreateThread(title, providerID, model, effort, permissionMode,
 
 // GetThread returns a deep copy of a thread by ID.
 func (m *Manager) GetThread(threadID string) (Thread, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.getThreadLocked(threadID)
+}
+
+func (m *Manager) getThreadLocked(threadID string) (Thread, error) {
 	cleanID := strings.TrimSpace(threadID)
 	if cleanID == "" {
 		return Thread{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	th, ok := m.threads[cleanID]
 	if !ok {
 		return Thread{}, ErrUnknownThread
@@ -731,14 +737,15 @@ func (m *Manager) DeleteThread(threadID string) error {
 
 // SendRequest contains parameters for sending a prompt turn to an agent.
 type SendRequest struct {
-	ThreadID       string
-	ProviderID     string
-	Model          string
-	Effort         string
-	PermissionMode string
-	Prompt         string
-	Attachments    []Attachment
-	WorkingDir     string
+	InteractivePermissions bool
+	ThreadID               string
+	ProviderID             string
+	Model                  string
+	Effort                 string
+	PermissionMode         string
+	Prompt                 string
+	Attachments            []Attachment
+	WorkingDir             string
 }
 
 // Send appends the user message, launches the selected agent CLI asynchronously,
@@ -890,17 +897,19 @@ func (m *Manager) Send(req SendRequest) (PollSnapshot, error) {
 	}
 
 	fullPrompt := FormatPromptWithAttachments(prompt, req.Attachments)
-	inv := BuildInvocationWithEffort(
-		provider,
-		resolvedBin,
-		fullPrompt,
-		th.Model,
-		th.Effort,
-		th.PermissionMode,
-		th.ExternalSessionID,
-		th.WorkingDir,
-	)
-
+	var inv Invocation
+	// Only clients that can present and answer permission requests should
+	// start ACP. Keep the noninteractive CLI contract for unattended callers.
+	if req.InteractivePermissions && provider.Kind == "antigravity" && th.PermissionMode != PermissionFullAuto {
+		inv = Invocation{Binary: resolvedBin, WorkingDir: th.WorkingDir, Args: append([]string{"acp"}, provider.ExtraArgs...)}
+		inv.acp = &antigravityTurn{
+			prompt: fullPrompt, model: th.Model, effort: th.Effort,
+			mode: th.PermissionMode, session: th.ExternalSessionID,
+		}
+	} else {
+		inv = BuildInvocationWithEffort(provider, resolvedBin, fullPrompt, th.Model, th.Effort,
+			th.PermissionMode, th.ExternalSessionID, th.WorkingDir)
+	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.runs[th.ID] = &activeRun{runID: runID, cancel: cancel}
 	m.saveWorkspaceThreadsLocked()
@@ -931,7 +940,10 @@ func (m *Manager) executeRun(
 	started := time.Now()
 
 	cmd := exec.CommandContext(ctx, inv.Binary, inv.Args...)
-	if strings.TrimSpace(inv.WorkingDir) != "" {
+	if inv.acp != nil {
+		// Never fall back to the daemon's directory for an approval workflow.
+		cmd.Dir = inv.WorkingDir
+	} else if strings.TrimSpace(inv.WorkingDir) != "" {
 		if info, err := os.Stat(inv.WorkingDir); err == nil && info.IsDir() {
 			cmd.Dir = inv.WorkingDir
 		}
@@ -941,6 +953,18 @@ func (m *Manager) executeRun(
 		env = append(env, k+"="+v)
 	}
 	cmd.Env = env
+
+	if inv.acp != nil {
+		err := m.runAntigravity(ctx, cmd, inv.acp, threadID, runID, assistantIdx)
+		status, reason := "completed", ""
+		if ctx.Err() != nil {
+			status = "stopped"
+		} else if err != nil {
+			status, reason = "error", "Antigravity: "+err.Error()
+		}
+		m.finishRun(threadID, runID, assistantIdx, inv.acp.session, status, reason, started)
+		return
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1067,15 +1091,37 @@ func (m *Manager) finishRun(
 
 // Poll returns the live snapshot of a thread (used while streaming).
 func (m *Manager) Poll(threadID string) (PollSnapshot, error) {
-	th, err := m.GetThread(threadID)
+	id := strings.TrimSpace(threadID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	th, err := m.getThreadLocked(id)
 	if err != nil {
 		return PollSnapshot{}, err
 	}
-	return PollSnapshot{
-		Thread:  th,
-		Running: th.Running,
-		RunID:   th.ActiveRunID,
-	}, nil
+	snapshot := PollSnapshot{Thread: th, Running: th.Running, RunID: th.ActiveRunID}
+	if run := m.runs[id]; run != nil && run.permission != nil {
+		request := *run.permission
+		snapshot.Permission = &request
+	}
+	return snapshot, nil
+}
+
+// RespondPermission consumes exactly one request. An old UI event must never
+// authorize the next operation, even within the same prompt.
+func (m *Manager) RespondPermission(threadID, runID, requestID, decision string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.runs[threadID]
+	if run == nil || run.runID != runID || run.permission == nil || run.permission.ID != requestID {
+		return fmt.Errorf("%w: permission request is no longer active", ErrInvalidInput)
+	}
+	allow := decision == "allow-once"
+	if (!allow && decision != "deny") || (allow && !run.permission.CanAllowOnce) {
+		return fmt.Errorf("%w: unsupported permission decision", ErrInvalidInput)
+	}
+	run.decision <- allow
+	run.permission, run.decision = nil, nil
+	return nil
 }
 
 // Stop cancels an active run on threadID, if any.
