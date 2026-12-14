@@ -1,13 +1,14 @@
-<p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.5.1" width="760" />
-</p>
+<h1 align="center">
+  <img src="assets/logo.png" alt="" width="52" align="middle" />
+  Mach IDE v1.6.0
+</h1>
 
 <p align="center">
   <strong>An IntelliJ-class IDE built for Go, Flutter, and Java — powered by a pure-Go headless IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code> · <code>v1.5.1</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code>
 </p>
 
 ---
@@ -31,7 +32,13 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.5.1
+## Highlights in v1.6.0
+
+- **Agent workspace** opens in the editor area with **Alt+2**. Attach the current file, send a prompt, and switch back to code while the reply streams. Reopen previous chats from the project's history.
+- **Local agent discovery** finds Claude Code, Codex, Gemini CLI, Antigravity (`agy`), Grok, GitHub Copilot CLI, OpenCode, and Aider. Open **Agent → Agents** to rescan or add a custom CLI.
+- **Antigravity support** shows tool calls and resumes the same conversation on follow-up prompts. Leave the model set to **Default model** to use your CLI settings.
+
+## Previous highlights
 
 - **Fullscreen TUI Rendering & Mouse Wheel Fixes:** Stripped private-prefix `CSI > ... m` sequences (such as `XTMODKEYS` sent by Claude Code) so they no longer trigger stray `xterm` underlines, and added `MachTerminalMouseHandler` with standard mouse wheel codes (`64`/`65`) and X10 row coordinates so scrolling works smoothly inside fullscreen TUIs like Claude Code and Neovim.
 - **Resizable Bottom Dock Past 50%:** Lifted the artificial `45%` / `460–500 px` height cap on the bottom tool-window dock so Terminal, Run, Problems, Git, and Debug panes can expand freely while keeping a `140 px` minimum editor viewport.
@@ -73,8 +80,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.5.1
-sudo apt install ./dist/mach-ide_1.5.1_amd64.deb
+./scripts/build-deb.sh 1.6.0
+sudo apt install ./dist/mach-ide_1.6.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci
