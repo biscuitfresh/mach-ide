@@ -159,6 +159,7 @@ type Session struct {
 	watchEvents       []workspaceWatchDelta
 	watchConflicts    map[doc.DocID]string
 	watchDiskHashes   map[doc.DocID][32]byte
+	watchReindex      coalescer // single-flight StubIndex refresh for watcher events
 	streamRunner      *runengine.StreamRunner
 	agentMgr          *agents.Manager
 	updateMgr         *updateInstaller
