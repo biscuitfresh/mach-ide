@@ -1,7 +1,10 @@
 package vfs
 
 import (
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -39,14 +42,33 @@ func readFileShared(path string) ([]byte, error) {
 	}
 }
 
-// renameReplace atomically renames oldPath over newPath. On Windows it retries
-// sharing/lock violations with bounded exponential backoff (the same approach as
-// the Go toolchain's robustio package) because an external process, such as
-// antivirus or a search indexer, can briefly hold either file. Everywhere else
-// it is a plain os.Rename.
-// On Windows the rename itself uses POSIX semantics where available (see platformRename).
+// renameReplace atomically renames oldPath over newPath. Both must be in the
+// same directory (WriteFileAtomic's temp file is a sibling of its target).
+//
+// The rename goes through os.Root, whose Windows implementation replaces the
+// target with POSIX semantics (FILE_RENAME_POSIX_SEMANTICS, falling back to a
+// classic rename on file systems without it). Unlike os.Rename's MoveFileEx,
+// that succeeds while other handles opened with FILE_SHARE_DELETE (openShared)
+// are reading the target, matching rename(2) on Unix.
+//
+// Handles opened without FILE_SHARE_DELETE, such as antivirus, search indexers
+// or language servers, still block the rename, so on Windows sharing/lock
+// violations are retried with bounded exponential backoff, the same approach as
+// the Go toolchain's robustio package. Elsewhere nothing is retried.
 func renameReplace(oldPath, newPath string) error {
-	return renameWithRetry(platformRename, isTransientRenameErr, oldPath, newPath, renameRetryBudget, renameAccessDeniedLimit)
+	dir := filepath.Dir(newPath)
+	if filepath.Dir(oldPath) != dir {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errors.New("source and target must share a directory")}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rename := func(oldPath, newPath string) error {
+		return root.Rename(filepath.Base(oldPath), filepath.Base(newPath))
+	}
+	return renameWithRetry(rename, isTransientRenameErr, oldPath, newPath, renameRetryBudget, renameAccessDeniedLimit)
 }
 
 func renameWithRetry(
