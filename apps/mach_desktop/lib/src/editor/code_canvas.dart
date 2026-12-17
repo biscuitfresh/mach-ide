@@ -220,6 +220,7 @@ class CodeCanvasRenderBox extends RenderBox {
   Map<int, String> _gitLineChanges = const <int, String>{};
   int? _suppressedDiagnosticLine;
   double? _cachedCharWidth;
+  String _codeFontFamily = kMachCodeFontFamilyNL;
 
   // Cached styles & bounded LRU paragraph cache for 120 Hz (<= 8 ms p99) painting.
   late ui.ParagraphStyle _codeParagraphStyle;
@@ -264,17 +265,20 @@ class CodeCanvasRenderBox extends RenderBox {
     final FontWeight baseWeight = isLight ? FontWeight.w500 : FontWeight.w400;
     final FontWeight keywordWeight = isLight ? FontWeight.w600 : FontWeight.w500;
     final FontWeight gutterActiveWeight = isLight ? FontWeight.w600 : FontWeight.w500;
-    final List<ui.FontFeature>? codeFontFeatures =
-        machCodeFontFeatures(ligatures: _fontLigatures);
+    // Ligatures off (default): the NL font has no ligatures, so no per-run
+    // font features are needed. Ligatures on: regular font, unchanged.
+    _codeFontFamily = machCodeFontFamily(ligatures: _fontLigatures);
+    final String codeFamily = _codeFontFamily;
+    final List<ui.FontFeature>? codeFontFeatures = null;
 
     _codeParagraphStyle = ui.ParagraphStyle(
-      fontFamily: kMachCodeFontFamily,
+      fontFamily: codeFamily,
       fontSize: _fontSize,
       fontWeight: baseWeight,
       maxLines: 1,
     );
     _smallTextStyle = ui.ParagraphStyle(
-      fontFamily: kMachCodeFontFamily,
+      fontFamily: codeFamily,
       fontSize: _fontSize - 1.0,
       fontWeight: baseWeight,
       textAlign: ui.TextAlign.left,
@@ -282,21 +286,21 @@ class CodeCanvasRenderBox extends RenderBox {
     );
     _plainStyle = ui.TextStyle(
       color: _tokens.textPrimary,
-      fontFamily: kMachCodeFontFamily,
+      fontFamily: codeFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: baseWeight,
       fontFeatures: codeFontFeatures,
     );
     _gutterActiveStyle = ui.TextStyle(
       color: _tokens.textPrimary,
-      fontFamily: kMachCodeFontFamily,
+      fontFamily: codeFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: gutterActiveWeight,
       fontFeatures: codeFontFeatures,
     );
     _gutterMutedStyle = ui.TextStyle(
       color: _tokens.textSecondary,
-      fontFamily: kMachCodeFontFamily,
+      fontFamily: codeFamily,
       fontFamilyFallback: kMachCodeFontFallback,
       fontWeight: baseWeight,
       fontFeatures: codeFontFeatures,
@@ -304,35 +308,35 @@ class CodeCanvasRenderBox extends RenderBox {
     _tokenStyles = <String, ui.TextStyle>{
       'keyword': ui.TextStyle(
         color: _tokens.syntaxKeyword,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: keywordWeight,
         fontFeatures: codeFontFeatures,
       ),
       'type': ui.TextStyle(
         color: _tokens.syntaxType,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontFeatures: codeFontFeatures,
       ),
       'function': ui.TextStyle(
         color: _tokens.syntaxFunction,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontFeatures: codeFontFeatures,
       ),
       'string': ui.TextStyle(
         color: _tokens.syntaxString,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontFeatures: codeFontFeatures,
       ),
       'comment': ui.TextStyle(
         color: _tokens.syntaxComment,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontStyle: FontStyle.italic,
@@ -340,7 +344,7 @@ class CodeCanvasRenderBox extends RenderBox {
       ),
       'number': ui.TextStyle(
         color: _tokens.syntaxNumber,
-        fontFamily: kMachCodeFontFamily,
+        fontFamily: codeFamily,
         fontFamilyFallback: kMachCodeFontFallback,
         fontWeight: baseWeight,
         fontFeatures: codeFontFeatures,
@@ -1234,9 +1238,8 @@ class CodeCanvasRenderBox extends RenderBox {
           dbgText,
           ui.TextStyle(
             color: _tokens.accent,
-            fontFamily: kMachCodeFontFamily,
+            fontFamily: _codeFontFamily,
             fontSize: math.max(10.0, _fontSize - 2.0),
-            fontFeatures: machCodeFontFeatures(ligatures: _fontLigatures),
           ),
           420.0,
         );

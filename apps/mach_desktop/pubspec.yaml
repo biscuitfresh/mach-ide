@@ -38,3 +38,20 @@ flutter:
           weight: 600
         - asset: assets/fonts/JetBrainsMono-Bold.ttf
           weight: 700
+    # No-ligature build of JetBrains Mono (same metrics, no calt/liga lookups).
+    # Used by the code canvas when ligatures are off (the default); only the
+    # weights/styles the canvas draws are bundled.
+    - family: JetBrainsMonoNL
+      fonts:
+        - asset: assets/fonts/JetBrainsMonoNL-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMonoNL-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/JetBrainsMonoNL-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/JetBrainsMonoNL-MediumItalic.ttf
+          weight: 500
+          style: italic
+        - asset: assets/fonts/JetBrainsMonoNL-SemiBold.ttf
+          weight: 600
