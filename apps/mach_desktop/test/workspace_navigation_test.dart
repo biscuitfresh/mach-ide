@@ -54,7 +54,7 @@ class _TreeClient extends FallbackPreviewEngineClient {
 
 void main() {
   final input = find.byKey(const Key('mach_search_everywhere_input'));
-  final search = find.byTooltip('Search Everywhere (Ctrl+Shift+A)');
+  final search = find.byTooltip('Search Everywhere (Double Shift · Ctrl+Shift+A)');
 
   Future<void> launch(
     WidgetTester tester,
@@ -253,5 +253,34 @@ void main() {
     await tester.tap(find.byTooltip('Zoom In'));
     await tester.pumpAndSettle();
     expect(find.text('145%'), findsOneWidget);
+  });
+
+  testWidgets('Double Shift opens Search Everywhere and Shift+letter does not false-trigger', (
+    tester,
+  ) async {
+    await launch(tester, FallbackPreviewEngineClient());
+
+    // Shift+A followed by another Shift should NOT open Search Everywhere.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(input, findsNothing);
+
+    // Wait past the double-tap window so previous solo Shift resets cleanly.
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Pressing Shift twice quickly opens Search Everywhere.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+
+    expect(input, findsOneWidget);
   });
 }

@@ -93,12 +93,12 @@ void main() {
       await tester.pumpWidget(MachApp(client: client));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('AI Agent Plane (Alt+2)'));
+      await tester.tap(find.byKey(const Key('mach_mode_agent_btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('mach_agent_workspace_pane')), findsOneWidget);
 
-      // Toggle off back to Code viewer.
-      await tester.tap(find.byTooltip('AI Agent Plane (Alt+2)'));
+      // Switch back to Code viewer via the left rail mode switcher.
+      await tester.tap(find.byKey(const Key('mach_mode_code_btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('mach_agent_workspace_pane')), findsNothing);
     },

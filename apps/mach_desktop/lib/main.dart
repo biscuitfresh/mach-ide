@@ -58,6 +58,7 @@ class MachApp extends StatefulWidget {
     this.showStartupSplash,
     this.uiBridge,
     this.initialZoom = 1.0,
+    this.onOpenInNewWindow,
   });
 
   final MachEngineClient client;
@@ -68,6 +69,7 @@ class MachApp extends StatefulWidget {
   final bool? showStartupSplash;
   final UiControlBridge? uiBridge;
   final double initialZoom;
+  final Future<bool> Function(String targetDir)? onOpenInNewWindow;
 
   @override
   State<MachApp> createState() => _MachAppState();
@@ -227,6 +229,7 @@ class _MachAppState extends State<MachApp> implements UiControlBridgeDelegate {
           zoom: _zoom,
           onZoomChanged: _setZoom,
           defaultZoom: widget.initialZoom,
+          onOpenInNewWindow: widget.onOpenInNewWindow,
         ),
       ),
     );

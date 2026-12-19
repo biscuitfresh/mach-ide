@@ -99,6 +99,9 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   bool _agentViewOpen = false;
   bool _agentViewMounted = false;
   bool _agentRunning = false;
+  bool _searchEverywhereOpen = false;
+  bool _shiftPressedAlone = false;
+  DateTime? _lastSoloShiftTapAt;
   final GlobalKey<MachAgentWorkspacePaneState> _agentWorkspaceKey =
       GlobalKey<MachAgentWorkspacePaneState>();
   Map<String, dynamic>? _pendingAgentAttachment;
@@ -430,6 +433,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleGlobalDoubleShift);
     _snapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto>(widget.initialSnapshot);
     _secondarySnapshotNotifier = ValueNotifier<EditorDisplaySnapshotDto?>(null);
     _activeWorkspaceDir = widget.workspaceDir;
@@ -516,6 +520,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalDoubleShift);
     WidgetsBinding.instance.removeObserver(this);
     _splashMinTimer?.cancel();
     _splashMaxTimer?.cancel();
@@ -2732,6 +2737,122 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _promptOpenProjectWindowMode(String projectName, String targetDir) async {
+    final String clean = targetDir.trim();
+    if (clean.isEmpty) return;
+    final String activePath = (_currentWorkspaceDir ?? '').trim();
+    if (activePath.isEmpty) {
+      await _switchToWorkspace(clean);
+      return;
+    }
+    if (clean == activePath || !mounted) return;
+
+    final MachTokens tokens = MachTokens.of(context);
+    final String displayName = projectName.trim().isNotEmpty
+        ? projectName.trim()
+        : clean.split(RegExp(r'[/\\]')).where((String s) => s.isNotEmpty).lastOrNull ?? clean;
+
+    final String? choice = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        return AlertDialog(
+          key: const Key('mach_open_project_window_dialog'),
+          backgroundColor: tokens.panelBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.cornerRadius),
+            side: BorderSide(color: tokens.borderSubtle),
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+          contentPadding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+          actionsPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          title: Row(
+            children: <Widget>[
+              Icon(Icons.folder_open_outlined, size: 18, color: tokens.accent),
+              const SizedBox(width: 8),
+              Text(
+                'Open Project',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Projects can either be opened in a new window or replace the project in the existing window. How would you like to open "$displayName"?',
+                  style: TextStyle(color: tokens.textPrimary, fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: tokens.canvasBg,
+                    borderRadius: BorderRadius.circular(tokens.cornerRadius / 1.5),
+                    border: Border.all(color: tokens.borderSubtle),
+                  ),
+                  child: Text(
+                    clean,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 11,
+                      fontFamily: kMachCodeFontFamily,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              key: const Key('mach_open_project_cancel_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: Text('Cancel', style: TextStyle(color: tokens.textSecondary)),
+            ),
+            OutlinedButton.icon(
+              key: const Key('mach_open_project_new_window_btn'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: tokens.textPrimary,
+                side: BorderSide(color: tokens.borderSubtle),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              onPressed: () => Navigator.of(dialogCtx).pop('new'),
+              icon: Icon(Icons.open_in_new, size: 14, color: tokens.accent),
+              label: const Text('New Window', style: TextStyle(fontSize: 12)),
+            ),
+            ElevatedButton.icon(
+              key: const Key('mach_open_project_this_window_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: tokens.accent,
+                foregroundColor: tokens.canvasBg,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              onPressed: () => Navigator.of(dialogCtx).pop('this'),
+              icon: const Icon(Icons.tab, size: 14),
+              label: const Text('This Window', style: TextStyle(fontSize: 12)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted || choice == null) return;
+    if (choice == 'new') {
+      await _openProjectInNewWindow(clean);
+    } else if (choice == 'this') {
+      await _switchToWorkspace(clean);
+    }
+  }
+
   Future<void> _openProjectSwitcherMenu(double anchorX) async {
     await _refreshRecentProjects();
     if (!mounted) return;
@@ -2798,7 +2919,8 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   borderRadius: BorderRadius.circular(4),
                                   onTap: () {
                                     Navigator.of(dialogCtx).pop();
-                                    _switchToWorkspace(pPath);
+                                    if (isCurrent) return;
+                                    _promptOpenProjectWindowMode(pName, pPath);
                                   },
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
@@ -4932,33 +5054,76 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     }
   }
 
+  bool _handleGlobalDoubleShift(KeyEvent event) {
+    final LogicalKeyboardKey key = event.logicalKey;
+    final bool isShift =
+        key == LogicalKeyboardKey.shiftLeft || key == LogicalKeyboardKey.shiftRight;
+    if (event is KeyDownEvent) {
+      if (!isShift) {
+        _shiftPressedAlone = false;
+        _lastSoloShiftTapAt = null;
+        return false;
+      }
+      final HardwareKeyboard kb = HardwareKeyboard.instance;
+      if (kb.isControlPressed || kb.isAltPressed || kb.isMetaPressed) {
+        _shiftPressedAlone = false;
+        _lastSoloShiftTapAt = null;
+      } else {
+        _shiftPressedAlone = true;
+      }
+      return false;
+    }
+    if (event is KeyUpEvent && isShift) {
+      if (!_shiftPressedAlone) return false;
+      _shiftPressedAlone = false;
+      final DateTime now = DateTime.now();
+      final DateTime? prev = _lastSoloShiftTapAt;
+      if (prev != null && now.difference(prev) <= const Duration(milliseconds: 420)) {
+        _lastSoloShiftTapAt = null;
+        if (mounted && !_searchEverywhereOpen && !_showWelcomeScreen) {
+          unawaited(_invokeCommand('navigate.searchEverywhere'));
+        }
+      } else {
+        _lastSoloShiftTapAt = now;
+      }
+    }
+    return false;
+  }
+
   Future<void> _openSearchEverywhereDialog() async {
-    final SearchChoice? chosen = await showDialog<SearchChoice>(
-      context: context,
-      builder: (_) => SearchEverywhereDialog(client: widget.client, root: _currentWorkspaceDir),
-    );
+    if (_searchEverywhereOpen) return;
+    _searchEverywhereOpen = true;
+    final SearchChoice? chosen;
+    try {
+      chosen = await showDialog<SearchChoice>(
+        context: context,
+        builder: (_) => SearchEverywhereDialog(client: widget.client, root: _currentWorkspaceDir),
+      );
+    } finally {
+      _searchEverywhereOpen = false;
+    }
     if (!mounted) return;
     switch (chosen) {
-      case SearchAction():
-        await _invokeCommand(chosen.id);
-      case SearchLocation():
+      case final SearchAction act:
+        await _invokeCommand(act.id);
+      case final SearchLocation loc:
         // doc.open reads from disk. Reuse an existing buffer in either pane
         // so jumping to a search result never reloads its unsaved edits.
         final tab = _openTabs
             .followedBy(_secondaryTabs)
-            .where((t) => t['path'] == chosen.path)
+            .where((t) => t['path'] == loc.path)
             .firstOrNull;
         if (tab == null) {
-          await _openWorkspaceFile(chosen.path, targetPane: 0);
-        } else if (_activeSnapshot.path != chosen.path || _openTabs.isEmpty) {
+          await _openWorkspaceFile(loc.path, targetPane: 0);
+        } else if (_activeSnapshot.path != loc.path || _openTabs.isEmpty) {
           await _switchToTab(tab['docId'] as String);
-        } else if (chosen.kind != 'file') {
+        } else if (loc.kind != 'file') {
           _recordNavLocation();
         }
-        if (!mounted || _openTabs.isEmpty || _activeSnapshot.path != chosen.path) return;
+        if (!mounted || _openTabs.isEmpty || _activeSnapshot.path != loc.path) return;
         _focusedEditorPane = 0;
-        if (chosen.kind != 'file') {
-          await _jumpToProblem({'path': chosen.path, 'line': chosen.line});
+        if (loc.kind != 'file') {
+          await _jumpToProblem({'path': loc.path, 'line': loc.line});
         }
       case null:
         return;
@@ -5723,7 +5888,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                 action(
                   Icons.search,
                   'Search Everywhere',
-                  'Ctrl+Shift+A',
+                  'Double Shift',
                   () => _invokeCommand('navigate.searchEverywhere'),
                 ),
                 action(Icons.history, 'Recent Files', 'Ctrl+E', _openRecentFilesDialog),
@@ -5932,17 +6097,14 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCodeAgentModeSwitcher(
-    MachTokens tokens,
-    double barFont,
-    BorderRadius radius, {
-    required bool compact,
-  }) {
+  Widget _buildLeftRailModeSwitcher(MachTokens tokens) {
+    final BorderRadius outerRadius = BorderRadius.circular(tokens.cornerRadius * 0.65);
+    final BorderRadius innerRadius = BorderRadius.circular(tokens.cornerRadius * 0.45);
+
     Widget segment({
       required Key key,
       required bool active,
       required IconData icon,
-      required String label,
       required String tooltip,
       required VoidCallback onTap,
       bool showLiveDot = false,
@@ -5952,37 +6114,30 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
         child: InkWell(
           key: key,
           onTap: onTap,
-          borderRadius: BorderRadius.circular(tokens.cornerRadius * 0.55),
-          child: Container(
-            height: 26,
-            padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 9),
-            decoration: BoxDecoration(
-              color: active ? tokens.selectionBg : tokens.panelBg,
-              borderRadius: BorderRadius.circular(tokens.cornerRadius * 0.55),
-              border: active ? Border.all(color: tokens.accent) : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
+          borderRadius: innerRadius,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: active ? tokens.selectionBg : Colors.transparent,
+                  borderRadius: innerRadius,
+                  border: active ? Border.all(color: tokens.accent) : null,
+                ),
+                child: Icon(
                   icon,
-                  size: 14,
+                  size: 16,
                   color: active ? tokens.accent : tokens.textSecondary,
                 ),
-                if (!compact) ...<Widget>[
-                  const SizedBox(width: 5),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      color: active ? tokens.textPrimary : tokens.textSecondary,
-                      fontSize: (barFont - 0.5).clamp(11.0, 15.0),
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                    ),
-                  ),
-                ],
-                if (showLiveDot) ...<Widget>[
-                  const SizedBox(width: 5),
-                  Container(
+              ),
+              if (showLiveDot)
+                Positioned(
+                  right: 3,
+                  top: 3,
+                  child: Container(
                     width: 6,
                     height: 6,
                     decoration: BoxDecoration(
@@ -5990,45 +6145,45 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       shape: BoxShape.circle,
                     ),
                   ),
-                ],
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       );
     }
 
-    return Container(
-      key: const Key('mach_code_agent_mode_switcher'),
-      height: 32,
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: tokens.panelBg,
-        borderRadius: radius,
-        border: Border.all(color: tokens.borderSubtle),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          segment(
-            key: const Key('mach_mode_code_btn'),
-            active: !_agentViewOpen,
-            icon: Icons.code,
-            label: 'Code',
-            tooltip: 'Code Viewer (Alt+2)',
-            onTap: () => _setAgentViewOpen(false),
-          ),
-          const SizedBox(width: 2),
-          segment(
-            key: const Key('mach_mode_agent_btn'),
-            active: _agentViewOpen,
-            icon: Icons.auto_awesome,
-            label: 'Agent',
-            tooltip: 'AI Agent Workspace (Alt+2)',
-            showLiveDot: _agentRunning,
-            onTap: () => _setAgentViewOpen(true),
-          ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Container(
+        key: const Key('mach_code_agent_mode_switcher'),
+        width: 32,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: tokens.panelBg,
+          borderRadius: outerRadius,
+          border: Border.all(color: tokens.borderSubtle),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            segment(
+              key: const Key('mach_mode_code_btn'),
+              active: !_agentViewOpen,
+              icon: Icons.code,
+              tooltip: 'Code Viewer (Alt+2)',
+              onTap: () => _setAgentViewOpen(false),
+            ),
+            const SizedBox(height: 2),
+            segment(
+              key: const Key('mach_mode_agent_btn'),
+              active: _agentViewOpen,
+              icon: Icons.auto_awesome,
+              tooltip: 'AI Agent Workspace (Alt+2)',
+              showLiveDot: _agentRunning,
+              onTap: () => _setAgentViewOpen(true),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -6359,11 +6514,6 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
             builder: (context, constraints) {
               final width = constraints.maxWidth;
               final compact = width < 750;
-              final searchWidth = switch (width) {
-                >= 1060 => (width - 920).clamp(140.0, 320.0),
-                >= 860 => 110.0,
-                _ => 32.0,
-              };
               final sync = [
                 if (_gitAhead > 0) '↑$_gitAhead',
                 if (_gitBehind > 0) '↓$_gitBehind',
@@ -6456,49 +6606,7 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: _buildCodeAgentModeSwitcher(tokens, barFont, radius, compact: width < 820),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Tooltip(
-                      message: 'Search Everywhere (Ctrl+Shift+A)',
-                      child: Ink(
-                        width: searchWidth,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: tokens.panelBg,
-                          borderRadius: radius,
-                          border: Border.all(color: tokens.borderSubtle),
-                        ),
-                        child: InkWell(
-                          onTap: () => _invokeCommand('navigate.searchEverywhere'),
-                          borderRadius: radius,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              if (searchWidth > 32) const SizedBox(width: 10),
-                              Icon(Icons.search, size: 18, color: tokens.textSecondary),
-                              if (searchWidth > 32) ...[
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Search',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(color: tokens.textSecondary, fontSize: barFont),
-                                  ),
-                                ),
-                                if (searchWidth >= 224) const ShortcutHint('Ctrl+Shift+A'),
-                                const SizedBox(width: 6),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.end,
@@ -6582,6 +6690,12 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
                                   : null,
                             ),
                         ],
+                        button(
+                          'Search Everywhere (Double Shift · Ctrl+Shift+A)',
+                          Icons.search,
+                          () => _invokeCommand('navigate.searchEverywhere'),
+                          key: const Key('mach_topbar_search_btn'),
+                        ),
                         button(
                           'Settings (Ctrl+Alt+S)',
                           Icons.settings_outlined,
@@ -6753,18 +6867,16 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
       child: Column(
         children: <Widget>[
           const SizedBox(height: 6),
+          _buildLeftRailModeSwitcher(tokens),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Divider(height: 1, color: tokens.borderSubtle),
+          ),
           stripeButton(
             tooltip: 'Project (Alt+1)',
             icon: Icons.folder_outlined,
             active: _layout.showProject,
             onPressed: () => _invokeCommand('window.toggleProjectDock'),
-          ),
-          stripeButton(
-            tooltip: 'AI Agent Plane (Alt+2)',
-            icon: Icons.auto_awesome,
-            active: _agentViewOpen,
-            showAlertDot: _agentRunning && !_agentViewOpen,
-            onPressed: () => _invokeCommand('window.toggleAgentView'),
           ),
           stripeButton(
             tooltip: 'Git Version Control',

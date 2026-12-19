@@ -23,7 +23,7 @@ void main() {
     expect(fakeClient.dispatchedCommands, contains('flutter.hotReload'));
 
     // Open Search Everywhere palette via toolbar button and execute workspace.inspect.
-    await tester.tap(find.byTooltip('Search Everywhere (Ctrl+Shift+A)'));
+    await tester.tap(find.byTooltip('Search Everywhere (Double Shift · Ctrl+Shift+A)'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Search Everywhere'), findsOneWidget);
 
