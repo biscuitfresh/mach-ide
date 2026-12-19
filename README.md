@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-banner.png" alt="Mach IDE v1.9.0 — Native IDE for Go, Flutter & Java" width="760" />
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.10.0 — Native IDE for Go, Flutter & Java" width="760" />
 </p>
 
 <p align="center">
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Linux · macOS · Windows</code> · <code>Zero Electron</code> · <code>MIT OR Apache-2.0</code> · <code>v1.9.0</code>
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Linux · macOS · Windows</code> · <code>Zero Electron</code> · <code>MIT OR Apache-2.0</code> · <code>v1.10.0</code>
 </p>
 
 <p align="center">
@@ -17,14 +17,14 @@
   &nbsp;·&nbsp;
   <a href="#why-mach">Why Mach?</a>
   &nbsp;·&nbsp;
-  <a href="#highlights-in-v190">What's New</a>
+  <a href="#highlights-in-v1100">What's New</a>
   &nbsp;·&nbsp;
   <a href="docs/architecture.md">Architecture</a>
 </p>
 
 <p align="center">
   <a href="assets/mach-hero.png">
-    <img src="assets/mach-hero.png" alt="Mach IDE v1.9.0 in Islands Dark editing Go and Flutter code with sticky scopes, live Structure outline, inline Git blame, and multi-branch Git log graph" width="100%" />
+    <img src="assets/mach-hero.png" alt="Mach IDE v1.10.0 in Islands Dark editing Go and Flutter code with sticky scopes, live Structure outline, inline Git blame, and multi-branch Git log graph" width="100%" />
   </a>
 </p>
 
@@ -70,7 +70,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.9.0
+## Highlights in v1.10.0
+
+- **IntelliJ-Style Workspace UX (Open Project Prompt, Double-Shift Search & Clean Top Bar):** Selecting a recent project from the project switcher dropdown now prompts **This Window** vs **New Window** (or **Cancel**); pressing **Shift** twice anywhere opens **Search Everywhere**; the centered search bar and mode pill are removed from the top bar in favor of a subtle top-right search icon and a compact vertical **Code / Agent** toggle on the left activity rail.
 
 - **Antigravity Interactive Permissions (`agy acp`) & Run Output Auto-Follow:** In **Default** and **Auto-edit** modes, Mach uses `agy acp` to surface live tool permission requests directly in Agent chat (**Allow once** / **Deny**), exposes `agent.respondPermission` for headless clients, and improves Run Output log auto-following when scrolling.
 
@@ -127,8 +129,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.9.0
-sudo apt install ./dist/mach-ide_1.9.0_amd64.deb
+./scripts/build-deb.sh 1.10.0
+sudo apt install ./dist/mach-ide_1.10.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci

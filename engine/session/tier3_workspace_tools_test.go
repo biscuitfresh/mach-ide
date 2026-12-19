@@ -63,16 +63,16 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v1.10.0","name":"Mach IDE v1.10.0","html_url":"https://github.com/biscuitfresh/mach-ide/releases/tag/v1.10.0"}`))
+		_, _ = w.Write([]byte(`{"tag_name":"v1.11.0","name":"Mach IDE v1.11.0","html_url":"https://github.com/biscuitfresh/mach-ide/releases/tag/v1.11.0"}`))
 	}))
 	defer srv.Close()
 
 	s := session.New(vfs.NewMemFS())
 	defer s.Close()
 
-	// 1. Newer release available (1.9.0 -> 1.10.0).
+	// 1. Newer release available (1.10.0 -> 1.11.0).
 	req1, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.9.0",
+		"currentVersion": "1.10.0",
 		"endpointUrl":    srv.URL,
 	})
 	raw1, err := s.Dispatch("session.checkUpdate", req1)
@@ -80,13 +80,13 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 		t.Fatalf("session.checkUpdate: %v", err)
 	}
 	m1 := raw1.(map[string]any)
-	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.10.0" {
-		t.Fatalf("expected updateAvailable=true for 1.9.0->1.10.0, got %+v", m1)
+	if m1["enabled"] != true || m1["checked"] != true || m1["updateAvailable"] != true || m1["latestVersion"] != "1.11.0" {
+		t.Fatalf("expected updateAvailable=true for 1.10.0->1.11.0, got %+v", m1)
 	}
 
-	// 2. Already up to date (1.10.0 vs 1.10.0).
+	// 2. Already up to date (1.11.0 vs 1.11.0).
 	req2, _ := json.Marshal(map[string]any{
-		"currentVersion": "1.10.0",
+		"currentVersion": "1.11.0",
 		"endpointUrl":    srv.URL,
 	})
 	raw2, err := s.Dispatch("session.checkUpdate", req2)
@@ -94,7 +94,7 @@ func TestTier3CheckUpdateHonorsPreferenceAndComparesSemver(t *testing.T) {
 		t.Fatal(err)
 	}
 	if raw2.(map[string]any)["updateAvailable"] != false {
-		t.Fatalf("expected updateAvailable=false when already on 1.10.0, got %+v", raw2)
+		t.Fatalf("expected updateAvailable=false when already on 1.11.0, got %+v", raw2)
 	}
 
 	// 3. Disabling checkForUpdates preference skips network entirely.
