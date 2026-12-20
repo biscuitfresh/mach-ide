@@ -6864,90 +6864,104 @@ class MachShellState extends State<MachShell> with WidgetsBindingObserver {
     return Container(
       width: 40,
       color: tokens.headerBg,
-      child: Column(
-        children: <Widget>[
-          const SizedBox(height: 6),
-          _buildLeftRailModeSwitcher(tokens),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Divider(height: 1, color: tokens.borderSubtle),
-          ),
-          stripeButton(
-            tooltip: 'Project (Alt+1)',
-            icon: Icons.folder_outlined,
-            active: _layout.showProject,
-            onPressed: () => _invokeCommand('window.toggleProjectDock'),
-          ),
-          stripeButton(
-            tooltip: 'Git Version Control',
-            icon: Icons.account_tree_outlined,
-            active: _layout.showBottom && _bottomTab == 'git',
-            showAlertDot: _gitConflicts > 0,
-            onPressed: () async {
-              if (_layout.showBottom && _bottomTab == 'git') {
-                await _updateLayout(_layout.copyWith(showBottom: false));
-                return;
-              }
-              if (!_layout.showBottom) {
-                await _updateLayout(_layout.copyWith(showBottom: true));
-              }
-              await _refreshGit();
-            },
-          ),
-          stripeButton(
-            tooltip: 'Run & Output (Alt+4)',
-            icon: Icons.play_circle_outline,
-            active: _layout.showBottom && _bottomTab == 'run',
-            onPressed: () => _invokeCommand('window.toggleRunDock'),
-          ),
-          stripeButton(
-            tooltip: 'Debug',
-            icon: Icons.bug_report_outlined,
-            active: _layout.showBottom && _bottomTab == 'debug',
-            onPressed: () async {
-              if (_layout.showBottom && _bottomTab == 'debug') {
-                await _updateLayout(_layout.copyWith(showBottom: false));
-                return;
-              }
-              setState(() => _bottomTab = 'debug');
-              if (!_layout.showBottom) {
-                await _updateLayout(_layout.copyWith(showBottom: true));
-              }
-            },
-          ),
-          const Spacer(),
-          stripeButton(
-            tooltip: 'Terminal (Alt+F12)',
-            icon: Icons.terminal,
-            active: _layout.showBottom && _bottomTab == 'terminal',
-            onPressed: () => _invokeCommand('window.toggleTerminalDock'),
-          ),
-          stripeButton(
-            tooltip: 'Problems (Alt+6)',
-            icon: Icons.error_outline,
-            active: _layout.showBottom && _bottomTab == 'problems',
-            showAlertDot: _problemItems.isNotEmpty,
-            onPressed: () async {
-              if (_layout.showBottom && _bottomTab == 'problems') {
-                await _updateLayout(_layout.copyWith(showBottom: false));
-                return;
-              }
-              if (!_layout.showBottom) {
-                await _updateLayout(_layout.copyWith(showBottom: true));
-              }
-              await _refreshProblems();
-            },
-          ),
-          stripeButton(
-            tooltip: anyOpen
-                ? 'Collapse All Islands (Ctrl+Shift+F12)'
-                : 'Restore Islands (Ctrl+Shift+F12)',
-            icon: anyOpen ? Icons.unfold_less : Icons.unfold_more,
-            active: !anyOpen,
-            onPressed: () => _invokeCommand('window.toggleAllToolWindows'),
-          ),
-          const SizedBox(height: 6),
-        ],
+      // At high IDE zoom on short viewports the rail can be shorter than its
+      // buttons; let it scroll instead of overflowing, while keeping the
+      // bottom group pinned to the bottom whenever everything fits.
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: IntrinsicHeight(
+                child: Column(
+                  children: <Widget>[
+                    const SizedBox(height: 6),
+                    _buildLeftRailModeSwitcher(tokens),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      child: Divider(height: 1, color: tokens.borderSubtle),
+                    ),
+                    stripeButton(
+                      tooltip: 'Project (Alt+1)',
+                      icon: Icons.folder_outlined,
+                      active: _layout.showProject,
+                      onPressed: () => _invokeCommand('window.toggleProjectDock'),
+                    ),
+                    stripeButton(
+                      tooltip: 'Git Version Control',
+                      icon: Icons.account_tree_outlined,
+                      active: _layout.showBottom && _bottomTab == 'git',
+                      showAlertDot: _gitConflicts > 0,
+                      onPressed: () async {
+                        if (_layout.showBottom && _bottomTab == 'git') {
+                          await _updateLayout(_layout.copyWith(showBottom: false));
+                          return;
+                        }
+                        if (!_layout.showBottom) {
+                          await _updateLayout(_layout.copyWith(showBottom: true));
+                        }
+                        await _refreshGit();
+                      },
+                    ),
+                    stripeButton(
+                      tooltip: 'Run & Output (Alt+4)',
+                      icon: Icons.play_circle_outline,
+                      active: _layout.showBottom && _bottomTab == 'run',
+                      onPressed: () => _invokeCommand('window.toggleRunDock'),
+                    ),
+                    stripeButton(
+                      tooltip: 'Debug',
+                      icon: Icons.bug_report_outlined,
+                      active: _layout.showBottom && _bottomTab == 'debug',
+                      onPressed: () async {
+                        if (_layout.showBottom && _bottomTab == 'debug') {
+                          await _updateLayout(_layout.copyWith(showBottom: false));
+                          return;
+                        }
+                        setState(() => _bottomTab = 'debug');
+                        if (!_layout.showBottom) {
+                          await _updateLayout(_layout.copyWith(showBottom: true));
+                        }
+                      },
+                    ),
+                    const Spacer(),
+                    stripeButton(
+                      tooltip: 'Terminal (Alt+F12)',
+                      icon: Icons.terminal,
+                      active: _layout.showBottom && _bottomTab == 'terminal',
+                      onPressed: () => _invokeCommand('window.toggleTerminalDock'),
+                    ),
+                    stripeButton(
+                      tooltip: 'Problems (Alt+6)',
+                      icon: Icons.error_outline,
+                      active: _layout.showBottom && _bottomTab == 'problems',
+                      showAlertDot: _problemItems.isNotEmpty,
+                      onPressed: () async {
+                        if (_layout.showBottom && _bottomTab == 'problems') {
+                          await _updateLayout(_layout.copyWith(showBottom: false));
+                          return;
+                        }
+                        if (!_layout.showBottom) {
+                          await _updateLayout(_layout.copyWith(showBottom: true));
+                        }
+                        await _refreshProblems();
+                      },
+                    ),
+                    stripeButton(
+                      tooltip: anyOpen
+                          ? 'Collapse All Islands (Ctrl+Shift+F12)'
+                          : 'Restore Islands (Ctrl+Shift+F12)',
+                      icon: anyOpen ? Icons.unfold_less : Icons.unfold_more,
+                      active: !anyOpen,
+                      onPressed: () => _invokeCommand('window.toggleAllToolWindows'),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
