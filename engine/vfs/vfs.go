@@ -148,12 +148,16 @@ func (o *OSFS) ReadFile(path string, maxBytes int64) ([]byte, error) {
 	if maxBytes > 0 && info.Size() > maxBytes {
 		return nil, fmt.Errorf("%w: %d > %d", ErrTooLarge, info.Size(), maxBytes)
 	}
-	return os.ReadFile(path)
+	return readFileShared(path)
 }
 
 func (o *OSFS) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
 }
+
+// atomicTempPrefix names the sibling temp files WriteFileAtomic creates; they
+// are transient and must never be indexed, listed, or read by other engine code.
+const atomicTempPrefix = ".mach-atomic-"
 
 // WriteFileAtomic writes data to a sibling temporary file, syncs it, preserves
 // the replaced file's permissions if present, renames atomically, captures a
@@ -177,7 +181,7 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 			alreadyTracked := len(o.history[cleanPath]) > 0
 			o.mu.RUnlock()
 			if !alreadyTracked {
-				if raw, readErr := os.ReadFile(cleanPath); readErr == nil {
+				if raw, readErr := readFileShared(cleanPath); readErr == nil {
 					preExistingData = raw
 					preExistingTime = existing.ModTime().UTC()
 					hasPreExisting = true
@@ -186,7 +190,7 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 		}
 	}
 
-	tmp, err := os.CreateTemp(dir, ".mach-atomic-*")
+	tmp, err := os.CreateTemp(dir, atomicTempPrefix+"*")
 	if err != nil {
 		return HistoryRecord{}, err
 	}
@@ -213,7 +217,7 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 	if err := tmp.Close(); err != nil {
 		return HistoryRecord{}, err
 	}
-	if err := os.Rename(tmpName, cleanPath); err != nil {
+	if err := renameReplace(tmpName, cleanPath); err != nil {
 		return HistoryRecord{}, err
 	}
 	cleanup = false
@@ -408,7 +412,7 @@ func (o *OSFS) ListRecovery() ([]RecoveryEntry, error) {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, de.Name()))
+		raw, err := readFileShared(filepath.Join(dir, de.Name()))
 		if err != nil {
 			continue
 		}
@@ -434,12 +438,12 @@ func (o *OSFS) WalkFiles(root string, maxFiles int) ([]string, error) {
 			if p != cleanRoot && (ignoredDirNames[d.Name()] || matcher.IsIgnored(p, true)) {
 				return filepath.SkipDir
 			}
-			if raw, err := os.ReadFile(filepath.Join(p, ".gitignore")); err == nil {
+			if raw, err := readFileShared(filepath.Join(p, ".gitignore")); err == nil {
 				matcher.AddGitIgnore(p, string(raw))
 			}
 			return nil
 		}
-		if matcher.IsIgnored(p, false) {
+		if strings.HasPrefix(d.Name(), atomicTempPrefix) || matcher.IsIgnored(p, false) {
 			return nil
 		}
 		if maxFiles > 0 && len(files) >= maxFiles {
@@ -484,7 +488,7 @@ func (o *OSFS) ListTree(root string, maxEntries int) ([]TreeEntry, error) {
 		if len(out) >= maxEntries {
 			return
 		}
-		if raw, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err == nil {
+		if raw, err := readFileShared(filepath.Join(dir, ".gitignore")); err == nil {
 			matcher.AddGitIgnore(dir, string(raw))
 		}
 		entries, err := os.ReadDir(dir)
@@ -508,7 +512,7 @@ func (o *OSFS) ListTree(root string, maxEntries int) ([]TreeEntry, error) {
 			if isDir && (ignoredDirNames[name] || matcher.IsIgnored(full, true)) {
 				continue
 			}
-			if !isDir && matcher.IsIgnored(full, false) {
+			if !isDir && (strings.HasPrefix(name, atomicTempPrefix) || matcher.IsIgnored(full, false)) {
 				continue
 			}
 			rel, relErr := filepath.Rel(cleanRoot, full)
