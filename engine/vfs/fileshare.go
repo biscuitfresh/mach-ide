@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -79,11 +80,17 @@ func renameWithRetry(
 ) error {
 	start := time.Now()
 	delay := time.Millisecond
+	attempt := 0
 	for {
+		attempt++
 		err := rename(oldPath, newPath)
 		if err == nil {
+			if attempt > 1 {
+				fmt.Fprintf(os.Stderr, "DIAG rename ok after attempt=%d elapsed=%v\n", attempt, time.Since(start))
+			}
 			return nil
 		}
+		fmt.Fprintf(os.Stderr, "DIAG rename fail attempt=%d elapsed=%v err=%#v\n", attempt, time.Since(start), err)
 		transient, accessDenied := classify(err)
 		if !transient {
 			return err
