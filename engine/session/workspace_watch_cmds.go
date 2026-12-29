@@ -113,6 +113,7 @@ func (s *Session) handleExternalFileEvent(ev vfs.FileEvent) {
 		delta.ChangedFiles = []string{cleanPath}
 	}
 
+	vfs.Diagf("DIAG watch event %v %s", ev.Kind, filepath.Base(cleanPath))
 	reloaded, conflict := s.reconcileOpenDocFromDisk(cleanPath)
 	if reloaded != "" {
 		delta.ReloadedDocs = []string{reloaded}
@@ -137,7 +138,9 @@ func (s *Session) reindexWorkspaceForWatch() {
 	idx := s.stubIndex
 	s.mu.RUnlock()
 	if rootDir != "" && idx != nil {
+		t0 := time.Now()
 		_, _ = idx.IndexWorkspace(s.fsys, rootDir, nil)
+		vfs.Diagf("DIAG reindex=%v", time.Since(t0))
 	}
 }
 

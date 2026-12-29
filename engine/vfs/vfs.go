@@ -169,7 +169,7 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 	var diagCreate, diagSync, diagClose, diagRename time.Duration
 	defer func() {
 		if total := time.Since(diagStart); total > 20*time.Millisecond {
-			fmt.Fprintf(os.Stderr, "DIAG WriteFileAtomic total=%v create=%v sync=%v close=%v rename=%v\n", total, diagCreate, diagSync, diagClose, diagRename)
+			Diagf("DIAG WriteFileAtomic total=%v create=%v sync=%v close=%v rename=%v\n", total, diagCreate, diagSync, diagClose, diagRename)
 		}
 	}()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

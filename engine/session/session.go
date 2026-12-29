@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -895,7 +894,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			diagWrite := time.Since(diagW)
 			defer func() {
 				if total := time.Since(diagW); total > 30*time.Millisecond {
-					fmt.Fprintf(os.Stderr, "DIAG doc.save total(after format)=%v write=%v\n", total, diagWrite)
+					vfs.Diagf("DIAG doc.save total(after format)=%v write=%v\n", total, diagWrite)
 				}
 			}()
 			if err != nil {
@@ -919,7 +918,7 @@ func NewDefaultRegistry() *CommandRegistry {
 				rep := s.flutterDaemon.HotReload(ctx, false)
 				cancel()
 				if hd := time.Since(diagH); hd > 20*time.Millisecond {
-					fmt.Fprintf(os.Stderr, "DIAG hotReload=%v\n", hd)
+					vfs.Diagf("DIAG hotReload=%v\n", hd)
 				}
 				reloadReport = &rep
 				if rep.DaemonAttached {

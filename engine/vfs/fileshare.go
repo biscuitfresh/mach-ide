@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,11 +88,11 @@ func renameWithRetry(
 		err := rename(oldPath, newPath)
 		if err == nil {
 			if attempt > 1 {
-				fmt.Fprintf(os.Stderr, "DIAG rename ok after attempt=%d elapsed=%v\n", attempt, time.Since(start))
+				Diagf("DIAG rename ok after attempt=%d elapsed=%v\n", attempt, time.Since(start))
 			}
 			return nil
 		}
-		fmt.Fprintf(os.Stderr, "DIAG rename fail attempt=%d elapsed=%v err=%#v\n", attempt, time.Since(start), err)
+		Diagf("DIAG rename fail attempt=%d elapsed=%v err=%#v\n", attempt, time.Since(start), err)
 		transient, accessDenied := classify(err)
 		if !transient {
 			return err
@@ -107,4 +109,24 @@ func renameWithRetry(
 			delay *= 2
 		}
 	}
+}
+
+// Temporary CI diagnostics (to be reverted).
+var (
+	diagMu    sync.Mutex
+	diagLines []string
+)
+
+func Diagf(format string, args ...any) {
+	diagMu.Lock()
+	diagLines = append(diagLines, time.Now().Format("15:04:05.000")+" "+fmt.Sprintf(strings.TrimSuffix(format, "\n"), args...))
+	diagMu.Unlock()
+}
+
+func DiagDrain() []string {
+	diagMu.Lock()
+	defer diagMu.Unlock()
+	out := diagLines
+	diagLines = nil
+	return out
 }
