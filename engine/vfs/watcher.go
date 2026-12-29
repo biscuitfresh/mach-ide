@@ -119,7 +119,7 @@ func (w *osWatcher) addDirRecursive(dir string, emitNewFiles bool) error {
 		w.mu.Lock()
 		ignored := p != w.root && w.matcher.IsIgnored(p, true)
 		if !ignored {
-			if raw, err := os.ReadFile(filepath.Join(p, ".gitignore")); err == nil {
+			if raw, err := readFileShared(filepath.Join(p, ".gitignore")); err == nil {
 				w.matcher.AddGitIgnore(p, string(raw))
 			}
 		}
@@ -163,7 +163,7 @@ func (w *osWatcher) handleEvent(ev fsnotify.Event) {
 	}
 
 	if base == ".gitignore" && (ev.Has(fsnotify.Create) || ev.Has(fsnotify.Write)) {
-		if raw, err := os.ReadFile(clean); err == nil {
+		if raw, err := readFileShared(clean); err == nil {
 			w.mu.Lock()
 			w.matcher.AddGitIgnore(filepath.Dir(clean), string(raw))
 			w.mu.Unlock()

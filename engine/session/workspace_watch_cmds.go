@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"mach.dev/engine/doc"
@@ -121,17 +122,58 @@ func (s *Session) handleExternalFileEvent(ev vfs.FileEvent) {
 	}
 
 	// Keep StubIndex fresh when external tools (e.g. Claude Code, git) create or edit source files.
+	// Every save emits one or more events; coalesce them so at most one workspace reindex
+	// runs at a time instead of one per event.
+	s.watchReindex.trigger(s.reindexWorkspaceForWatch)
+
+	s.recordWatchDelta(delta)
+}
+
+// reindexWorkspaceForWatch refreshes the StubIndex of the current workspace. It reads
+// the workspace and index at run time, so a coalesced run always sees the latest ones.
+func (s *Session) reindexWorkspaceForWatch() {
 	s.mu.RLock()
 	rootDir := s.workspace.RootDir
 	idx := s.stubIndex
 	s.mu.RUnlock()
 	if rootDir != "" && idx != nil {
-		go func() {
-			_, _ = idx.IndexWorkspace(s.fsys, rootDir, nil)
-		}()
+		_, _ = idx.IndexWorkspace(s.fsys, rootDir, nil)
 	}
+}
 
-	s.recordWatchDelta(delta)
+// coalescer runs a function on a background goroutine, at most one run at a time.
+// Triggers that arrive while a run is in progress collapse into exactly one follow-up
+// run, so work requested after a run started is never lost.
+type coalescer struct {
+	mu      sync.Mutex
+	running bool
+	pending bool
+}
+
+func (c *coalescer) trigger(fn func()) {
+	c.mu.Lock()
+	c.pending = true
+	if c.running {
+		c.mu.Unlock()
+		return
+	}
+	c.running = true
+	c.mu.Unlock()
+	go c.loop(fn)
+}
+
+func (c *coalescer) loop(fn func()) {
+	for {
+		c.mu.Lock()
+		if !c.pending {
+			c.running = false
+			c.mu.Unlock()
+			return
+		}
+		c.pending = false
+		c.mu.Unlock()
+		fn()
+	}
 }
 
 func clampSelectionsForRope(sels []doc.Selection, rp text.Rope) []doc.Selection {

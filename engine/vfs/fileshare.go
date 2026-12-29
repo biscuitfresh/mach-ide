@@ -1,0 +1,103 @@
+package vfs
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	renameRetryBudget       = 2 * time.Second
+	renameAccessDeniedLimit = 500 * time.Millisecond
+	renameRetryMaxDelay     = 50 * time.Millisecond
+)
+
+// readFileShared reads the whole file like os.ReadFile, but through openShared so
+// that on Windows the read never blocks a concurrent rename/replace of the file.
+func readFileShared(path string) ([]byte, error) {
+	f, err := openShared(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	size := 512
+	if info, err := f.Stat(); err == nil && info.Size() > 0 && info.Size() < 1<<31 {
+		size = int(info.Size()) + 1
+	}
+	buf := make([]byte, 0, size)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := f.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return buf, err
+		}
+	}
+}
+
+// renameReplace atomically renames oldPath over newPath. Both must be in the
+// same directory (WriteFileAtomic's temp file is a sibling of its target).
+//
+// The rename goes through os.Root, whose Windows implementation replaces the
+// target with POSIX semantics (FILE_RENAME_POSIX_SEMANTICS, falling back to a
+// classic rename on file systems without it). Unlike os.Rename's MoveFileEx,
+// that succeeds while other handles opened with FILE_SHARE_DELETE (openShared)
+// are reading the target, matching rename(2) on Unix.
+//
+// Handles opened without FILE_SHARE_DELETE, such as antivirus, search indexers
+// or language servers, still block the rename, so on Windows sharing/lock
+// violations are retried with bounded exponential backoff, the same approach as
+// the Go toolchain's robustio package. Elsewhere nothing is retried.
+func renameReplace(oldPath, newPath string) error {
+	dir := filepath.Dir(newPath)
+	if filepath.Dir(oldPath) != dir {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errors.New("source and target must share a directory")}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rename := func(oldPath, newPath string) error {
+		return root.Rename(filepath.Base(oldPath), filepath.Base(newPath))
+	}
+	return renameWithRetry(rename, isTransientRenameErr, oldPath, newPath, renameRetryBudget, renameAccessDeniedLimit)
+}
+
+func renameWithRetry(
+	rename func(oldPath, newPath string) error,
+	classify func(error) (transient, accessDenied bool),
+	oldPath, newPath string,
+	budget, accessDeniedBudget time.Duration,
+) error {
+	start := time.Now()
+	delay := time.Millisecond
+	for {
+		err := rename(oldPath, newPath)
+		if err == nil {
+			return nil
+		}
+		transient, accessDenied := classify(err)
+		if !transient {
+			return err
+		}
+		limit := budget
+		if accessDenied {
+			limit = accessDeniedBudget
+		}
+		if time.Since(start)+delay > limit {
+			return err
+		}
+		time.Sleep(delay)
+		if delay < renameRetryMaxDelay {
+			delay *= 2
+		}
+	}
+}
