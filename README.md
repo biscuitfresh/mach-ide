@@ -118,7 +118,7 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 ### Prebuilt Releases (Linux · macOS · Windows)
 
 Download installers and archives directly from [GitHub Releases](https://github.com/biscuitfresh/mach-ide/releases):
-- **Linux:** `.deb` package (`amd64` / `arm64`) or `.tar.gz`
+- **Linux:** The desktop `.deb` is available for x86-64 (`amd64`). The x86-64 and ARM64 `.tar.gz` archives contain the headless `mach-cli`, not the desktop IDE.
 - **Windows:** Inno Setup `.exe` installer or portable `.zip`
 - **macOS:** `.dmg` disk image or `.zip` (`arm64` / `x64`)
 
