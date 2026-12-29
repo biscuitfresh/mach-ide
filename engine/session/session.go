@@ -889,14 +889,7 @@ func NewDefaultRegistry() *CommandRegistry {
 			saveBytes := []byte(snap.Rope.String())
 			prevHash, hadPrev := s.getDocDiskBaseline(snap.ID)
 			s.setDocDiskBaseline(snap.ID, saveBytes)
-			diagW := time.Now()
 			rec, err := s.fsys.WriteFileAtomic(snap.Path, saveBytes, label)
-			diagWrite := time.Since(diagW)
-			defer func() {
-				if total := time.Since(diagW); total > 30*time.Millisecond {
-					vfs.Diagf("DIAG doc.save total(after format)=%v write=%v\n", total, diagWrite)
-				}
-			}()
 			if err != nil {
 				s.restoreDocDiskBaseline(snap.ID, prevHash, hadPrev)
 				return nil, err
@@ -914,12 +907,8 @@ func NewDefaultRegistry() *CommandRegistry {
 			var reloadReport *langflutter.HotReloadReport
 			if hotReloadEnabled && snap.Language == doc.LangDart {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				diagH := time.Now()
 				rep := s.flutterDaemon.HotReload(ctx, false)
 				cancel()
-				if hd := time.Since(diagH); hd > 20*time.Millisecond {
-					vfs.Diagf("DIAG hotReload=%v\n", hd)
-				}
 				reloadReport = &rep
 				if rep.DaemonAttached {
 					s.mu.Lock()

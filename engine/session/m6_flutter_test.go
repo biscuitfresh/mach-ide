@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -210,20 +209,6 @@ func TestM6AlphaSelfHostingFlutterDartWorkflow(t *testing.T) {
 		if sm["triggeredHotReload"] != true || rep == nil || !rep.DaemonAttached || rep.Status != "ok" {
 			t.Fatalf("expected live Stateful Hot Reload on doc.save, got %+v", sm)
 		}
-	}
-	if runtime.GOOS == "windows" {
-		raw := append([]time.Duration(nil), latencies[:]...)
-		lines := vfs.DiagDrain()
-		extra := make([]time.Duration, 0, 75)
-		for i := 0; i < 75; i++ {
-			_, _ = s.Dispatch("doc.insert", insRaw)
-			st := time.Now()
-			_, _ = s.Dispatch("doc.save", saveRaw)
-			extra = append(extra, time.Since(st))
-		}
-		lines = append(lines, "---- extra 75 saves ----")
-		lines = append(lines, vfs.DiagDrain()...)
-		t.Errorf("TEMP DIAG (to be reverted)\nfirst25=%v\nextra75=%v\n%s", raw, extra, strings.Join(lines, "\n"))
 	}
 	slices.Sort(latencies[:])
 	p95 := latencies[saves*95/100]

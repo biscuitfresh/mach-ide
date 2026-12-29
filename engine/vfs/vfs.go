@@ -165,13 +165,6 @@ const atomicTempPrefix = ".mach-atomic-"
 func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryRecord, error) {
 	cleanPath := filepath.Clean(path)
 	dir := filepath.Dir(cleanPath)
-	diagStart := time.Now()
-	var diagCreate, diagSync, diagClose, diagRename time.Duration
-	defer func() {
-		if total := time.Since(diagStart); total > 20*time.Millisecond {
-			Diagf("DIAG WriteFileAtomic total=%v create=%v sync=%v close=%v rename=%v\n", total, diagCreate, diagSync, diagClose, diagRename)
-		}
-	}()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return HistoryRecord{}, err
 	}
@@ -202,7 +195,6 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 		return HistoryRecord{}, err
 	}
 	tmpName := tmp.Name()
-	diagCreate = time.Since(diagStart)
 	cleanup := true
 	defer func() {
 		if cleanup {
@@ -218,22 +210,16 @@ func (o *OSFS) WriteFileAtomic(path string, data []byte, label string) (HistoryR
 		_ = tmp.Close()
 		return HistoryRecord{}, err
 	}
-	diagT := time.Now()
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return HistoryRecord{}, err
 	}
-	diagSync = time.Since(diagT)
-	diagT = time.Now()
 	if err := tmp.Close(); err != nil {
 		return HistoryRecord{}, err
 	}
-	diagClose = time.Since(diagT)
-	diagT = time.Now()
 	if err := renameReplace(tmpName, cleanPath); err != nil {
 		return HistoryRecord{}, err
 	}
-	diagRename = time.Since(diagT)
 	cleanup = false
 
 	o.mu.Lock()
