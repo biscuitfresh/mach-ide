@@ -1,15 +1,53 @@
-<h1 align="center">
-  <img src="assets/logo.png" alt="" width="52" align="middle" />
-  Mach IDE v1.9.0
-</h1>
-
 <p align="center">
-  <strong>An IntelliJ-class IDE built for Go, Flutter, and Java — powered by a pure-Go headless IDE Engine and a 120 Hz Flutter Impeller desktop shell.</strong>
+  <img src="assets/readme-banner.png" alt="Mach IDE v1.10.0 — Native IDE for Go, Flutter & Java" width="760" />
 </p>
 
 <p align="center">
-  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Flutter Desktop (Linux · macOS · Windows)</code> · <code>MIT OR Apache-2.0</code>
+  <strong>An IntelliJ-class native IDE for Go, Flutter, and Java — powered by a pure-Go semantic engine and a 120 Hz Flutter Impeller desktop shell.</strong>
 </p>
+
+<p align="center">
+  <code>100% CGO_ENABLED=0 Go Engine</code> · <code>Linux · macOS · Windows</code> · <code>Zero Electron</code> · <code>MIT OR Apache-2.0</code> · <code>v1.10.0</code>
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/biscuitfresh/mach-ide/releases">Download Prebuilt Installers</a></strong>
+  &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a>
+  &nbsp;·&nbsp;
+  <a href="#why-mach">Why Mach?</a>
+  &nbsp;·&nbsp;
+  <a href="#highlights-in-v1100">What's New</a>
+  &nbsp;·&nbsp;
+  <a href="docs/architecture.md">Architecture</a>
+</p>
+
+<p align="center">
+  <a href="assets/mach-hero.png">
+    <img src="assets/mach-hero.png" alt="Mach IDE v1.10.0 in Islands Dark editing Go and Flutter code with sticky scopes, live Structure outline, inline Git blame, and multi-branch Git log graph" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <sub><em>Mach IDE in Islands Dark — editing its own Go engine alongside Flutter (<code>main.dart</code>), with sticky scopes, live Structure outline, inline Git blame, multi-branch Git log graph, and built-in Agent Workspace (<code>Alt+2</code>).</em></sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>⚡ 120 Hz Native Canvas</strong><br />
+      Zero Electron and zero <code>TextField</code> lag. A virtualized <code>RenderBox</code> + <code>ui.ParagraphBuilder</code> canvas backed by an immutable B-tree <code>Rope</code> and JetBrains Mono.
+    </td>
+    <td width="33%" valign="top">
+      <strong>🧠 Go, Flutter &amp; Java Semantics</strong><br />
+      First-class <code>gopls</code>, Delve, Dart VM Hot Reload, <code>jdtls</code>, Gradle/Maven, cross-workspace refactoring, multi-tab PTY terminal, and inline Git diffs.
+    </td>
+    <td width="33%" valign="top">
+      <strong>✦ Built-in Agent Workspace</strong><br />
+      Switch seamlessly between <code>Code</code> and <code>Agent</code> (<code>Alt+2</code>) for Claude Code, Codex, Antigravity (<code>agy</code>), and Gemini CLI — plus a headless CLI &amp; MCP server.
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -32,7 +70,9 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 
 ---
 
-## Highlights in v1.9.0
+## Highlights in v1.10.0
+
+- **IntelliJ-Style Workspace UX (Open Project Prompt, Double-Shift Search & Clean Top Bar):** Selecting a recent project from the project switcher dropdown now prompts **This Window** vs **New Window** (or **Cancel**); pressing **Shift** twice anywhere opens **Search Everywhere**; the centered search bar and mode pill are removed from the top bar in favor of a subtle top-right search icon and a compact vertical **Code / Agent** toggle on the left activity rail.
 
 - **Antigravity Interactive Permissions (`agy acp`) & Run Output Auto-Follow:** In **Default** and **Auto-edit** modes, Mach uses `agy acp` to surface live tool permission requests directly in Agent chat (**Allow once** / **Deny**), exposes `agent.respondPermission` for headless clients, and improves Run Output log auto-following when scrolling.
 
@@ -78,7 +118,7 @@ Most modern editors copy VS Code: a text-buffer shell forwarding JSON-RPC to iso
 ### Prebuilt Releases (Linux · macOS · Windows)
 
 Download installers and archives directly from [GitHub Releases](https://github.com/biscuitfresh/mach-ide/releases):
-- **Linux:** `.deb` package (`amd64` / `arm64`) or `.tar.gz`
+- **Linux:** The desktop `.deb` is available for x86-64 (`amd64`). The x86-64 and ARM64 `.tar.gz` archives contain the headless `mach-cli`, not the desktop IDE.
 - **Windows:** Inno Setup `.exe` installer or portable `.zip`
 - **macOS:** `.dmg` disk image or `.zip` (`arm64` / `x64`)
 
@@ -89,8 +129,8 @@ Download installers and archives directly from [GitHub Releases](https://github.
 ./scripts/run.sh
 
 # 2. Build & install the Linux Debian/Ubuntu system package (`mach .` CLI + desktop launcher)
-./scripts/build-deb.sh 1.9.0
-sudo apt install ./dist/mach-ide_1.9.0_amd64.deb
+./scripts/build-deb.sh 1.10.0
+sudo apt install ./dist/mach-ide_1.10.0_amd64.deb
 
 # 3. Verify all L0..L7 layer boundaries, Go engine tests, parity/scorecard docs, and Flutter tests
 go run ./cmd/xtask ci

@@ -106,8 +106,14 @@ void main() {
     expect(find.byKey(const Key('mach_project_switcher_menu')), findsOneWidget);
     expect(find.byTooltip('Open orders_api in New Window'), findsOneWidget);
 
-    // Click 'ide' in Recent Projects to switch back.
+    // Click 'ide' in Recent Projects -> prompts whether to open in This Window or New Window.
     await tester.tap(find.text('/projects/ide'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_open_project_window_dialog')), findsOneWidget);
+    expect(find.byKey(const Key('mach_open_project_this_window_btn')), findsOneWidget);
+    expect(find.byKey(const Key('mach_open_project_new_window_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('mach_open_project_this_window_btn')));
     await tester.pumpAndSettle();
     expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/ide'));
   });
@@ -226,5 +232,70 @@ void main() {
       client.lastCommandParams['workspace.createProject']?['modulePath'],
       equals('com.acme.orders'),
     );
+  });
+
+  testWidgets('Project switcher dropdown prompts This Window vs New Window and honors Cancel',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    final FallbackPreviewEngineClient client = FallbackPreviewEngineClient();
+    final List<String> newWindowTargets = <String>[];
+
+    await tester.pumpWidget(
+      MachApp(
+        client: client,
+        workspaceDir: '/projects/orders_api',
+        initialZoom: 1.0,
+        onOpenInNewWindow: (String dir) async {
+          newWindowTargets.add(dir);
+          return true;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Seed /projects/orders_api as current recent project so both orders_api and ide appear.
+    await client.dispatchCommand('workspace.open', <String, dynamic>{'rootDir': '/projects/orders_api'});
+
+    // 1. Clicking the already-open project closes the dropdown without prompting.
+    await tester.tap(find.byKey(const Key('mach_project_switcher_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_project_switcher_menu')), findsOneWidget);
+    await tester.tap(find.text('/projects/orders_api'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_open_project_window_dialog')), findsNothing);
+
+    // 2. Selecting another project and clicking Cancel leaves workspace unchanged.
+    await tester.tap(find.byKey(const Key('mach_project_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/projects/ide'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_open_project_window_dialog')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('mach_open_project_cancel_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mach_open_project_window_dialog')), findsNothing);
+    expect(newWindowTargets, isEmpty);
+    expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/orders_api'));
+
+    // 3. Selecting another project and clicking New Window launches a new instance without replacing current window.
+    await tester.tap(find.byKey(const Key('mach_project_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/projects/ide'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_open_project_new_window_btn')));
+    await tester.pumpAndSettle();
+
+    expect(newWindowTargets, equals(<String>['/projects/ide']));
+    expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/orders_api'));
+
+    // 4. Selecting another project and clicking This Window switches the current workspace.
+    await tester.tap(find.byKey(const Key('mach_project_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/projects/ide'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mach_open_project_this_window_btn')));
+    await tester.pumpAndSettle();
+
+    expect(client.lastCommandParams['workspace.open']?['rootDir'], equals('/projects/ide'));
   });
 }
