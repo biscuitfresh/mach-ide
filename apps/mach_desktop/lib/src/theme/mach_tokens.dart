@@ -3,6 +3,16 @@ import 'package:flutter/material.dart';
 /// Bundled monospace typeface used across Mach's code canvas, diff viewer,
 /// terminal, and output panels (JetBrains Mono, Apache-2.0).
 const String kMachCodeFontFamily = 'JetBrainsMono';
+/// No-ligature build of [kMachCodeFontFamily] (JetBrains Mono NL). Same
+/// metrics, but the font has no programming ligatures, so no per-run
+/// `FontFeature.disable` settings are needed (cheaper text shaping).
+const String kMachCodeFontFamilyNL = 'JetBrainsMonoNL';
+
+/// Family for the code canvas: the NL build when ligatures are off, otherwise
+/// the regular JetBrains Mono (ligatures on).
+String machCodeFontFamily({bool ligatures = false}) =>
+    ligatures ? kMachCodeFontFamily : kMachCodeFontFamilyNL;
+
 const List<String> kMachCodeFontFallback = <String>['JetBrains Mono', 'monospace'];
 
 /// Disables OpenType programming ligatures (`!=` -> `≠`, `->` -> `→`, etc.)
